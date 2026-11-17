@@ -129,14 +129,19 @@ The spike in `spikes/libtorrent` sets only listen interfaces, DHT, LSD, UPnP and
 1. Trackers: keep each torrent's own tiers; merge an extra list, fetched at most daily and cached in the app group, as a lower tier; record each tracker's last result and next announce for the Trackers screen.
 1. OpenSSL in the XCFramework, so the HTTPS trackers that most of an extra list is made of work ([0001](docs/decisions/0001-phase-0-engines.md)).
 1. Resume data saved on every `save_resume_data_alert`, on pause and on backgrounding, written atomically to the app group, so a kill never forces a full recheck.
-1. Seeding: stop at the chosen share ratio; Wi-Fi only unless allowed; in the background only with the keep-alive on, since iOS closes peer sockets on suspend.
+1. Seeding: stop once the amount sent back reaches the chosen goal (its size, twice its size, or never); Wi-Fi only unless allowed; in the background only with the keep-alive on, since iOS closes peer sockets on suspend.
 1. Choosing files: a large sheet when a torrent has more than 20 files, with folders that fold, a part-chosen state, Select all, and a filter; the selection is applied through libtorrent file priorities.
+1. Adding a torrent, three ways in, one sheet:
+   - Magnet: `magnet:` is declared in `CFBundleURLTypes` and handled by `.onOpenURL` (and by the Share extension and paste). `lt::parse_magnet_uri` validates it (v1 `btih`, v2 `btmh`, hybrid); a bad hash is refused in words. The `dn` name shows at once, and the file list is fetched from peers with progress ("4 peers so far"). Add to queue works before the list arrives: every file is chosen and the list keeps being fetched in the background. The metadata is saved so it is never fetched twice.
+   - `.torrent` file: `org.bittorrent.torrent` is declared in `UTImportedTypeDeclarations` (extension `torrent`, MIME `application/x-bittorrent`) with a `CFBundleDocumentTypes` entry, so Open in Ferry appears for a browser download or a file in Files. Ferry copies the file in (security-scoped access when it is opened in place) and parses it with `lt::torrent_info`.
+   - Web link to a `.torrent`, pasted or shared: Ferry fetches it itself when the URL ends in `.torrent` or the response is `application/x-bittorrent`, capped at 10 MB, and goes straight to the file list. A tapped web link stays with the browser, since iOS gives `https` links to apps only through universal links on domains the app owns.
+   - All three land on the same add sheet with the file list; the same info hash already in the Queue or Finished shows Already downloaded.
 1. Network changes: rebind listen sockets when the interface changes (Wi-Fi to cellular), and pause torrents on cellular unless allowed.
 1. Local network: LSD multicast and UPnP or NAT-PMP trigger the Local Network permission; ask in context and show "Off, allow in Settings" when refused.
 
 The torrent detail shows peers, trackers working, files chosen and data sent; the piece map is dropped, matching the design.
 
-Proof: a local tracker plus seeder on this Mac serves a torrent the device completes with a SHA-256 match, then resumes after an app kill without a full recheck; it then seeds to a second client until ratio 1.0 and stops; a dead tracker in the list shows as not answering while the others work.
+Proof: a local tracker plus seeder on this Mac serves a torrent the device completes with a SHA-256 match, then resumes after an app kill without a full recheck; `xcrun simctl openurl` with a magnet and opening a `.torrent` from Files both land on the file list; unit tests parse v1, v2 and hybrid magnets, a magnet with no name, a bad hash, and a corrupted `.torrent`; it then seeds to a second client until ratio 1.0 and stops; a dead tracker in the list shows as not answering while the others work.
 
 ## Phase 4b: media links
 
