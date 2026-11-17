@@ -44,10 +44,13 @@ final class Runner {
         let requested = Self.defaults.integer(forKey: "connections")
         connections = requested > 0 ? requested : 8
         observe()
-        if let resumed = Self.defaults.string(forKey: "activeMode").flatMap(Mode.init(rawValue:)) {
-            resume(resumed)
-        } else if let requested = Self.defaults.string(forKey: "mode").flatMap(Mode.init(rawValue:)) {
+        // An explicit -mode is a new run and wins over a marker a killed run left behind;
+        // without it, a stale marker silently swallowed the requested run.
+        if let requested = Self.defaults.string(forKey: "mode").flatMap(Mode.init(rawValue:)) {
+            for key in ["activeMode", "activeStart", "activeLog"] { Self.defaults.removeObject(forKey: key) }
             start(requested)
+        } else if let resumed = Self.defaults.string(forKey: "activeMode").flatMap(Mode.init(rawValue:)) {
+            resume(resumed)
         }
     }
 
@@ -113,6 +116,18 @@ final class Runner {
 
     func stop() {
         guard let mode, let log else { return }
+        if let driver, !stopRequested {
+            // Collect what nsurlsessiond moved while this process was suspended before cancelling it.
+            stopRequested = true
+            driver.refresh { [weak self] in
+                Task { @MainActor in self?.finishStop(mode: mode, log: log) }
+            }
+            return
+        }
+        finishStop(mode: mode, log: log)
+    }
+
+    private func finishStop(mode: Mode, log: RunLog) {
         stopRequested = true
         download?.cancel()
         driver?.cancel()
@@ -189,7 +204,7 @@ final class Runner {
                 return stop()
             }
             driver = makeDriver(length: length)
-            driver?.startBatch()
+            driver?.start()
         } catch {
             note("probe-failed \(error)")
             stop()
