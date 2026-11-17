@@ -1,0 +1,57 @@
+# Keep downloads running in the background with BGContinuedProcessingTask over the FerryKit engine
+
+## Status
+
+Accepted on 2026-11-17 by the builder, from the Phase 0 background-throughput spike; the owner confirmed the screen state for the one locked run the app could not log itself.
+Battery cost is not yet measured; see Consequences.
+
+## Context
+
+[SPEC.md](../SPEC.md) goal 3 promises that downloads keep going after the user leaves the app, and [PLAN.md](../PLAN.md) Phase 0 named this as the finding that could reshape the product.
+The test app (`spikes/bgthroughput/`) ran each mode for a 600 s wall-clock window, sent itself to the background after about 16 s by opening Safari, and logged bytes once a second while its process was alive.
+Setup: iPhone 13 (iPhone14,5), iOS 27.2, on the owner's home Wi-Fi, charging over USB, Low Power Mode off.
+Source: a 1,053,876,146-byte GitHub release asset, 8 connections, re-downloaded in a loop.
+Foreground reference on the same line over 30 s: 3.47 MiB/s on 1 connection, 4.07 MiB/s on 8.
+Raw logs: [`data/0002/`](data/0002/).
+
+## Options considered
+
+Throughput is bytes moved after the app left the screen, divided by that time.
+
+| Mode | Screen unlocked, another app in front | Screen locked |
+|---|---|---|
+| `plain`: FerryKit engine, no help | Suspended within seconds: 1.5 MiB in 590 s, and the open request had failed (`-1001`) on return | Not run; it already fails unlocked |
+| `bgsession`: 8 ranged background `URLSession` tasks | A batch started in the foreground finished in the background at 3.85 MiB/s; the next batch, started while backgrounded, moved 0 bytes in 346 s | First batch 3.9 MiB/s; the batch started while backgrounded completed in 327 s at 3.07 MiB/s |
+| `continued`: `BGContinuedProcessingTask` over the FerryKit engine | 2,281 MiB in 585 s, 3.90 MiB/s, never expired, longest sample gap 5.7 s | Locked for 473 s: 1,560 MiB, 3.30 MiB/s, never expired |
+| `audio`: opt-in silent-audio keep-alive over the FerryKit engine | 2,238 MiB in 584 s, 3.83 MiB/s, longest sample gap 6.2 s | Locked for 558 s: 1,674 MiB, 3.00 MiB/s |
+
+`continued` matched foreground speed unlocked, kept going locked, and started the next file in the queue by itself while backgrounded, which `bgsession` could not do while the phone was in use.
+`bgsession` defers work it is handed from the background until the phone is idle; the locked run's second batch is consistent with that, but one run per condition cannot say what the rule is.
+`audio` matched `continued` and needs no system grant, at the cost of an App Store-incompatible background mode and an audio session that a phone call takes over.
+
+## Decision
+
+Make `BGContinuedProcessingTask` over the FerryKit engine the default background path for every user-started download.
+Keep the silent-audio keep-alive as the owner's opt-in setting from 2026-11-17, for the cases `continued` does not cover: an expired task, and torrents, whose peer sockets the engine must keep open.
+Use background `URLSession` only as a handoff for a single in-flight HTTP item when the continued task expires, since it carries an already-started transfer at full speed but will not start the next item while the phone is in use.
+
+## Consequences
+
+The queue advances in the background with no special mode switched on, which is the behaviour a download manager needs.
+Phase 2 must report progress to the task often enough that the scheduler never sees it as stalled; one MiB per unit worked in every run here.
+Phase 2 needs an expiry path: save offsets, hand the in-flight item to a background session, and resume in the engine on return.
+
+These results do not yet cover:
+- Battery: every run was on USB power, so drain is unmeasured, and the scheduler may expire tasks sooner on battery or under thermal pressure.
+- A torrent under `continued`.
+- Cellular data.
+- More than one run per condition.
+
+The runs also surfaced engine requirements that are not about background execution:
+- Public servers refused 8 parallel connections: Cloudflare and an Ubuntu mirror answered 403, OVH answered 429, and two Hetzner hosts dropped connections (`-1005`). The engine needs an adaptive connection count that backs off on 403, 429 and resets, plus a browser-like `User-Agent` option.
+- iOS filed a `diskwrites_resource` report for the test app after about 2 GB of writes in 10 minutes. A report is not a kill, but heavy users will produce them.
+
+## Confirmation
+
+The spike's logs in [`data/0002/`](data/0002/) reproduce every number above through the summary script described in `spikes/bgthroughput/README.md`.
+Phase 2's acceptance test repeats the `continued` row on battery, unlocked and locked, and fails if background throughput falls below 80 percent of foreground or the task expires within 10 minutes.

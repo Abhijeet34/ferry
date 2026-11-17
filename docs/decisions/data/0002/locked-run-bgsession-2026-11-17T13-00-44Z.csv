@@ -1,0 +1,54 @@
+t_seconds,bytes,state,note
+0.0,0,active,start mode=bgsession url=https://github.com/ollama/ollama/releases/download/v0.40.16/ollama-linux-amd64-rocm.tar.zst seconds=600 connections=8 freeBytes=20401506176 device=iPhone os=27.2
+0.1,0,active,enter-foreground
+0.1,0,active,
+1.1,0,active,
+1.1,0,active,probe length=1053876146 ranges=true
+1.2,0,active,cancelled-stale tasks=0
+1.3,0,active,batch-started
+2.1,0,active,
+3.2,6222819,active,
+4.2,8107002,active,
+5.2,11257125,active,
+6.3,16936054,active,
+7.3,21799349,active,
+8.4,25818189,active,
+9.4,30766029,active,
+10.5,36064549,active,
+11.5,39810329,active,
+12.5,44033317,active,
+13.6,49691878,active,
+14.7,55464065,active,
+15.7,60619518,active,
+16.5,63534061,background,enter-background
+16.7,64466896,background,
+243.9,65153306,background,
+244.0,1053876146,background,batch-complete
+244.1,1053876146,background,batch-started
+244.1,1053876146,background,finish-events
+244.9,1053876146,background,
+570.5,1053876146,background,
+570.6,1185610664,background,batch-complete
+570.6,1185610664,background,batch-started
+570.7,1317345182,background,batch-complete
+570.8,1317345182,background,batch-started
+570.8,1449079700,background,batch-complete
+570.9,1449079700,background,batch-started
+570.9,1580814218,background,batch-complete
+571.0,1580814218,background,batch-started
+571.0,1712548736,background,batch-complete
+571.0,1712548736,background,batch-started
+571.1,1844283254,background,batch-complete
+571.1,1844283254,background,batch-started
+571.2,1976017774,background,batch-complete
+571.2,1976017774,background,batch-started
+571.2,2107752292,background,batch-complete
+571.3,2107752292,background,batch-started
+571.3,2107752292,background,finish-events
+571.6,2107752292,background,
+610.9,2107752292,background,
+610.9,2107752292,background,refresh tasks=64
+610.9,2107752292,background,end mode=bgsession bytes=2107752292 avgMiBps=3.29
+610.9,2107752292,active,enter-foreground
+611.0,2107752292,active,device-unlocked
+611.0,2107752292,active,refresh tasks=64

@@ -13,6 +13,8 @@ Scope is [SPEC.md](SPEC.md); each phase ends with a demo and the named proof, an
 
 If background throughput is poor in every mode, the plan stops and the spec changes; this is the one finding that reshapes the product.
 
+Result, 2026-11-17: all three spikes passed except battery cost, which needs an unplugged run; see [0001](decisions/0001-phase-0-engines.md) and [0002](decisions/0002-background-execution.md).
+
 ## Phase 1: foundations
 
 1. Repository through `repo-standard new` (private), Xcode project, `FerryKit` package, CI running `swift test` and an iOS build.
