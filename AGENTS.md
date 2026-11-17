@@ -1,0 +1,30 @@
+# ferry
+
+A personal-use iOS download manager; never an App Store build, so on-device BitTorrent and the silent-audio keep-alive are allowed.
+`docs/spec/download-manager.md` owns the goals and design, `docs/PLAN.md` the phases, and `docs/decisions/` every measured choice with its raw data.
+
+## Build
+
+```bash
+cd FerryKit && swift build
+xcodebuild -project Ferry.xcodeproj -scheme Ferry -destination 'id=<udid>' -allowProvisioningUpdates build
+```
+
+Both need to run outside the agent sandbox:
+- SwiftPM's manifest sandbox cannot nest inside Seatbelt (`sandbox_apply: Operation not permitted`). Use `--disable-sandbox` for SwiftPM if you must stay sandboxed.
+- Fetching a dependency clones into `.build/checkouts`, whose `.git/config` the sandbox refuses.
+
+## Test
+
+`cd FerryKit && swift test` runs every engine and store test, 19 tests in about 21 s.
+Run it outside the agent sandbox: inside it, `NSFileCoordinator` fails with Cocoa error 512 and `aSecondProcessSeesWritesThroughTheSharedFile` fails, measured 2026-11-17.
+`FERRY_BENCH=1 swift test -c release --filter benchmark` adds a 1 GiB loopback benchmark.
+Device behaviour (background, locked) is proved with `spikes/bgthroughput/`, not unit tests; its README has the steps.
+
+## Rules a change is held to
+
+- Never edit a GRDB migration that has run on a device; add a new one. `Store.migrator` is append-only, and `everyOlderSchemaMigratesForwardKeepingItsRows` replays each prefix.
+- `Store.add(url:)` is the trust boundary for links from Share, deep links and the clipboard: only `http(s)` with a host and `magnet`. Widening it is a security change.
+- Every new dependency is pinned exactly to a release at least 7 days old (`FerryKit/Package.swift` shows the form).
+- The background strategy is decided in `docs/decisions/0002-background-execution.md`; change it only with a new measured decision record.
+- The app group is `group.com.halderworks.ferry` and the store is `Library/Application Support/ferry.sqlite` inside it; the container root is outside what `devicectl` can read.

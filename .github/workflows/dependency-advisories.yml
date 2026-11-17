@@ -1,0 +1,30 @@
+name: dependency advisories
+
+# Calls gates' shared-dependency-advisories.yml, pinned to the gates release
+# commit its `# vN` names. It reads Dependabot alerts through the API, so it
+# covers SwiftPM without a Swift auditor, and runs on Linux: macOS builds and
+# tests stay in the local gate (owner, 2026-11-17).
+#
+# The weekly run catches an advisory published against an unchanged pin.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "41 6 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: dependency-advisories-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# A called workflow can narrow the caller's GITHUB_TOKEN but never widen it,
+# so `vulnerability-alerts: read` has to be granted here.
+permissions:
+  contents: read
+  vulnerability-alerts: read
+
+jobs:
+  advisories:
+    uses: Abhijeet34/gates/.github/workflows/shared-dependency-advisories.yml@7c07f96851a21041ad9f1cd0915f2c3220686ce4 # v8
