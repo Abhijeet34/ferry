@@ -34,3 +34,5 @@ File: `Library/Application Support/ferry.sqlite` in the app group, WAL mode, mig
 | `segment` | `downloadID` | integer, deleted with its download | | yes |
 | `segment` | `start`, `end` | integer, end exclusive | | yes |
 | `segment` | `flushed` | integer, `start <= flushed <= end` | | yes |
+
+`Store.saveCheckpoint(_:for:)` replaces a download's `segment` rows and sets its `totalBytes`, `validator` and `receivedBytes` in one transaction; `Store.checkpoint(for:)` reads them back, and returns nothing until all three exist.

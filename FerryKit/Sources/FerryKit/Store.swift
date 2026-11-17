@@ -191,6 +191,33 @@ public final class Store: Sendable {
         }
     }
 
+    /// Persists an engine checkpoint: the segment map and the download's length, validator and
+    /// received bytes change together, so a reader never sees a map from one file and a
+    /// validator from another.
+    public func saveCheckpoint(_ checkpoint: Checkpoint, for downloadID: Int64, now: Date = Date()) throws {
+        try writer.write { db in
+            try SegmentRecord.filter(Column("downloadID") == downloadID).deleteAll(db)
+            for range in checkpoint.ranges {
+                try SegmentRecord(downloadID: downloadID, start: range.start, end: range.end, flushed: range.flushed).insert(db)
+            }
+            try db.execute(
+                sql: "UPDATE download SET totalBytes = ?, validator = ?, receivedBytes = ?, updatedAt = ? WHERE id = ?",
+                arguments: [checkpoint.length, checkpoint.validator, checkpoint.receivedBytes, now, downloadID]
+            )
+        }
+    }
+
+    /// The last saved checkpoint, or nil when the download has no length, validator or segments yet.
+    public func checkpoint(for downloadID: Int64) throws -> Checkpoint? {
+        try writer.read { db in
+            guard let record = try DownloadRecord.fetchOne(db, key: downloadID),
+                  let length = record.totalBytes, let validator = record.validator else { return nil }
+            let ranges = try SegmentRecord.filter(Column("downloadID") == downloadID).order(Column("start")).fetchAll(db)
+                .map { Checkpoint.ByteRange(start: $0.start, end: $0.end, flushed: $0.flushed) }
+            return ranges.isEmpty ? nil : Checkpoint(length: length, validator: validator, ranges: ranges)
+        }
+    }
+
     public func segments(for downloadID: Int64) throws -> [SegmentRecord] {
         try writer.read { db in
             try SegmentRecord.filter(Column("downloadID") == downloadID).order(Column("start")).fetchAll(db)
