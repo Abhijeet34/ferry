@@ -12,6 +12,14 @@ public struct LiveMeter: Sendable {
         /// From the last thirty seconds' speed; nil without a length or while nothing arrives.
         public var secondsLeft: Double?
 
+        /// A reading from stored figures alone, before the meter has measured anything.
+        public init(received: Int64, total: Int64?, bytesPerSecond: Double? = nil, secondsLeft: Double? = nil) {
+            self.received = received
+            self.total = total
+            self.bytesPerSecond = bytesPerSecond
+            self.secondsLeft = secondsLeft
+        }
+
         /// Whole percent, rounded down, so 100 means every byte is here.
         public var percent: Int? {
             guard let total, total > 0 else { return nil }
