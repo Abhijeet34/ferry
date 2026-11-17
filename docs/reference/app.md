@@ -13,10 +13,11 @@ Everything outside the code that depends on the app's identifiers and stored dat
 ## Accepted links
 
 `Store.add(url:)` accepts `http` and `https` with a host, stored as kind `http`, and `magnet`, stored as kind `torrent`; it trims surrounding whitespace and refuses everything else with `StoreError.unsupportedURL`.
+An optional `sha256` is trimmed and lowercased, and anything but 64 hexadecimal characters is refused with `StoreError.invalidChecksum`.
 
 ## Store schema
 
-File: `Library/Application Support/ferry.sqlite` in the app group, WAL mode, migrations `v1`.
+File: `Library/Application Support/ferry.sqlite` in the app group, WAL mode, migrations `v1` and `v2` (`v2` adds `download.sha256`).
 
 | Table | Column | Type | Default | Required |
 |---|---|---|---|---|
@@ -29,6 +30,7 @@ File: `Library/Application Support/ferry.sqlite` in the app group, WAL mode, mig
 | `download` | `receivedBytes` | integer | 0 | yes |
 | `download` | `validator` | text, ETag or Last-Modified | null | no |
 | `download` | `priority` | integer, higher starts first | 0 | yes |
+| `download` | `sha256` | text, 64 lowercase hex characters the finished file must match | null | no |
 | `download` | `lastError` | text | null | no |
 | `download` | `createdAt`, `updatedAt` | datetime | | yes |
 | `segment` | `downloadID` | integer, deleted with its download | | yes |
