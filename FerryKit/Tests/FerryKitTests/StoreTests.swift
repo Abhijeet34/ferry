@@ -70,6 +70,17 @@ struct StoreTests {
         #expect(try app.downloads().map(\.url) == ["https://example.com/shared"])
     }
 
+    @Test func addKeepsAChecksumLowercasedAndRefusesMalformedOnes() throws {
+        let store = try Store.inMemory()
+        let digest = String(repeating: "AB", count: 32)
+        let record = try store.add(url: "https://example.com/a.iso", sha256: "  \(digest) ")
+        #expect(record.sha256 == digest.lowercased())
+        for bad in ["abc", String(repeating: "z", count: 64), String(repeating: "a", count: 65)] {
+            #expect(throws: StoreError.invalidChecksum(bad)) { try store.add(url: "https://example.com/b.iso", sha256: bad) }
+        }
+        #expect(try store.downloads().count == 1)
+    }
+
     @Test func everyOlderSchemaMigratesForwardKeepingItsRows() throws {
         let migrations = Store.migrator.migrations
         for (index, name) in migrations.enumerated() {

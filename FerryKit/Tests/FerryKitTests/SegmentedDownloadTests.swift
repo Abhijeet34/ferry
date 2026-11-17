@@ -63,6 +63,22 @@ struct SegmentedDownloadTests {
         #expect(try Fixtures.sha256(output) == expected)
     }
 
+    @Test func aMatchingChecksumPassesInEitherCase() async throws {
+        let (server, url, dir, expected) = try await serve(size: 6 * Self.mib + 1)
+        defer { server.stop(); try? FileManager.default.removeItem(at: dir) }
+        let output = dir.appendingPathComponent("out.bin")
+        _ = try await SegmentedDownload(url: url, destination: output, sha256: expected.uppercased()).run()
+        #expect(try Fixtures.sha256(output) == expected)
+    }
+
+    @Test func aWrongChecksumFailsTheDownloadNamingBothHashes() async throws {
+        let (server, url, dir, expected) = try await serve(size: 6 * Self.mib + 1)
+        defer { server.stop(); try? FileManager.default.removeItem(at: dir) }
+        let wrong = String(repeating: "0", count: 64)
+        let download = SegmentedDownload(url: url, destination: dir.appendingPathComponent("out.bin"), sha256: wrong)
+        await #expect(throws: DownloadError.checksumMismatch(expected: wrong, actual: expected)) { try await download.run() }
+    }
+
     @Test func serverWithoutRangesFallsBackToOneConnection() async throws {
         var options = RangeServer.Options()
         options.supportsRanges = false

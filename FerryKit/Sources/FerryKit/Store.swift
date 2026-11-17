@@ -18,6 +18,8 @@ public struct DownloadRecord: Codable, Sendable, Equatable, Identifiable, Fetcha
     /// ETag or Last-Modified seen at probe time; resume is only safe while it holds.
     public var validator: String?
     public var priority: Int
+    /// The SHA-256 the owner supplied, lowercased; the finished file must match it.
+    public var sha256: String?
     public var lastError: String?
     public var createdAt: Date
     public var updatedAt: Date
@@ -47,6 +49,8 @@ public struct SegmentRecord: Codable, Sendable, Equatable, FetchableRecord, Pers
 
 public enum StoreError: Error, Equatable {
     case unsupportedURL(String)
+    /// A checksum that is not 64 hexadecimal characters.
+    case invalidChecksum(String)
     case appGroupUnavailable(String)
     /// A newer build migrated this database; opening it would risk writing an old schema's rows.
     case databaseTooRecent
@@ -141,6 +145,11 @@ public final class Store: Sendable {
                 t.check(sql: "start <= flushed AND flushed <= \"end\"")
             }
         }
+        migrator.registerMigration("v2") { db in
+            try db.alter(table: "download") { t in
+                t.add(column: "sha256", .text)
+            }
+        }
         return migrator
     }
 
@@ -149,8 +158,13 @@ public final class Store: Sendable {
     /// Queues a URL. Only http, https and magnet are accepted, so a hostile share or deep link
     /// cannot make the engine open a file:// or custom-scheme URL.
     @discardableResult
-    public func add(url string: String, now: Date = Date()) throws -> DownloadRecord {
+    public func add(url string: String, sha256: String? = nil, now: Date = Date()) throws -> DownloadRecord {
         let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Checked here, when the owner can still fix it, not after the download finishes.
+        let checksum = sha256?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let checksum, checksum.count != 64 || !checksum.allSatisfy(\.isHexDigit) {
+            throw StoreError.invalidChecksum(sha256 ?? "")
+        }
         guard let url = URL(string: trimmed), let scheme = url.scheme?.lowercased() else {
             throw StoreError.unsupportedURL(trimmed)
         }
@@ -164,7 +178,7 @@ public final class Store: Sendable {
         }
         var record = DownloadRecord(
             id: nil, url: trimmed, kind: kind, state: .queued, fileName: nil, totalBytes: nil,
-            receivedBytes: 0, validator: nil, priority: 0, lastError: nil, createdAt: now, updatedAt: now
+            receivedBytes: 0, validator: nil, priority: 0, sha256: checksum, lastError: nil, createdAt: now, updatedAt: now
         )
         try writer.write { db in try record.insert(db) }
         return record

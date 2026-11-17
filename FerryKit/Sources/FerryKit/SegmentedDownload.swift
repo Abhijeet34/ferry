@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 public struct DownloadStats: Sendable {
@@ -88,6 +89,7 @@ public final class SegmentedDownload: NSObject, URLSessionDataDelegate, @uncheck
     private let userAgent: String?
     private let maxRetries: Int
     private let retryBaseDelay: Duration
+    private let expectedSHA256: String?
 
     private let delegateQueue: OperationQueue = {
         let queue = OperationQueue()
@@ -122,6 +124,8 @@ public final class SegmentedDownload: NSObject, URLSessionDataDelegate, @uncheck
     ///     that refuse unknown clients.
     ///   - maxRetries: refused or dropped connections in a row, with no bytes between them,
     ///     before the download fails with the last error.
+    ///   - sha256: when set, the finished file is hashed and `run()` throws `checksumMismatch`
+    ///     unless it matches, compared case-insensitively.
     ///   - checkpoint: receives the on-disk state after an fsync, for the caller to persist.
     public init(
         url: URL,
@@ -135,6 +139,7 @@ public final class SegmentedDownload: NSObject, URLSessionDataDelegate, @uncheck
         userAgent: String? = nil,
         maxRetries: Int = 8,
         retryBaseDelay: Duration = .milliseconds(500),
+        sha256: String? = nil,
         progress: (@Sendable (_ bytesReceived: Int64) -> Void)? = nil,
         checkpoint: (@Sendable (Checkpoint) -> Void)? = nil
     ) {
@@ -149,6 +154,7 @@ public final class SegmentedDownload: NSObject, URLSessionDataDelegate, @uncheck
         self.userAgent = userAgent
         self.maxRetries = maxRetries
         self.retryBaseDelay = retryBaseDelay
+        self.expectedSHA256 = sha256?.lowercased()
         self.progressHandler = progress
         self.checkpointHandler = checkpoint
     }
@@ -236,6 +242,13 @@ public final class SegmentedDownload: NSObject, URLSessionDataDelegate, @uncheck
             }
         }
 
+        if let expectedSHA256 {
+            let actual = try Self.sha256(of: destination)
+            guard actual == expectedSHA256 else {
+                throw DownloadError.checksumMismatch(expected: expectedSHA256, actual: actual)
+            }
+        }
+
         let elapsed = clock.now - started
         let seconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
         let (bytes, resumed, retries, limit) = await withCheckedContinuation { continuation in
@@ -245,6 +258,17 @@ public final class SegmentedDownload: NSObject, URLSessionDataDelegate, @uncheck
             bytes: bytes, resumedBytes: resumed, seconds: seconds, connections: connections,
             steals: steals, retries: retries, connectionLimit: limit
         )
+    }
+
+    /// Hashes in 4 MiB reads, so a multi-gigabyte file never sits in memory.
+    static func sha256(of url: URL) throws -> String {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while let data = try handle.read(upToCount: 4 << 20), !data.isEmpty {
+            hasher.update(data: data)
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
     static func canResume(_ checkpoint: Checkpoint, probe: ProbeResult, destination: URL) -> Bool {

@@ -17,6 +17,8 @@ public enum DownloadError: Error, Equatable {
     case unknownLength
     case shortRead(segmentStart: Int64)
     case io(errno: Int32)
+    /// The finished file's SHA-256 differs from the one the owner supplied.
+    case checksumMismatch(expected: String, actual: String)
 }
 
 public enum Probe {
