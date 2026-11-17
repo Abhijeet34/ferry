@@ -82,7 +82,7 @@ if command -v shellcheck >/dev/null; then
 else
   skip "shell" "shellcheck not installed"
 fi
-step "zsh syntax" bash -c 'for f in spikes/bgthroughput/tools/*.sh; do zsh -n "$f" || exit 1; done'
+step "zsh syntax" bash -c 'for f in scripts/acceptance.sh spikes/bgthroughput/tools/*.sh; do zsh -n "$f" || exit 1; done'
 
 echo
 if [ ${#failed[@]} -gt 0 ]; then
