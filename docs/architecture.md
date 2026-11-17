@@ -36,6 +36,7 @@ On success the file is checked against any supplied SHA-256 and moved to its fin
 
 ## Known limits
 
-- Battery cost of background downloading is unmeasured: every 2026-11-17 run was on USB power (decision 0002).
+- Battery cost of background downloading is unmeasured: the on-battery acceptance passes did not log the battery level (decision 0003).
+- A background-session hand-off started after the app has left the screen is deferred by iOS; on battery it moved 0 bytes in 406 s, so an expiry in the background pauses the queue in practice (decision 0003).
 - The connection limit only shrinks within a run: after a 403, 429, 503 or reset halves it, it does not grow back, so a server that throttled briefly stays at the lower count until the next run (`SegmentedDownload.retryOrFail`).
 - The torrent engine has no HTTPS trackers until OpenSSL is built for iOS (decision 0001).
