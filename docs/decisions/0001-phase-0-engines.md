@@ -7,7 +7,7 @@ The third spike, background throughput on a device, is open and will be recorded
 
 ## Context
 
-[PLAN.md](../PLAN.md) Phase 0 asks three questions that could reshape the product; two need no device.
+[PLAN.md](../../PLAN.md) Phase 0 asks three questions that could reshape the product; two need no device.
 Can a preallocated file written with `pwrite` from 1 MiB buffers keep up with 8 connections?
 Does libtorrent-rasterbar build for iOS arm64 and can Swift call it?
 Both ran on 2026-11-17 with Xcode 27.2 and Swift 6.4.2 on an arm64 Mac.

@@ -12,7 +12,7 @@ An optional remote mode drives aria2 on the owner's Mac for the always-on, deskt
 
 ## Goals
 
-Each goal is checkable; the work plan, `docs/PLAN.md`, names the test that proves it.
+Each goal is checkable; the [plan](../../PLAN.md) names the test that proves it.
 
 1. Download any HTTP(S) URL with 1 to 16 parallel range connections, falling back to one connection when the server lacks `Accept-Ranges`.
 1. Produce a file byte-identical to the source (SHA-256 match), including after pause, resume, app kill and device reboot.

@@ -1,7 +1,7 @@
 # ferry
 
 A personal-use iOS download manager; never an App Store build, so on-device BitTorrent and the silent-audio keep-alive are allowed.
-`docs/spec/download-manager.md` owns the goals and design, `docs/PLAN.md` the phases, and `docs/decisions/` every measured choice with its raw data.
+`docs/spec/download-manager.md` owns the goals and design, `PLAN.md` the phases, and `docs/decisions/` every measured choice with its raw data.
 
 ## Build
 

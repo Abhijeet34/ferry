@@ -1,7 +1,7 @@
 # Ferry work plan
 
 Status: approved 2026-11-17 by the owner.
-Scope is [SPEC.md](SPEC.md); each phase ends with a demo and the named proof, and the next phase starts only after it passes.
+Scope is [the spec](docs/spec/download-manager.md); each phase ends with a demo and the named proof, and the next phase starts only after it passes.
 
 ## Phase 0: spikes that can kill the design
 
@@ -13,7 +13,7 @@ Scope is [SPEC.md](SPEC.md); each phase ends with a demo and the named proof, an
 
 If background throughput is poor in every mode, the plan stops and the spec changes; this is the one finding that reshapes the product.
 
-Result, 2026-11-17: all three spikes passed except battery cost, which needs an unplugged run; see [0001](decisions/0001-phase-0-engines.md) and [0002](decisions/0002-background-execution.md).
+Result, 2026-11-17: all three spikes passed except battery cost, which needs an unplugged run; see [0001](docs/decisions/0001-phase-0-engines.md) and [0002](docs/decisions/0002-background-execution.md).
 
 ## Phase 1: foundations
 
