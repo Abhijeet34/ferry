@@ -29,6 +29,9 @@ final class RangeServer: @unchecked Sendable {
         var drops = 0
         /// Every request after the first (the probe) answers this status with no body.
         var statusAfterProbe: Int?
+        /// Requests beyond this many open bodies get no answer at all, as transfers a system
+        /// has deferred look to the client.
+        var stallBeyond: Int?
     }
 
     /// What the server saw, for tests to assert on.
@@ -36,6 +39,7 @@ final class RangeServer: @unchecked Sendable {
         var requests = 0
         var rejected = 0
         var peakConcurrent = 0
+        var openBodies = 0
         var userAgents: Set<String> = []
     }
 
@@ -51,7 +55,9 @@ final class RangeServer: @unchecked Sendable {
     var seen: Seen {
         lock.lock()
         defer { lock.unlock() }
-        return seenState
+        var copy = seenState
+        copy.openBodies = active
+        return copy
     }
 
     init(file: URL, options: Options = Options()) throws {
@@ -127,7 +133,9 @@ final class RangeServer: @unchecked Sendable {
             refusal = options.overLimitStatus
         }
         if refusal != nil { seenState.rejected += 1 }
+        let stall = refusal == nil && requests > 1 && options.stallBeyond.map { active >= $0 } == true
         lock.unlock()
+        if stall { return }
         if let refusal {
             var header = "HTTP/1.1 \(refusal) Refused\r\nContent-Length: 0\r\nConnection: close\r\n"
             if let retryAfter = options.retryAfter { header += "Retry-After: \(retryAfter)\r\n" }
