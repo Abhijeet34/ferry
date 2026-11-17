@@ -1,0 +1,35 @@
+t_seconds,bytes,state,note
+0.0,0,active,start mode=bgsession url=https://github.com/ollama/ollama/releases/download/v0.40.16/ollama-linux-amd64-rocm.tar.zst seconds=600 connections=8 freeBytes=21066992712 device=iPhone os=27.2
+0.0,0,active,enter-foreground
+0.1,0,active,
+0.5,0,active,probe length=1053876146 ranges=true
+0.5,0,active,cancelled-stale tasks=0
+0.6,0,active,batch-started
+1.2,0,active,
+2.2,5767855,active,
+3.3,7275183,active,
+4.3,10140088,active,
+5.3,14313192,active,
+6.4,20222298,active,
+7.4,25706303,active,
+8.5,30875467,active,
+9.6,35877133,active,
+10.6,40734560,active,
+11.7,45857118,active,
+12.7,51690972,active,
+13.7,55623239,active,
+14.7,59974975,active,
+15.8,64890624,active,
+16.7,69421280,background,enter-background
+16.8,70306241,background,
+260.5,71456530,background,
+260.6,1053876146,background,batch-complete
+260.7,1053876146,background,batch-started
+260.7,1053876146,background,finish-events
+577.8,1053876146,background,
+582.3,1053876146,background,
+607.4,1053876146,background,
+607.4,1053876146,background,refresh tasks=8
+607.4,1053876146,background,end mode=bgsession bytes=1053876146 avgMiBps=1.65
+607.4,1053876146,active,enter-foreground
+607.5,1053876146,active,refresh tasks=8
