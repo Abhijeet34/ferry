@@ -13,6 +13,18 @@ Scope is [the spec](docs/spec/download-manager.md); each phase ends with a demo 
 
 If background throughput is poor in every mode, the plan stops and the spec changes; this is the one finding that reshapes the product.
 
+### Phase 0b: media-link spike, run alongside Phase 3a
+
+The owner asked for yt-dlp support on 2026-11-18; it can kill or reshape Phase 4b, so it is measured before any of it is built.
+
+| Question | Proof |
+|---|---|
+| Does yt-dlp run in-process on iOS inside an embedded CPython (BeeWare `Python-Apple-support`, PEP 730), with no subprocess? | A public-domain test video's metadata and format list come back on the iPhone 13 |
+| Can YouTube's JavaScript challenge be solved without an external runtime, which iOS cannot launch, through a yt-dlp challenge-provider plugin that calls JavaScriptCore? | Full format list, not the reduced no-runtime list, for the same video |
+| Can Ferry's own HTTP engine download the chosen MP4 video and M4A audio streams, and AVFoundation mux them without ffmpeg? | The muxed file plays in Files.app; its size and the added app size are recorded |
+
+Kill rule: if any row fails, media links move to the remote mode in Phase 6 (yt-dlp on the Mac), recorded in `docs/decisions/`.
+
 Result, 2026-11-17: all three spikes passed except battery cost, which needs an unplugged run; see [0001](docs/decisions/0001-phase-0-engines.md) and [0002](docs/decisions/0002-background-execution.md).
 
 ## Phase 1: foundations
@@ -31,23 +43,123 @@ Proof: tests against the local server for spec goals 1, 2, 4 and 10, including k
 
 Result, 2026-11-17: passed; 47 tests in `scripts/check.sh`, and on battery the background ran at 143 percent of foreground unlocked and 86 percent locked with no expiry; the battery level used was not logged; see [0003](docs/decisions/0003-background-acceptance.md).
 
-## Phase 3: app UI
+## Phase 3a: app UI
 
-Queue, add sheet with live probe, task detail with segment map, settings (active limit, speed limits, network policy), iPad layout.
+Built to the approved high-fidelity design (Harbour): Queue, Finished, task detail, add sheet with live probe, settings, search, first run, iPad split view.
+The design replaced the spec's segment map with one connections line and moved search to a tab-bar button; the spec is updated to match.
 
-Proof: XCUITest for add, pause, resume, remove; the accessibility checks in goal 13; a frame-rate trace with 10 active tasks.
+1. Schema v3: `startedAt`, `finishedAt`, `attempts`, `host`, and the server's reply capped at 4 KB, because the design shows each of them.
+1. Long lists: a composite index on `(state, finishedAt DESC, id)`; Finished loads in keyset pages of 100 and observes only the loaded window; Queue loads whole, since the scheduler bounds it.
+1. Search: an FTS5 external-content table over name and host, kept in step by triggers, prefix-matching as the owner types; the result set is observed like any list, so a downloading result shows live progress and the same ferry line as the Queue.
+1. Lists are inset-grouped cards, one per section, and every count names its unit ("4 files, 4.9 GB").
+1. Long content never becomes one long scroll: on the Queue, Needs attention and Up next show two rows and then Show all, which opens that section alone, paged; Finished folds older days; a torrent's file list and tracker list open as their own screens.
+1. Search opens on a list of six filters (Downloading, Paused, Needs attention, Seeding, Finished today, Torrents), each with its live count and each a query on a stored state, so the filter is exact; empty filters are hidden; a chosen filter becomes a search token in the field. No results uses the system `ContentUnavailableView.search` wording.
+1. Finished jumps through history by dragging the system scroll indicator, with the sticky month header naming where you are; tapping the header opens a month list. No custom index.
+1. Seeding uses the same line as downloading, mirrored and green, and the seeding detail keeps the downloading detail's rows in the same order. Its figure is megabytes sent back, never a ratio.
+1. Live numbers are true and calm: amounts and percentages are exact; speed is the real bytes of the last 2 seconds; time left is "about N min" from the last 30 seconds and may rise or fall; every number on screen updates together on one 1-second beat; digits are monospaced (`.monospacedDigit()`) and swap with no rolling transition (`.contentTransition(.identity)`); the progress line animates between two real readings, never ahead of them; Reduce Motion stops the ferry rocking, never the numbers. Proof: a unit test feeds recorded byte counts and asserts the shown speed equals the last 2 seconds' bytes and that all values change on the same tick.
+1. Checksum safety: SHA-256 is computed over the contiguous prefix while downloading, so only the tail is hashed after the last byte; until it matches, the file stays in a private folder under Application Support, invisible to Files and other apps; Open and Share are replaced by the check's progress; on a match the file is moved atomically into the Ferry folder; on a mismatch it stays private with Download again, Remove, and Keep anyway behind a confirmation. Proof: an integration test serves a corrupted file and asserts it never appears in the Ferry folder; a test times the post-download check for a 6 GB file on the device.
+1. Floating glass keeps what is behind it unreadable: the system scroll-edge effect under the tab bar and top buttons, and Reduce Transparency makes them solid. Check: a screenshot test with text scrolled under the tab bar.
+1. One large figure, only where progress is the screen's job: the download detail's percentage and the amount sent while seeding. The Queue shows a full-width ferry line for the whole queue under its title, with the rate in ink in the line beneath; a finished file leads with Open and Share under its name, size in the line above. Faults carry no box: a red headline with the warning glyph, plain text, and the way out as a link. Approved as Harbour v22.
+1. A row's trailing glyph comes from the system control, never drawn by hand: `NavigationLink` (›) only for a screen inside Ferry; `Picker` with `.menu` style (⌃⌄) for a choice made in place; `Link` or `openURL` with `arrow.up.forward` (↗) for Files and iOS Settings; nothing for a fixed value, a `TextField` (Save as) or an in-place action (search filters). When a choice has only one valid value, such as Start when the file does not fit, the row shows it as fixed text. Long sections shorten one way only: the first two rows, then Show all, when there are more than three. Proof: an XCUITest walks every Settings and add-sheet row and checks each one's accessibility traits (button, adjustable, link) against this table.
+1. Content keys are flat in the system prominent style and cards carry a hairline only; shadows belong to the floating glass layer.
+1. Remaining states drawn in Harbour v17 and built in Phase 3a: Select in Finished, the press-and-hold menu, the Remove confirmation and 5-second Undo, not enough space before download (Phase 3b builds the waiting), start later (Phase 3b), a video link (Phase 4b), already downloaded, Show all, notifications denied, and the largest text size. The Share extension compact sheet is built in Phase 5.
+1. Legibility: SF Pro's high-legibility stylistic set (`ss06`: serifed I, tailed l, slashed zero) on all app text through `UIFontDescriptor` feature settings, since I and l are otherwise the same shape in file names; large figures tracked no tighter than -2%; times follow the 12- or 24-hour setting via `Date.FormatStyle`; nothing below 13 points. Proof: a snapshot test renders "Il1 0O" in each text style and checks it against a reference image.
+1. No hardcoded device or version text: About reads `UIDevice.current.localizedModel` and `CFBundleShortVersionString` with `CFBundleVersion`.
+1. Type follows Dynamic Type styles: row names Body, detail names Title 2, summaries Subheadline, meta Footnote; the large figures scale with `@ScaledMetric` and are capped so the largest text size still fits.
+1. Glass only on the floating layer (top buttons, tab bar, search), through the system `glassEffect`, never hand-made; content keys use the system prominent button style; the selected tab is the system capsule.
+1. Foldable iPhone: one column below 600 points wide, list and detail above it; folding keeps the selection, scroll position, open sheet and search text. Checked on the iPhone Duo simulator, whose screens are 466 by 678 and 669 by 951 points.
+1. iPad: one large figure per screen; the list column states its rate in a line.
+1. Touch: every target at least 44 by 44 points with 8 points between neighbours, whole rows tappable, no target closer than 16 points to a screen edge.
+1. States: loading, waiting, empty, no-match, long error and finished, as drawn; one arrival moment when a download finishes (the ferry docks, a success haptic), and nothing louder.
+1. Gaps the design left: Remove asks whether to delete the file too (goal 9) and offers Undo; the add sheet takes an optional SHA-256, since goal 10 checks only a supplied checksum; a disk-full state; a duplicate-link warning.
+1. Glass: system Liquid Glass with a light harbour-navy tint on bars, falling back to solid fills under Reduce Transparency and Increase Contrast.
+
+Proof:
+
+- XCUITest for add, pause, resume, remove and search.
+- The accessibility checks in goal 13, plus Voice Control by visible name and Full Keyboard Access on iPad.
+- A seeded store of 20,000 finished downloads: first frame of Finished, scrolling and search each inside the budgets in goal 12, measured with Instruments on the iPhone 13.
+- A migration test opening a v2 database with v3 code.
+
+## Phase 3b: queue controls
+
+Parallel-download limit, per-task and global speed limits, Wi-Fi-only and cellular policy, Pause in Low Power Mode, priorities, and the opt-in keep-alive decided in [0002](docs/decisions/0002-background-execution.md), which is not built yet.
+
+The keep-alive, named "Keep going when iOS would stop" in Settings:
+
+1. Add `audio` to `UIBackgroundModes` beside `processing`.
+1. Play a looped silent buffer through an `AVAudioSession` in `.playback` with `.mixWithOthers`, so other apps' sound is untouched.
+1. Run it only while the setting is on and Ferry is in the background with a torrent active or seeding, or after a `BGContinuedProcessingTask` expired with work left; stop it the moment the queue is idle.
+1. On an audio interruption (a call), let the downloads fall back to the continued task, and restart the silence when the interruption ends.
+
+Start, a row in the add sheet with Now, Tonight after 01:00, When there is room, and Choose a time:
+
+1. Two new stored states beside `queued` (schema v3, today `Store.State` has only queued, active, paused, completed, failed): `scheduled` with a start date, and `waitingForSpace`. The queue scheduler, also new in this phase, never starts either early.
+1. Web downloads use `URLSessionTask.earliestBeginDate` on the background session, so iOS starts them at that time or later even with Ferry closed; the copy says "after", never "at". When Ferry is open at the time, the segmented engine takes over.
+1. Torrents can be scheduled only while the keep-alive is on, since iOS closes peer connections while Ferry is suspended; otherwise the option is unavailable with that reason.
+1. Free space is read from `volumeAvailableCapacityForImportantUsage` when a download is added, on launch, on each background wake, and after a removal in Ferry. A download that does not fit is offered When there is room instead of a disabled key, and starts on its own when it fits, posting a notification if Ferry is in the background.
+
+Links open in the default browser through `UIApplication.open`, and the copy says "your browser": iOS has no API that names the default browser (`UIApplication.isDefault(_:)`, iOS 18.2, reports only on the calling app).
+
+Proof: tests against the local range server for each limit; a test that a scheduled task does not begin before its date and that a too-large download moves from waiting to active once space is freed; a frame-rate trace with 10 active tasks; an unplugged on-device run of the keep-alive that logs battery level at start and end, which 0003 did not record.
+
+### Settings: what each one does and how it is proven
+
+A setting ships only with its feature and a test that flips it and checks the behaviour; a switch that changes nothing is a defect.
+"Connections each" was dropped on 2026-11-18: the engine chooses it, starting at 8, backing off on 429, 503 or resets, regrowing when the server keeps up, capped at 16.
+
+| Setting | Control | Mechanism | Proof | Phase |
+|---|---|---|---|---|
+| Downloads at once | Stepper, 1 to 10 | Scheduler active limit | Local server: with 2, a third task stays queued until one finishes | 3b |
+| Speed limit | Picker | Token bucket in the engine's read loop; libtorrent's rate limit for torrents. A background `URLSession` handoff cannot be throttled, and the setting says so | Local server measures the rate within 10 percent | 3b, 4 |
+| Use cellular data | Switch | `allowsCellularAccess` on every session; torrents pause on cellular | Network Link Conditioner on the device | 3b |
+| Pause in Low Power Mode | Switch | `ProcessInfo.isLowPowerModeEnabled` and its change notification | Toggle Low Power Mode on the device mid-download | 3b |
+| Keep going when iOS would stop | Switch, off | Silent-audio keep-alive above | Unplugged run with battery logged | 3b |
+| When you remove a download | Picker: Ask, Keep file, Delete file | Remove asks or follows the choice; Undo for 5 s | XCUITest for each choice | 3a |
+| Seed after downloading | Picker: Off, Until its size, Until twice its size, Always; per torrent in the add sheet | Swift actor compares uploaded to downloaded and pauses at the ratio, since libtorrent's share limit is session-wide | Local seeder test stops at 1.0 | 4 |
+| Seed on cellular | Switch, off | Seeding paused on cellular | Device run | 4 |
+| Extra trackers | Screen with a switch | Daily fetch merged as a lower tier | Test with a local list server | 4 |
+| When a download finishes, When one needs attention | Switch | Ferry does not post that kind; greyed with a link to iOS Settings when notifications are denied | Unit test of the posting rules, device check | 5 |
+| Progress on the Lock Screen | Switch | No Live Activity is started; iOS's own Live Activities switch also wins | Device check | 5 |
 
 ## Phase 4: torrent engine
 
-libtorrent XCFramework, Swift actor wrapper, magnet and `.torrent` add flow with file picker, piece map, resume data, tracker list refresh.
+libtorrent XCFramework, Swift actor wrapper, magnet and `.torrent` add flow with file picker, resume data, tracker handling and seeding.
+The spike in `spikes/libtorrent` sets only listen interfaces, DHT, LSD, UPnP and NAT-PMP, and error alerts; everything below is new work.
 
-Proof: a local tracker plus seeder on this Mac serves a torrent the device completes with a SHA-256 match, then resumes after an app kill without a full recheck.
+1. Trackers: keep each torrent's own tiers; merge an extra list, fetched at most daily and cached in the app group, as a lower tier; record each tracker's last result and next announce for the Trackers screen.
+1. OpenSSL in the XCFramework, so the HTTPS trackers that most of an extra list is made of work ([0001](docs/decisions/0001-phase-0-engines.md)).
+1. Resume data saved on every `save_resume_data_alert`, on pause and on backgrounding, written atomically to the app group, so a kill never forces a full recheck.
+1. Seeding: stop once the amount sent back reaches the chosen goal (its size, twice its size, or never); Wi-Fi only unless allowed; in the background only with the keep-alive on, since iOS closes peer sockets on suspend.
+1. Choosing files: a large sheet when a torrent has more than 20 files, with folders that fold, a part-chosen state, Select all, and a filter; the selection is applied through libtorrent file priorities.
+1. Adding a torrent, three ways in, one sheet:
+   - Magnet: `magnet:` is declared in `CFBundleURLTypes` and handled by `.onOpenURL` (and by the Share extension and paste). `lt::parse_magnet_uri` validates it (v1 `btih`, v2 `btmh`, hybrid); a bad hash is refused in words. The `dn` name shows at once, and the file list is fetched from peers with progress ("4 peers so far"). Add to queue works before the list arrives: every file is chosen and the list keeps being fetched in the background. The metadata is saved so it is never fetched twice.
+   - `.torrent` file: `org.bittorrent.torrent` is declared in `UTImportedTypeDeclarations` (extension `torrent`, MIME `application/x-bittorrent`) with a `CFBundleDocumentTypes` entry, so Open in Ferry appears for a browser download or a file in Files. Ferry copies the file in (security-scoped access when it is opened in place) and parses it with `lt::torrent_info`.
+   - Web link to a `.torrent`, pasted or shared: Ferry fetches it itself when the URL ends in `.torrent` or the response is `application/x-bittorrent`, capped at 10 MB, and goes straight to the file list. A tapped web link stays with the browser, since iOS gives `https` links to apps only through universal links on domains the app owns.
+   - All three land on the same add sheet with the file list; the same info hash already in the Queue or Finished shows Already downloaded.
+1. Network changes: rebind listen sockets when the interface changes (Wi-Fi to cellular), and pause torrents on cellular unless allowed.
+1. Local network: LSD multicast and UPnP or NAT-PMP trigger the Local Network permission; ask in context and show "Off, allow in Settings" when refused.
+
+The torrent detail shows peers, trackers working, files chosen and data sent; the piece map is dropped, matching the design.
+
+Proof: a local tracker plus seeder on this Mac serves a torrent the device completes with a SHA-256 match, then resumes after an app kill without a full recheck; `xcrun simctl openurl` with a magnet and opening a `.torrent` from Files both land on the file list; unit tests parse v1, v2 and hybrid magnets, a magnet with no name, a bad hash, and a corrupted `.torrent`; it then seeds to a second client until ratio 1.0 and stops; a dead tracker in the list shows as not answering while the others work.
+
+## Phase 4b: media links
+
+Paste or share a page link (YouTube and the other sites yt-dlp supports) and download the media through the Phase 0b route.
+The add sheet shows title, length and a short list of formats instead of a file size; extraction runs again before any resume, because stream links expire.
+
+Proof: three sites from yt-dlp's supported list complete on the device with a playable file, and one is resumed after an app kill.
 
 ## Phase 5: system surfaces
 
 Live Activity and Dynamic Island, notifications, Share extension, App Intents and Shortcuts, Control Center control, `ferry://` and `magnet:` handling, Files.app visibility.
 
-Proof: each entry point adds a task end to end on a device, recorded as a screen capture.
+Notifications: permission asked after the first download starts; finished files notify passively and group into one thread; failures notify actively with Retry, Paste new link and Remove; nothing notifies while Ferry is in front; a delivered notification is removed when its file is opened or removed.
+Each download posts under one identifier, its id, so a later state replaces the earlier notification instead of adding another.
+One Live Activity for the whole queue, with Pause and Resume through an App Intent; its ferry shows the real state: sailing while bytes move, grey and still when paused, docked when done, ending with a summary that stays 15 minutes.
+
+Proof: each entry point adds a task end to end on a device, recorded as a screen capture; each of the three notification switches turns its notification off.
 
 ## Phase 6: remote mode
 
