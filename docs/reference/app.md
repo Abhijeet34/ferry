@@ -38,3 +38,11 @@ File: `Library/Application Support/ferry.sqlite` in the app group, WAL mode, mig
 | `segment` | `flushed` | integer, `start <= flushed <= end` | | yes |
 
 `Store.saveCheckpoint(_:for:)` replaces a download's `segment` rows and sets its `totalBytes`, `validator` and `receivedBytes` in one transaction; `Store.checkpoint(for:)` reads them back, and returns nothing until all three exist.
+`Store.markOnDisk(_:_:for:)` records a range finished out of order by splitting the segment that holds it and merging finished neighbours, in one transaction.
+
+## Files
+
+| Path, inside the downloads directory | What it is |
+|---|---|
+| `.partial/<id>` | A download in progress, named by its `download.id`; hidden from Files.app by the leading dot |
+| `<fileName>` | A finished download under its sanitized name; a clash becomes `<name> 2.<ext>`, `<name> 3.<ext>` |

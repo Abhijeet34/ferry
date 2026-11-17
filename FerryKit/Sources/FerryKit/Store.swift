@@ -232,6 +232,60 @@ public final class Store: Sendable {
         }
     }
 
+    /// Records that bytes `start..<end` are on disk although they may not follow what was
+    /// already flushed, as a background chunk finishing out of order does. The segment holding
+    /// them is split around the range, then finished neighbours are merged, in one transaction,
+    /// so any number of processes may report chunks without losing one another's.
+    public func markOnDisk(_ start: Int64, _ end: Int64, for downloadID: Int64, now: Date = Date()) throws {
+        try writer.write { db in
+            let rows = try SegmentRecord.filter(Column("downloadID") == downloadID).order(Column("start")).fetchAll(db)
+            var ranges: [Checkpoint.ByteRange] = []
+            for row in rows {
+                // Only the not-yet-flushed part of a segment can gain bytes.
+                let gapStart = max(row.flushed, start), gapEnd = min(row.end, end)
+                guard gapStart < gapEnd else {
+                    ranges.append(Checkpoint.ByteRange(start: row.start, end: row.end, flushed: row.flushed))
+                    continue
+                }
+                if gapStart == row.flushed {
+                    ranges.append(Checkpoint.ByteRange(start: row.start, end: row.end, flushed: gapEnd))
+                } else {
+                    ranges.append(Checkpoint.ByteRange(start: row.start, end: gapStart, flushed: row.flushed))
+                    ranges.append(Checkpoint.ByteRange(start: gapStart, end: row.end, flushed: gapEnd))
+                }
+            }
+            var merged: [Checkpoint.ByteRange] = []
+            for range in ranges {
+                if let last = merged.last, last.flushed == last.end, last.end == range.start {
+                    merged[merged.count - 1] = Checkpoint.ByteRange(start: last.start, end: range.end, flushed: range.flushed)
+                } else {
+                    merged.append(range)
+                }
+            }
+            try SegmentRecord.filter(Column("downloadID") == downloadID).deleteAll(db)
+            for range in merged {
+                try SegmentRecord(downloadID: downloadID, start: range.start, end: range.end, flushed: range.flushed).insert(db)
+            }
+            let received = merged.reduce(Int64(0)) { $0 + ($1.flushed - $1.start) }
+            try db.execute(sql: "UPDATE download SET receivedBytes = ?, updatedAt = ? WHERE id = ?", arguments: [received, now, downloadID])
+        }
+    }
+
+    /// Changes one download in a transaction; a missing download is not an error, because the
+    /// owner may have removed it while it ran.
+    public func update(_ downloadID: Int64, now: Date = Date(), _ change: (inout DownloadRecord) -> Void) throws {
+        try writer.write { db in
+            guard var record = try DownloadRecord.fetchOne(db, key: downloadID) else { return }
+            change(&record)
+            record.updatedAt = now
+            try record.update(db)
+        }
+    }
+
+    public func download(_ downloadID: Int64) throws -> DownloadRecord? {
+        try writer.read { db in try DownloadRecord.fetchOne(db, key: downloadID) }
+    }
+
     public func segments(for downloadID: Int64) throws -> [SegmentRecord] {
         try writer.read { db in
             try SegmentRecord.filter(Column("downloadID") == downloadID).order(Column("start")).fetchAll(db)
