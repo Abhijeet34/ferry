@@ -12,8 +12,7 @@ import Foundation
 public final class RangeHandoff: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     // `session` is set once in init; the rest is touched only on the serial delegate queue.
     public static let identifier = "com.halderworks.ferry.handoff"
-    /// Small enough that cancelling an unfinished chunk on return loses little.
-    public static let chunkSize: Int64 = 16 << 20
+    private let chunkSize: Int64
 
     private let store: Store
     private let partialFile: @Sendable (Int64) -> URL
@@ -34,8 +33,10 @@ public final class RangeHandoff: NSObject, URLSessionDownloadDelegate, @unchecke
         store: Store,
         configuration: URLSessionConfiguration = .background(withIdentifier: RangeHandoff.identifier),
         partialFile: @escaping @Sendable (Int64) -> URL,
+        chunkSize: Int64 = 16 << 20,
         onEvent: @escaping @Sendable (String) -> Void = { _ in }
     ) {
+        self.chunkSize = chunkSize
         self.store = store
         self.partialFile = partialFile
         self.onEvent = onEvent
@@ -56,7 +57,7 @@ public final class RangeHandoff: NSObject, URLSessionDownloadDelegate, @unchecke
         for range in checkpoint.ranges where range.flushed < range.end {
             var offset = range.flushed
             while offset < range.end {
-                let end = min(offset + Self.chunkSize, range.end)
+                let end = min(offset + chunkSize, range.end)
                 var request = URLRequest(url: url)
                 request.setValue("bytes=\(offset)-\(end - 1)", forHTTPHeaderField: "Range")
                 request.setValue(checkpoint.validator, forHTTPHeaderField: "If-Range")
@@ -72,12 +73,47 @@ public final class RangeHandoff: NSObject, URLSessionDownloadDelegate, @unchecke
         return count
     }
 
+    /// Cancels the chunks that have not received a byte and returns how many are still
+    /// transferring. nsurlsessiond runs every chunk at once (64 measured on the iPhone 13), so
+    /// cancelling them all on return threw away minutes of progress; a chunk that never
+    /// started costs nothing to cancel, and the rest are left to finish.
+    @discardableResult
+    public func cancelUnstarted() async -> Int {
+        let tasks = await session.allTasks.filter { $0.state == .running || $0.state == .suspended }
+        let unstarted = tasks.filter { $0.countOfBytesReceived == 0 }
+        unstarted.forEach { $0.cancel() }
+        onEvent("handoff-kept \(tasks.count - unstarted.count) cancelled-unstarted \(unstarted.count)")
+        return tasks.count - unstarted.count
+    }
+
     /// Cancels every chunk still in flight; finished chunks are already in the store.
     public func cancelAll() async {
         let tasks = await session.allTasks
         tasks.forEach { $0.cancel() }
         onEvent("handoff-cancelled tasks=\(tasks.count)")
         await idle()
+    }
+
+    /// One line on the session's chunks, for the event log: how many in each state, bytes
+    /// received across them, and the first error or HTTP status seen.
+    public func snapshot() async -> String {
+        let tasks = await session.allTasks
+        var states: [String: Int] = [:]
+        for task in tasks {
+            let name = switch task.state {
+            case .running: "running"
+            case .suspended: "suspended"
+            case .canceling: "canceling"
+            case .completed: "completed"
+            @unknown default: "unknown"
+            }
+            states[name, default: 0] += 1
+        }
+        let received = tasks.reduce(Int64(0)) { $0 + $1.countOfBytesReceived }
+        let firstError = tasks.compactMap { $0.error?.localizedDescription }.first ?? "none"
+        let status = tasks.compactMap { ($0.response as? HTTPURLResponse)?.statusCode }.first.map(String.init) ?? "none"
+        let detail = states.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " ")
+        return "handoff-snapshot tasks=\(tasks.count) \(detail) received=\(received) status=\(status) error=\(firstError)"
     }
 
     /// Returns once no chunk is in flight.

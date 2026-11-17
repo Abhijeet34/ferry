@@ -165,6 +165,44 @@ struct EngineTests {
         #expect(try Fixtures.sha256(engine.directory.appending(path: "file.bin")) == served.sha256)
     }
 
+    @Test func onReturnUnstartedChunksAreCancelledAndTransferringOnesKept() async throws {
+        let dir = try Fixtures.tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var slow = RangeServer.Options()
+        slow.bytesPerSecond = 2 * Self.mib
+        let size = 24 * Self.mib
+        let served = try await serve(size: size, in: dir, slow)
+        defer { served.server.stop() }
+        let store = try Store.inMemory()
+        let id = try #require(try store.add(url: served.url.absoluteString).id)
+        let engine = try engine(store, in: dir)
+        await engine.start()
+        try await waitUntil(store, id, hasReceived: Int64(2 * Self.mib))
+        await engine.stop()
+
+        // The engine's cancelled connections must be gone, or they count against the two.
+        while served.server.seen.openBodies > 0 { try await Task.sleep(for: .milliseconds(10)) }
+        // The server answers two chunks and leaves the rest unanswered, as deferred ones are.
+        served.server.options.stallBeyond = 2
+        let handoff = RangeHandoff(store: store, configuration: .ephemeral, partialFile: { engine.partialFile(for: $0) }, chunkSize: Int64(Self.mib))
+        let chunks = try handoff.handOff(downloadID: id, url: served.url)
+        try await Task.sleep(for: .milliseconds(300))
+        let kept = await handoff.cancelUnstarted()
+        #expect(kept >= 1 && kept <= 2, "kept \(kept) of \(chunks)")
+        await handoff.idle()
+        let afterHandoff = try #require(try store.checkpoint(for: id)).receivedBytes
+        // The kept chunks landed; the cancelled ones were left for the engine.
+        #expect(afterHandoff > Int64(2 * Self.mib))
+        #expect(afterHandoff < Int64(size))
+        #expect(chunks > kept)
+
+        served.server.options.bytesPerSecond = nil
+        served.server.options.stallBeyond = nil
+        await engine.start()
+        await engine.idle()
+        #expect(try Fixtures.sha256(engine.directory.appending(path: "file.bin")) == served.sha256)
+    }
+
     @Test func aChunkFromAChangedFileIsRefusedAndNotRecorded() async throws {
         let dir = try Fixtures.tempDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }

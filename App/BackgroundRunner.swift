@@ -21,6 +21,9 @@ final class BackgroundRunner {
     private var handedOff = false
     private var handlingSessionEvents = false
     private var measurementEnded = false
+    /// Every scene activation calls start(); one pass at a time keeps them from stacking up
+    /// behind the same hand-off.
+    private var starting = false
     private var log: MeasurementLog?
     private var measuredID: Int64?
 
@@ -44,12 +47,17 @@ final class BackgroundRunner {
 
     /// Starts the queue and, while the app is on screen, asks for continued processing time.
     func start() {
-        guard !measurementEnded else { return }
+        guard !measurementEnded, !starting else { return }
+        starting = true
         Task {
+            defer { starting = false }
             // Asks the session, not a flag: after a relaunch this process never handed anything
             // off, yet chunks from the last one may still be running and would race the engine.
-            // Chunks that finished are in the store; the engine fetches the rest itself.
-            await handoff.cancelAll()
+            // Transferring chunks finish first, so their bytes are kept; then the engine
+            // fetches whatever is left.
+            if await handoff.cancelUnstarted() > 0 {
+                await handoff.idle()
+            }
             handedOff = false
             await engine.start()
             submitContinuedTask()
@@ -160,7 +168,9 @@ final class BackgroundRunner {
                     note("handoff-failed \(error)")
                 }
             }
-            finishTask(success: false)
+            // iOS shows a task that ends unsuccessfully as "Task Failed"; with a hand-off the
+            // download goes on, so that would be untrue.
+            finishTask(success: handedOff)
         }
     }
 
@@ -218,11 +228,16 @@ final class BackgroundRunner {
                 task.progress.completedUnitCount = progress.receivedBytes / mib
             }
             log?.row(bytes: bytes, state: appState)
+            sampleCount += 1
+            if handedOff, sampleCount % 5 == 0 {
+                note(await handoff.snapshot())
+            }
             try? await Task.sleep(for: .seconds(1))
         }
     }
 
     private var appState = "active"
+    private var sampleCount = 0
 
     private func observeAppState() {
         let center = NotificationCenter.default
