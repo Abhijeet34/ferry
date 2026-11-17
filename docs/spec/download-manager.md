@@ -25,15 +25,16 @@ Each goal is checkable; the [plan](../../PLAN.md) names the test that proves it.
 1. Store finished files where Files.app can see and open them, with optional delete-file-on-remove.
 1. Verify a checksum when the user supplies one.
 1. Remote mode: list, add, pause and remove tasks on a remote aria2 JSON-RPC endpoint.
-1. Hold the UI at 120 Hz on a ProMotion device while 10 tasks run, with progress updates throttled to what the eye can read.
-1. Pass VoiceOver, Dynamic Type up to AX5, and Reduce Motion checks on every screen.
+1. Hold the UI at 120 Hz on a ProMotion device while 10 tasks run, with progress updates throttled to what the eye can read; on the iPhone 13 (60 Hz), no dropped frames while scrolling 20,000 finished downloads, the first frame of any list inside 100 ms of opening it, and search results inside 50 ms of each keystroke.
+1. Pass VoiceOver, Voice Control, Full Keyboard Access, Dynamic Type up to AX5, Bold Text, Increase Contrast, Reduce Transparency and Reduce Motion checks on every screen, with every touch target at least 44 by 44 points.
+1. Download media from a page link on the sites yt-dlp supports, picking a format before it starts (added by the owner 2026-11-18).
 
 ## Non-goals
 
 - App Store or public distribution: personal devices only, installed from Xcode or internal TestFlight.
 - Bundling aria2 on the device: its licence is no longer the blocker for personal use, but it owns its own sockets, cannot use background `URLSession`, and stops on every suspend; libtorrent plus a native HTTP engine covers its job.
 - On-device FTP: `URLSession` FTP is deprecated since iOS 16, cannot resume and cannot run in a background session ([Apple forums][ftp]). Remote mode covers it.
-- Media stream ripping (HLS, DASH, site extractors): a different product.
+- Live streams and media under DRM (FairPlay, Widevine): neither yt-dlp nor Ferry can save them.
 - A browser: Ferry receives links, it does not render pages.
 - UPnP, tray, Touch Bar and the other desktop-only features.
 
@@ -51,6 +52,7 @@ Each goal is checkable; the [plan](../../PLAN.md) names the test that proves it.
 | BitTorrent | libtorrent-rasterbar 2.x (BSD-3-Clause), built as an XCFramework, called through Swift C++ interop | The engine iTorrent uses on iOS; mature DHT, PEX, encryption and selective download |
 | Live progress | ActivityKit, WidgetKit, App Intents | System surfaces are what the user sees while backgrounded |
 | Project | Xcode project with synchronized folders, plus a local Swift package for the engine | No generator dependency; engine tests run with `swift test` on macOS without a simulator |
+| Media links | yt-dlp (Unlicense) running in an embedded CPython (PSF licence), used only to extract stream links; the HTTP engine downloads them and AVFoundation muxes MP4 video with M4A audio | One extractor for well over a thousand sites; no ffmpeg; downloads keep the engine's resume and background behaviour. Route proven or rejected by the Phase 0b spike |
 | Tests | Swift Testing; XCUITest for flows | Engine tests hit a real local range server and a local tracker, not mocks |
 
 ### Layers
@@ -95,8 +97,8 @@ Secrets go in the Keychain.
 ### UX principles
 
 - The add sheet probes as you paste, so the user sees name, size and resumability (or a torrent's file list to pick from) before tapping Download.
-- The task detail shows a live segment map: one bar per HTTP connection, or a piece map for a torrent; this is the app's signature visual and also a debugging aid.
-- The queue is three sections (Active, Waiting, Done), with swipe actions and multi-select; iPad gets a sidebar and a detail column.
+- The task detail leads with one large number and states the connections in one line; a progress line with a small ferry on it is the signature visual (changed from a segment map in the high-fidelity design, 2026-11-18).
+- Two tabs: Queue (Needs attention, Downloading, Up next) and Finished (grouped by day, loaded in pages); search is a button beside the tab bar, shown once there are two downloads; iPad gets a sidebar and a detail column.
 - Speeds use a smoothed rate, not instantaneous bytes, so numbers stop flickering.
 - Every error names the cause and the next action ("Server stopped supporting resume; restart from 0?"), never a raw code.
 
@@ -119,6 +121,10 @@ Secrets go in the Keychain.
 | Background throughput is the product's core promise and is unmeasured | Risk, retired by Phase 0 | Builder |
 | libtorrent and its Boost and OpenSSL dependencies must cross-compile for arm64 iOS | Risk, retired by Phase 0 | Builder |
 | Servers that throttle or ban many connections from one client; default to 8, cap at 16 | Risk | Builder |
+| yt-dlp needs a JavaScript runtime for YouTube since release 2025.11.12, and iOS cannot launch one as a process; a JavaScriptCore challenge provider is unproven | Risk, retired by Phase 0b | Builder |
+| YouTube serves some formats only through SABR or behind proof-of-origin tokens, so formats can vanish without notice; this is a moving target outside Ferry's control | Risk, accepted | Owner |
+| Embedding CPython and yt-dlp adds app size, unmeasured until Phase 0b | Risk | Builder |
+| Finished history grows without bound; keyset paging and an index keep it fast, and no automatic deletion is planned | Decided | Builder |
 | The CoreSimulator service did not start inside the agent sandbox on 2026-11-17, so simulator runs need an unsandboxed command or a device | Risk | Builder |
 
 [ftp]: https://developer.apple.com/forums/thread/97469
