@@ -70,6 +70,35 @@ struct StoreTests {
         #expect(try app.downloads().map(\.url) == ["https://example.com/shared"])
     }
 
+    @Test func addKeepsAChecksumLowercasedAndRefusesMalformedOnes() throws {
+        let store = try Store.inMemory()
+        let digest = String(repeating: "AB", count: 32)
+        let record = try store.add(url: "https://example.com/a.iso", sha256: "  \(digest) ")
+        #expect(record.sha256 == digest.lowercased())
+        for bad in ["abc", String(repeating: "z", count: 64), String(repeating: "a", count: 65)] {
+            #expect(throws: StoreError.invalidChecksum(bad)) { try store.add(url: "https://example.com/b.iso", sha256: bad) }
+        }
+        #expect(try store.downloads().count == 1)
+    }
+
+    @Test func chunksFinishingOutOfOrderSplitThenMergeTheMap() throws {
+        let store = try Store.inMemory()
+        let id = try #require(try store.add(url: "https://example.com/a.bin").id)
+        typealias Range = Checkpoint.ByteRange
+        try store.saveCheckpoint(Checkpoint(length: 100, validator: "\"v1\"", ranges: [Range(start: 0, end: 100, flushed: 10)]), for: id)
+
+        try store.markOnDisk(50, 60, for: id)
+        #expect(try store.checkpoint(for: id)?.ranges == [Range(start: 0, end: 50, flushed: 10), Range(start: 50, end: 100, flushed: 60)])
+        #expect(try store.download(id)?.receivedBytes == 20)
+
+        try store.markOnDisk(10, 50, for: id)
+        #expect(try store.checkpoint(for: id)?.ranges == [Range(start: 0, end: 100, flushed: 60)])
+
+        // A chunk already on disk changes nothing.
+        try store.markOnDisk(0, 30, for: id)
+        #expect(try store.checkpoint(for: id)?.receivedBytes == 60)
+    }
+
     @Test func everyOlderSchemaMigratesForwardKeepingItsRows() throws {
         let migrations = Store.migrator.migrations
         for (index, name) in migrations.enumerated() {

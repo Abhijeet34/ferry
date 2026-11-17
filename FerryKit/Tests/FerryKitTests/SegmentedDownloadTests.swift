@@ -18,7 +18,7 @@ struct SegmentedDownloadTests {
         let (server, url, dir, _) = try await serve(size: 3 * Self.mib + 7)
         defer { server.stop(); try? FileManager.default.removeItem(at: dir) }
         let result = try await Probe.run(url, session: URLSession(configuration: .ephemeral))
-        #expect(result == ProbeResult(length: Int64(3 * Self.mib + 7), acceptsRanges: true, validator: "\"v1\""))
+        #expect(result == ProbeResult(length: Int64(3 * Self.mib + 7), acceptsRanges: true, validator: "\"v1\"", fileName: "file.bin"))
     }
 
     @Test func probeDetectsServerWithoutRanges() async throws {
@@ -40,6 +40,43 @@ struct SegmentedDownloadTests {
         let stats = try await SegmentedDownload(url: url, destination: output, connections: connections).run()
         #expect(stats.bytes == Int64(64 * Self.mib + 12_345))
         #expect(try Fixtures.sha256(output) == expected)
+    }
+
+    @Test func probeNamesTheFileFromContentDispositionSanitized() async throws {
+        var options = RangeServer.Options()
+        options.contentDisposition = #"attachment; filename="../../escape.bin"; filename*=UTF-8''..%2F%2E%2E%2Fr%C3%A9sum%C3%A9.pdf"#
+        let (server, url, dir, _) = try await serve(size: 1024, options)
+        defer { server.stop(); try? FileManager.default.removeItem(at: dir) }
+        let result = try await Probe.run(url, session: URLSession(configuration: .ephemeral))
+        #expect(result.fileName == "résumé.pdf")
+    }
+
+    @Test func serverWithoutRangesOrLengthStreamsToTheEnd() async throws {
+        var options = RangeServer.Options()
+        options.supportsRanges = false
+        options.sendsLength = false
+        let (server, url, dir, expected) = try await serve(size: 5 * Self.mib + 3, options)
+        defer { server.stop(); try? FileManager.default.removeItem(at: dir) }
+        let output = dir.appendingPathComponent("out.bin")
+        let stats = try await SegmentedDownload(url: url, destination: output, connections: 8).run()
+        #expect(stats.bytes == Int64(5 * Self.mib + 3))
+        #expect(try Fixtures.sha256(output) == expected)
+    }
+
+    @Test func aMatchingChecksumPassesInEitherCase() async throws {
+        let (server, url, dir, expected) = try await serve(size: 6 * Self.mib + 1)
+        defer { server.stop(); try? FileManager.default.removeItem(at: dir) }
+        let output = dir.appendingPathComponent("out.bin")
+        _ = try await SegmentedDownload(url: url, destination: output, sha256: expected.uppercased()).run()
+        #expect(try Fixtures.sha256(output) == expected)
+    }
+
+    @Test func aWrongChecksumFailsTheDownloadNamingBothHashes() async throws {
+        let (server, url, dir, expected) = try await serve(size: 6 * Self.mib + 1)
+        defer { server.stop(); try? FileManager.default.removeItem(at: dir) }
+        let wrong = String(repeating: "0", count: 64)
+        let download = SegmentedDownload(url: url, destination: dir.appendingPathComponent("out.bin"), sha256: wrong)
+        await #expect(throws: DownloadError.checksumMismatch(expected: wrong, actual: expected)) { try await download.run() }
     }
 
     @Test func serverWithoutRangesFallsBackToOneConnection() async throws {
