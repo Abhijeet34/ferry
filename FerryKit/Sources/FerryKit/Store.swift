@@ -84,11 +84,21 @@ public final class Store: Sendable {
         return try opened!.get()
     }
 
+    /// Call with true when the app enters the background and false when it returns, so no
+    /// shared store takes a new lock while the process may be suspended.
+    public static func setSuspended(_ suspended: Bool) {
+        NotificationCenter.default.post(name: suspended ? Database.suspendNotification : Database.resumeNotification, object: nil)
+    }
+
     public static func appGroup(_ identifier: String) throws -> Store {
         guard let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: identifier) else {
             throw StoreError.appGroupUnavailable(identifier)
         }
-        return try shared(at: container.appending(path: "ferry.sqlite"))
+        // Library/Application Support rather than the container root: it is Apple's place for
+        // app data, and the root is outside what devicectl may read, which hid the file in testing.
+        let directory = container.appending(path: "Library/Application Support", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return try shared(at: directory.appending(path: "ferry.sqlite"))
     }
 
     private static func sharedConfiguration() -> Configuration {
