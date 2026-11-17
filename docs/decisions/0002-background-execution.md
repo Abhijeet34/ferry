@@ -7,7 +7,7 @@ Battery cost is not yet measured; see Consequences.
 
 ## Context
 
-[SPEC.md](../SPEC.md) goal 3 promises that downloads keep going after the user leaves the app, and [PLAN.md](../PLAN.md) Phase 0 named this as the finding that could reshape the product.
+[The spec](../spec/download-manager.md) goal 3 promises that downloads keep going after the user leaves the app, and [PLAN.md](../../PLAN.md) Phase 0 named this as the finding that could reshape the product.
 The test app (`spikes/bgthroughput/`) ran each mode for a 600 s wall-clock window, sent itself to the background after about 16 s by opening Safari, and logged bytes once a second while its process was alive.
 Setup: iPhone 13 (iPhone14,5), iOS 27.2, on the owner's home Wi-Fi, charging over USB, Low Power Mode off.
 Source: a 1,053,876,146-byte GitHub release asset, 8 connections, re-downloaded in a loop.

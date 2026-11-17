@@ -37,7 +37,7 @@ cd FerryKit && swift test
 ✔ Test run with 19 tests in 2 suites passed after 21.0 seconds.
 ```
 
-On the phone, Ferry lists the downloads in its store; adding them from the app, the Share sheet and Shortcuts arrives in later phases of `docs/PLAN.md`.
+On the phone, Ferry lists the downloads in its store; adding them from the app, the Share sheet and Shortcuts arrives in later phases of `PLAN.md`.
 
 ## Contributing and security
 
