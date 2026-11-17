@@ -55,6 +55,9 @@ public final class SegmentedDownload: NSObject, URLSessionDataDelegate, @uncheck
     private var nextSegmentID = 0
     private var steals = 0
     private var continuation: CheckedContinuation<Void, Error>?
+    private var received: Int64 = 0
+    private var cancelled = false
+    private let progressHandler: (@Sendable (Int64) -> Void)?
 
     public init(
         url: URL,
@@ -62,7 +65,8 @@ public final class SegmentedDownload: NSObject, URLSessionDataDelegate, @uncheck
         connections: Int = 8,
         bufferSize: Int = 1 << 20,
         minSplit: Int64 = 4 << 20,
-        configuration: URLSessionConfiguration = .ephemeral
+        configuration: URLSessionConfiguration = .ephemeral,
+        progress: (@Sendable (_ bytesReceived: Int64) -> Void)? = nil
     ) {
         self.url = url
         self.destination = destination
@@ -70,6 +74,16 @@ public final class SegmentedDownload: NSObject, URLSessionDataDelegate, @uncheck
         self.bufferSize = bufferSize
         self.minSplit = minSplit
         self.configuration = configuration
+        self.progressHandler = progress
+    }
+
+    /// Stops every connection; `run()` then throws `CancellationError`.
+    public func cancel() {
+        delegateQueue.addOperation {
+            // A cancel that lands before run() has set up is remembered, not lost.
+            self.cancelled = true
+            self.finish(CancellationError())
+        }
     }
 
     public func run() async throws -> DownloadStats {
@@ -103,6 +117,10 @@ public final class SegmentedDownload: NSObject, URLSessionDataDelegate, @uncheck
                 self.probe = probe
                 self.fd = fd
                 self.continuation = continuation
+                if self.cancelled {
+                    self.finish(CancellationError())
+                    return
+                }
                 if length == 0 {
                     self.finish(nil)
                     return
@@ -182,6 +200,8 @@ public final class SegmentedDownload: NSObject, URLSessionDataDelegate, @uncheck
         let take = Int(min(Int64(data.count), segment.remaining))
         if take > 0 {
             segment.buffer.append(data.prefix(take))
+            received += Int64(take)
+            progressHandler?(received)
         }
         if segment.remaining == 0 {
             guard flush(segment) else { return }

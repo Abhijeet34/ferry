@@ -89,6 +89,47 @@ struct SegmentedDownloadTests {
         }
     }
 
+    @Test func progressIsMonotonicAndEndsAtTheFileSize() async throws {
+        let (server, url, dir, _) = try await serve(size: 10 * Self.mib + 3)
+        defer { server.stop(); try? FileManager.default.removeItem(at: dir) }
+        let seen = Samples()
+        _ = try await SegmentedDownload(url: url, destination: dir.appendingPathComponent("out.bin"), connections: 4) {
+            seen.append($0)
+        }.run()
+        let values = seen.values
+        #expect(values == values.sorted())
+        #expect(values.last == Int64(10 * Self.mib + 3))
+    }
+
+    @Test func cancelStopsTheDownloadWithCancellationError() async throws {
+        var options = RangeServer.Options()
+        options.bytesPerSecond = Self.mib
+        let (server, url, dir, _) = try await serve(size: 32 * Self.mib, options)
+        defer { server.stop(); try? FileManager.default.removeItem(at: dir) }
+        let download = SegmentedDownload(url: url, destination: dir.appendingPathComponent("out.bin"), connections: 2)
+        let clock = ContinuousClock()
+        let started = clock.now
+        Task {
+            try? await Task.sleep(for: .milliseconds(500))
+            download.cancel()
+        }
+        await #expect(throws: CancellationError.self) {
+            _ = try await download.run()
+        }
+        // At 1 MiB/s per connection the full file would take 16 s.
+        #expect(clock.now - started < .seconds(5))
+    }
+
+    @Test func cancelBeforeRunIsNotLost() async throws {
+        let (server, url, dir, _) = try await serve(size: 8 * Self.mib)
+        defer { server.stop(); try? FileManager.default.removeItem(at: dir) }
+        let download = SegmentedDownload(url: url, destination: dir.appendingPathComponent("out.bin"), connections: 2)
+        download.cancel()
+        await #expect(throws: CancellationError.self) {
+            _ = try await download.run()
+        }
+    }
+
     /// Opt-in: `FERRY_BENCH=1 swift test --filter benchmark` writes 1 GiB at full loopback speed.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["FERRY_BENCH"] == "1"))
     func benchmarkOneGiBEightConnections() async throws {
@@ -99,5 +140,23 @@ struct SegmentedDownloadTests {
         #expect(try Fixtures.sha256(output) == expected)
         let rate = Double(stats.bytes) / Double(Self.mib) / stats.seconds
         print("BENCH 1 GiB, 8 connections: \(String(format: "%.2f", stats.seconds)) s, \(String(format: "%.0f", rate)) MiB/s, steals \(stats.steals)")
+    }
+}
+
+/// Collects progress callbacks, which arrive on the engine's delegate queue.
+private final class Samples: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [Int64] = []
+
+    func append(_ value: Int64) {
+        lock.lock()
+        storage.append(value)
+        lock.unlock()
+    }
+
+    var values: [Int64] {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
     }
 }
