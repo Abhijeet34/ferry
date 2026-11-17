@@ -1,0 +1,107 @@
+#!/bin/bash
+# Builds libtorrent-rasterbar plus the ferry_lt C shim as static libraries for
+# iphoneos arm64, iphonesimulator arm64 and macOS arm64, then packs them into
+# FerryLT.xcframework. Everything it downloads or builds lives under $WORK;
+# the only thing it writes next to this script is the FerryLT.xcframework
+# symlink that Package.swift's binaryTarget points at.
+set -euo pipefail
+
+LT_VERSION=2.0.15
+LT_SHA256=5e2e79129823b7ea48721164c32b5aaf83d3fd733b5502100f6705b29f27bb02
+LT_URL="https://github.com/arvidn/libtorrent/releases/download/v${LT_VERSION}/libtorrent-rasterbar-${LT_VERSION}.tar.gz"
+BOOST_VERSION=1.92.0
+BOOST_SHA256=ea7b982002cc9dfbe59b0b217b206f470dc75f3de0bb2973d844118934d82411
+# archives.boost.io is not reachable from the build sandbox; the GitHub release carries the same tarball.
+BOOST_URL="https://github.com/boostorg/boost/releases/download/boost-${BOOST_VERSION}/boost-${BOOST_VERSION}-b2-nodocs.tar.xz"
+IOS_MIN=26.0
+MACOS_MIN=26.0
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+WORK="${FERRY_LT_WORK:-${TMPDIR:-/tmp}/ferry-lt}"
+DL="$WORK/downloads"
+SRC="$WORK/src"
+BUILD="$WORK/build"
+OUT="$WORK/out"
+JOBS="$(getconf _NPROCESSORS_ONLN)"
+
+fetch() { # url sha256 dest
+    if [ ! -f "$3" ] || ! echo "$2  $3" | shasum -a 256 -c --status; then
+        curl -fsSL --retry 3 -o "$3.part" "$1"
+        mv "$3.part" "$3"
+    fi
+    echo "$2  $3" | shasum -a 256 -c --status || { echo "sha256 mismatch: $3" >&2; exit 1; }
+}
+
+mkdir -p "$DL"
+fetch "$LT_URL" "$LT_SHA256" "$DL/libtorrent.tar.gz"
+fetch "$BOOST_URL" "$BOOST_SHA256" "$DL/boost.tar.xz"
+
+rm -rf "$SRC" "$BUILD" "$OUT"
+mkdir -p "$SRC" "$BUILD" "$OUT"
+tar xzf "$DL/libtorrent.tar.gz" -C "$SRC"
+tar xJf "$DL/boost.tar.xz" -C "$SRC"
+LT_SRC="$SRC/libtorrent-rasterbar-${LT_VERSION}"
+BOOST_ROOT="$SRC/boost-${BOOST_VERSION}"
+
+# A wrapper project builds the shim against the exact compile definitions
+# libtorrent exports (TORRENT_*, BOOST_ASIO_*), so the shim and the library
+# agree on class layouts.
+WRAP="$BUILD/wrapper"
+mkdir -p "$WRAP"
+cat > "$WRAP/CMakeLists.txt" <<EOF
+cmake_minimum_required(VERSION 3.20)
+project(ferrylt CXX)
+add_subdirectory("$LT_SRC" libtorrent)
+add_library(ferrylt STATIC "$HERE/shim/ferry_lt.cpp")
+target_include_directories(ferrylt PUBLIC "$HERE/shim")
+target_link_libraries(ferrylt PRIVATE torrent-rasterbar)
+EOF
+
+HEADERS="$BUILD/headers"
+mkdir -p "$HEADERS"
+cp "$HERE/shim/ferry_lt.h" "$HEADERS/"
+cat > "$HEADERS/module.modulemap" <<'EOF'
+module CFerryLT {
+    header "ferry_lt.h"
+    link "c++"
+    link framework "CoreFoundation"
+    link framework "SystemConfiguration"
+    export *
+}
+EOF
+
+build_slice() { # name sysroot system_name deployment_target
+    local dir="$BUILD/$1"
+    cmake -S "$WRAP" -B "$dir" -G "Unix Makefiles" \
+        -DCMAKE_SYSTEM_NAME="$3" \
+        -DCMAKE_OSX_SYSROOT="$2" \
+        -DCMAKE_OSX_ARCHITECTURES=arm64 \
+        -DCMAKE_OSX_DEPLOYMENT_TARGET="$4" \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_CXX_STANDARD=17 \
+        -DCMAKE_CXX_FLAGS="-DTORRENT_USE_COMMONCRYPTO=1" \
+        -DBUILD_SHARED_LIBS=OFF \
+        -Dencryption=ON -Ddht=ON -Dgnutls=OFF -Ddeprecated-functions=OFF \
+        -DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON \
+        -DCMAKE_DISABLE_FIND_PACKAGE_GnuTLS=ON \
+        -DCMAKE_DISABLE_FIND_PACKAGE_LibGcrypt=ON \
+        -DBoost_INCLUDE_DIR="$BOOST_ROOT" -DBOOST_ROOT="$BOOST_ROOT" \
+        -DCMAKE_FIND_ROOT_PATH="$BOOST_ROOT" \
+        >"$dir.configure.log"
+    cmake --build "$dir" --target ferrylt -j "$JOBS" >"$dir.build.log"
+    libtool -static -o "$dir/libFerryLT.a" "$dir/libferrylt.a" "$dir/libtorrent/libtorrent-rasterbar.a"
+    echo "$1: $(stat -f %z "$dir/libFerryLT.a") bytes"
+}
+
+START=$(date +%s)
+build_slice ios iphoneos iOS "$IOS_MIN"
+build_slice ios-sim iphonesimulator iOS "$IOS_MIN"
+build_slice macos macosx Darwin "$MACOS_MIN"
+
+xcodebuild -create-xcframework \
+    -library "$BUILD/ios/libFerryLT.a" -headers "$HEADERS" \
+    -library "$BUILD/ios-sim/libFerryLT.a" -headers "$HEADERS" \
+    -library "$BUILD/macos/libFerryLT.a" -headers "$HEADERS" \
+    -output "$OUT/FerryLT.xcframework" >/dev/null
+ln -sfn "$OUT/FerryLT.xcframework" "$HERE/FerryLT.xcframework"
+echo "built $OUT/FerryLT.xcframework in $(( $(date +%s) - START ))s"
