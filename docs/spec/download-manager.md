@@ -124,6 +124,9 @@ Secrets go in the Keychain.
 | yt-dlp needs a JavaScript runtime for YouTube since release 2025.11.12, and iOS cannot launch one as a process; a JavaScriptCore challenge provider is unproven | Risk, retired by Phase 0b | Builder |
 | YouTube serves some formats only through SABR or behind proof-of-origin tokens, so formats can vanish without notice; this is a moving target outside Ferry's control | Risk, accepted | Owner |
 | Embedding CPython and yt-dlp adds app size, unmeasured until Phase 0b | Risk | Builder |
+| A `BGContinuedProcessingTask` shows its own system progress while backgrounded; Ferry's Live Activity may duplicate it, so Phase 5 checks both on the device and keeps one | Open question | Builder |
+| LSD multicast may need Apple's multicast networking entitlement, which is granted on request; without it, local peer discovery stays off and DHT and trackers still work | Risk, checked in Phase 4 | Builder |
+| The torrent spike enables UPnP and NAT-PMP, which the non-goals called desktop-only; they stay, behind the Local Network permission, because they let peers reach the phone on a home network | Decided | Builder |
 | Finished history grows without bound; keyset paging and an index keep it fast, and no automatic deletion is planned | Decided | Builder |
 | The CoreSimulator service did not start inside the agent sandbox on 2026-11-17, so simulator runs need an unsandboxed command or a device | Risk | Builder |
 
