@@ -221,15 +221,22 @@ final class BackgroundRunner {
             // Across the whole queue: the store has every download's saved bytes, including
             // what a hand-off moved, and the engine's live count is fresher for the running one.
             var bytes: Int64 = 0
-            for record in (try? store.downloads()) ?? [] {
+            var total: Int64 = 0
+            for record in (try? store.downloads()) ?? [] where record.kind == .http && record.state != .failed {
                 let live = record.id == progress?.downloadID ? progress?.receivedBytes ?? 0 : 0
                 bytes += max(live, record.receivedBytes)
+                total += record.totalBytes ?? 0
             }
-            if let task, let progress {
+            if let task {
+                // Queue-wide, so it only grows: per-download progress fell to zero each time
+                // the queue moved on, and iOS expired the task 23 s after the first such drop
+                // (on battery, 2026-11-17).
                 let mib: Int64 = 1 << 20
-                task.progress.totalUnitCount = max((progress.totalBytes ?? 0) / mib, progress.receivedBytes / mib + 1)
-                task.progress.completedUnitCount = progress.receivedBytes / mib
+                let completed = max(task.progress.completedUnitCount, bytes / mib)
+                task.progress.totalUnitCount = max(task.progress.totalUnitCount, total / mib, completed + 1)
+                task.progress.completedUnitCount = completed
             }
+            queueBytes = bytes
             log?.row(bytes: bytes, state: appState)
             sampleCount += 1
             if handedOff, sampleCount % 5 == 0 {
@@ -241,6 +248,8 @@ final class BackgroundRunner {
 
     private var appState = "active"
     private var sampleCount = 0
+    /// The last queue-wide byte count, so event rows and sample rows count the same thing.
+    private var queueBytes: Int64 = 0
 
     private func observeAppState() {
         let center = NotificationCenter.default
@@ -271,9 +280,8 @@ final class BackgroundRunner {
     }
 
     func note(_ event: String) {
-        let bytes = latest.get()?.receivedBytes ?? 0
-        log?.row(bytes: bytes, state: appState, note: event)
-        EventLog.shared.append("\(appState) bytes=\(bytes) \(event)")
+        log?.row(bytes: queueBytes, state: appState, note: event)
+        EventLog.shared.append("\(appState) bytes=\(queueBytes) \(event)")
     }
 }
 
