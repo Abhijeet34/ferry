@@ -14,7 +14,7 @@ An optional remote mode drives aria2 on the owner's Mac for the always-on, deskt
 
 Each goal is checkable; the [plan](../../PLAN.md) names the test that proves it.
 
-1. Download any HTTP(S) URL with 1 to 16 parallel range connections, falling back to one connection when the server lacks `Accept-Ranges`.
+1. Download any HTTP(S) URL with 1 to 16 parallel range connections chosen by the engine (8 to start, backing off when the server refuses, regrowing when it keeps up), falling back to one connection when the server lacks `Accept-Ranges`.
 1. Produce a file byte-identical to the source (SHA-256 match), including after pause, resume, app kill and device reboot.
 1. Keep downloading after the user leaves the app, and report what the system actually allowed (measured, not assumed; see Phase 0).
 1. Probe a URL before starting: size, filename from `Content-Disposition` (RFC 6266 and RFC 2047), resumability, and server-side range support.
