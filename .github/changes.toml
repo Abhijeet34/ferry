@@ -1,0 +1,8 @@
+# Read by gates' run/change-gates.py; its docstring owns the keys.
+# The app reference is hand-written, so it names the sources it describes and
+# changes in the same pull request as any of them.
+
+[[contract]]
+id = "ferry-app"
+snapshot = "docs/reference/app.md"
+sources = ["FerryKit/Sources/FerryKit/Store.swift", "Config/Ferry.entitlements", "Ferry.xcodeproj/project.pbxproj"]

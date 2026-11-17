@@ -1,0 +1,36 @@
+# App reference
+
+Everything outside the code that depends on the app's identifiers and stored data, as built; it changes with `FerryKit/Sources/FerryKit/Store.swift`, `Config/Ferry.entitlements` and `Ferry.xcodeproj/project.pbxproj`.
+
+## Identifiers
+
+| Name | Value | Set in |
+|---|---|---|
+| Bundle identifier | `com.halderworks.ferry` | `Ferry.xcodeproj/project.pbxproj` |
+| App group | `group.com.halderworks.ferry` | `Config/Ferry.entitlements` |
+| Minimum OS | iOS 26.0, iPhone and iPad | `Ferry.xcodeproj/project.pbxproj` |
+
+## Accepted links
+
+`Store.add(url:)` accepts `http` and `https` with a host, stored as kind `http`, and `magnet`, stored as kind `torrent`; it trims surrounding whitespace and refuses everything else with `StoreError.unsupportedURL`.
+
+## Store schema
+
+File: `Library/Application Support/ferry.sqlite` in the app group, WAL mode, migrations `v1`.
+
+| Table | Column | Type | Default | Required |
+|---|---|---|---|---|
+| `download` | `id` | integer, primary key | auto | yes |
+| `download` | `url` | text | | yes |
+| `download` | `kind` | `http` or `torrent` | | yes |
+| `download` | `state` | `queued`, `active`, `paused`, `completed`, `failed` | | yes |
+| `download` | `fileName` | text | null | no |
+| `download` | `totalBytes` | integer | null | no |
+| `download` | `receivedBytes` | integer | 0 | yes |
+| `download` | `validator` | text, ETag or Last-Modified | null | no |
+| `download` | `priority` | integer, higher starts first | 0 | yes |
+| `download` | `lastError` | text | null | no |
+| `download` | `createdAt`, `updatedAt` | datetime | | yes |
+| `segment` | `downloadID` | integer, deleted with its download | | yes |
+| `segment` | `start`, `end` | integer, end exclusive | | yes |
+| `segment` | `flushed` | integer, `start <= flushed <= end` | | yes |
