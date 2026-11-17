@@ -1,0 +1,335 @@
+import BackgroundTasks
+import FerryKit
+import Foundation
+import Synchronization
+import UIKit
+
+/// Keeps the download queue moving when the owner leaves the app, the way decision 0002
+/// measured: the engine runs under a `BGContinuedProcessingTask`, and when that expires the
+/// running download's remaining ranges go to a background `URLSession` until the app returns.
+@MainActor
+final class BackgroundRunner {
+    static let taskPrefix = "com.halderworks.ferry.download."
+
+    let store: Store
+    let engine: DownloadEngine
+    let handoff: RangeHandoff
+    private let latest = LatestProgress()
+    private var task: BGContinuedProcessingTask?
+    /// True from submit until the task finishes, so a second scene activation cannot submit twice.
+    private var requested = false
+    private var handedOff = false
+    private var handlingSessionEvents = false
+    private var measurementEnded = false
+    private var log: MeasurementLog?
+    private var measuredID: Int64?
+
+    init(store: Store, directory: URL) {
+        self.store = store
+        let latest = self.latest
+        let logRelay = LogRelay()
+        engine = DownloadEngine(store: store, directory: directory, onProgress: { progress in
+            latest.set(progress)
+        }, onEvent: { event in
+            logRelay.note(event)
+        })
+        let engine = self.engine
+        handoff = RangeHandoff(store: store, partialFile: { engine.partialFile(for: $0) }) { event in
+            logRelay.note(event)
+        }
+        logRelay.runner = self
+        observeAppState()
+        Task { await sample() }
+    }
+
+    /// Starts the queue and, while the app is on screen, asks for continued processing time.
+    func start() {
+        guard !measurementEnded else { return }
+        Task {
+            // Asks the session, not a flag: after a relaunch this process never handed anything
+            // off, yet chunks from the last one may still be running and would race the engine.
+            // Chunks that finished are in the store; the engine fetches the rest itself.
+            await handoff.cancelAll()
+            handedOff = false
+            await engine.start()
+            submitContinuedTask()
+            await engine.idle()
+            if !handedOff { finishTask(success: true) }
+        }
+    }
+
+    // MARK: - Measurement hooks (launch arguments, used by docs/how-to/measure-background-throughput.md)
+
+    /// `-ferryReset YES` removes every download and its files first; `-ferryAdd <url>` queues a
+    /// URL; `-ferryLog YES` writes a CSV of bytes per second; `-ferryMeasureSeconds N` stops the
+    /// queue after N seconds, so runs are comparable; `-ferryExpireAfter N` runs the expiry
+    /// hand-off after N seconds.
+    func applyLaunchArguments() {
+        let defaults = UserDefaults.standard
+        if defaults.bool(forKey: "ferryReset") {
+            reset()
+        }
+        if let url = defaults.string(forKey: "ferryAdd") {
+            do {
+                measuredID = try store.add(url: url).id
+            } catch {
+                note("add-failed \(error)")
+            }
+        }
+        if defaults.bool(forKey: "ferryLog") {
+            log = try? MeasurementLog()
+            note("start")
+        }
+        let expireAfter = defaults.double(forKey: "ferryExpireAfter")
+        if expireAfter > 0 {
+            // Runs the expiry path the system triggers, which cannot be forced from outside.
+            Task {
+                try? await Task.sleep(for: .seconds(expireAfter))
+                expire()
+            }
+        }
+        let seconds = defaults.double(forKey: "ferryMeasureSeconds")
+        if seconds > 0 {
+            Task {
+                try? await Task.sleep(for: .seconds(seconds))
+                await engine.stop()
+                if handedOff { await handoff.cancelAll() }
+                measurementEnded = true
+                note("end window=\(Int(seconds))")
+                finishTask(success: true)
+            }
+        }
+    }
+
+    private func reset() {
+        for record in (try? store.downloads()) ?? [] {
+            guard let id = record.id else { continue }
+            // Best effort: a file that is already gone is the state we want.
+            try? FileManager.default.removeItem(at: engine.partialFile(for: id))
+            if let name = record.fileName, record.state == .completed {
+                try? FileManager.default.removeItem(at: engine.directory.appending(path: name))
+            }
+            try? store.remove(id: id)
+        }
+    }
+
+    // MARK: - Continued processing
+
+    private func submitContinuedTask() {
+        guard !requested, UIApplication.shared.applicationState != .background else { return }
+        requested = true
+        // Each request needs a fresh identifier under the permitted wildcard, registered first.
+        let identifier = Self.taskPrefix + UUID().uuidString.prefix(8)
+        let registered = BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: .main) { [weak self] task in
+            guard let task = task as? BGContinuedProcessingTask else { return }
+            nonisolated(unsafe) let handed = task
+            MainActor.assumeIsolated { self?.attach(handed) }
+        }
+        let request = BGContinuedProcessingTaskRequest(identifier: identifier, title: "Ferry", subtitle: "Downloading")
+        request.strategy = .fail
+        do {
+            guard registered else { throw CocoaError(.featureUnsupported) }
+            try BGTaskScheduler.shared.submit(request)
+            note("continued-submitted")
+        } catch {
+            requested = false
+            note("continued-submit-failed \(error)")
+        }
+    }
+
+    private func attach(_ task: BGContinuedProcessingTask) {
+        self.task = task
+        updateSuspension()
+        task.progress.totalUnitCount = 1
+        task.expirationHandler = { [weak self] in
+            Task { @MainActor in self?.expire() }
+        }
+        note("continued-running")
+    }
+
+    /// The system wants the time back: save, hand the running download to the session, finish.
+    private func expire() {
+        note("continued-expired")
+        Task {
+            let running = await engine.runningID
+            await engine.stop()
+            if let running, let record = try? store.download(running), let url = URL(string: record.url) {
+                do {
+                    if try handoff.handOff(downloadID: running, url: url) > 0 { handedOff = true }
+                } catch {
+                    note("handoff-failed \(error)")
+                }
+            }
+            finishTask(success: false)
+        }
+    }
+
+    private func finishTask(success: Bool) {
+        requested = false
+        guard let task else { return }
+        task.setTaskCompleted(success: success)
+        self.task = nil
+        note("continued-completed success=\(success)")
+        updateSuspension()
+    }
+
+    // MARK: - Store suspension
+
+    /// The shared store must not hold a lock when iOS suspends the process (0xdead10cc), but
+    /// suspending it whenever the app leaves the screen also refused every checkpoint the engine
+    /// saved while running in the background, so a resume repeated minutes of work (found on
+    /// device, 2026-11-17). It is suspended only when nothing is running: in the background,
+    /// with no continued-processing task and no session events being handled.
+    private func updateSuspension() {
+        let background = UIApplication.shared.applicationState == .background
+        let suspended = background && task == nil && !handlingSessionEvents
+        Store.setSuspended(suspended)
+    }
+
+    /// The system woke the app for hand-off events; the store stays usable until they are handled.
+    func handleSessionEvents(completion: @escaping @Sendable () -> Void) {
+        handlingSessionEvents = true
+        updateSuspension()
+        handoff.setEventsCompletion { [weak self] in
+            Task { @MainActor in
+                self?.handlingSessionEvents = false
+                self?.updateSuspension()
+                completion()
+            }
+        }
+    }
+
+    // MARK: - Progress and log
+
+    /// Once a second while the process runs: report progress in MiB to the system, which treats
+    /// a task that stops advancing as stalled (decision 0002), and log a sample.
+    private func sample() async {
+        while !Task.isCancelled {
+            let progress = latest.get()
+            var bytes = progress?.receivedBytes ?? 0
+            if let id = measuredID ?? progress?.downloadID, let stored = try? store.download(id) {
+                // After a hand-off the store holds what the background session moved.
+                let live = progress?.downloadID == id ? bytes : 0
+                bytes = max(live, stored.receivedBytes)
+            }
+            if let task, let progress {
+                let mib: Int64 = 1 << 20
+                task.progress.totalUnitCount = max((progress.totalBytes ?? 0) / mib, progress.receivedBytes / mib + 1)
+                task.progress.completedUnitCount = progress.receivedBytes / mib
+            }
+            log?.row(bytes: bytes, state: appState)
+            try? await Task.sleep(for: .seconds(1))
+        }
+    }
+
+    private var appState = "active"
+
+    private func observeAppState() {
+        let center = NotificationCenter.default
+        let pairs: [(Notification.Name, String, String)] = [
+            (UIApplication.didEnterBackgroundNotification, "background", "enter-background"),
+            (UIApplication.willEnterForegroundNotification, "active", "enter-foreground"),
+            (UIApplication.protectedDataWillBecomeUnavailableNotification, "locked", "device-locked"),
+            (UIApplication.protectedDataDidBecomeAvailableNotification, "background", "device-unlocked"),
+        ]
+        for (name, event) in pairs.map({ ($0.0, $0.2) }) {
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    // From the app's real state: the lock and unlock notifications arrive in
+                    // either order around a return to the foreground.
+                    let application = UIApplication.shared
+                    // willEnterForeground arrives while the state still reads background.
+                    if event == "enter-foreground" || application.applicationState != .background {
+                        self.appState = "active"
+                    } else {
+                        self.appState = application.isProtectedDataAvailable ? "background" : "locked"
+                    }
+                    self.note(event)
+                    self.updateSuspension()
+                }
+            }
+        }
+    }
+
+    func note(_ event: String) {
+        let bytes = latest.get()?.receivedBytes ?? 0
+        log?.row(bytes: bytes, state: appState, note: event)
+        EventLog.shared.append("\(appState) bytes=\(bytes) \(event)")
+    }
+}
+
+/// The engine's last progress report, written from its queues and read by the sampler.
+private final class LatestProgress: Sendable {
+    private let value = Mutex<DownloadEngine.Progress?>(nil)
+    func set(_ progress: DownloadEngine.Progress) { value.withLock { $0 = progress } }
+    func get() -> DownloadEngine.Progress? { value.withLock { $0 } }
+}
+
+/// Lets the hand-off, created before the runner finishes initialising, log through it.
+private final class LogRelay: @unchecked Sendable {
+    // Set once on the main actor right after init, before any hand-off event can fire.
+    weak var runner: BackgroundRunner?
+
+    func note(_ event: String) {
+        Task { @MainActor [weak self] in self?.runner?.note(event) }
+    }
+}
+
+/// Every event, always on, in Library/Logs/events.log, so what a process relaunched in the
+/// background did can be read afterwards; the file is cut to its newest half past 512 KB.
+final class EventLog: Sendable {
+    static let shared = EventLog()
+    private let url = URL.libraryDirectory.appending(path: "Logs/events.log")
+    private let lock = Mutex(())
+
+    func append(_ line: String) {
+        let stamp = ISO8601DateFormatter().string(from: Date())
+        let data = Data("\(stamp) pid=\(getpid()) \(line)\n".utf8)
+        lock.withLock { _ in
+            // Best effort: diagnostics must never stop a download.
+            let manager = FileManager.default
+            try? manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if !manager.fileExists(atPath: url.path) { manager.createFile(atPath: url.path, contents: nil) }
+            if let size = (try? manager.attributesOfItem(atPath: url.path))?[.size] as? Int, size > 512 << 10,
+               let existing = try? Data(contentsOf: url) {
+                try? existing.suffix(size / 2).write(to: url)
+            }
+            guard let handle = try? FileHandle(forWritingTo: url) else { return }
+            defer { try? handle.close() }
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: data)
+        }
+    }
+}
+
+/// One CSV per measured run in Library/Logs, in BGSpike's format so
+/// `spikes/bgthroughput/tools/analyze.py` reads it: seconds since start (wall clock, so time
+/// suspended counts), bytes so far, app state, and a note for events.
+final class MeasurementLog: Sendable {
+    let url: URL
+    private let startDate = Date()
+    private let handle: Mutex<FileHandle>
+
+    init() throws {
+        let directory = URL.libraryDirectory.appending(path: "Logs", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let stamp = ISO8601DateFormatter().string(from: startDate).replacingOccurrences(of: ":", with: "-")
+        url = directory.appending(path: "run-ferry-\(stamp).csv")
+        FileManager.default.createFile(atPath: url.path, contents: nil)
+        handle = Mutex(try FileHandle(forWritingTo: url))
+        write("t_seconds,bytes,state,note")
+    }
+
+    func row(bytes: Int64, state: String, note: String = "") {
+        let safeNote = note.replacingOccurrences(of: ",", with: ";").replacingOccurrences(of: "\n", with: " ")
+        write(String(format: "%.1f", Date().timeIntervalSince(startDate)) + ",\(bytes),\(state),\(safeNote)")
+    }
+
+    private func write(_ line: String) {
+        handle.withLock { fileHandle in
+            // Best effort: a failed log line must not stop the run it is recording.
+            try? fileHandle.write(contentsOf: Data((line + "\n").utf8))
+        }
+    }
+}

@@ -195,6 +195,36 @@ struct EngineTests {
         #expect(!seen.contains { $0.hasPrefix("handoff-write-failed") })
     }
 
+    @Test func aCheckpointTheStoreRefusesIsReportedNotDropped() async throws {
+        let dir = try Fixtures.tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var slow = RangeServer.Options()
+        slow.bytesPerSecond = 2 * Self.mib
+        let served = try await serve(size: 16 * Self.mib, in: dir, slow)
+        defer { served.server.stop() }
+        let store = try Store.inMemory()
+        let id = try #require(try store.add(url: served.url.absoluteString).id)
+        let events = Mutex<[String]>([])
+        let downloads = dir.appendingPathComponent("Downloads")
+        try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
+        var options = DownloadEngine.Options()
+        options.checkpointInterval = .milliseconds(20)
+        let engine = DownloadEngine(store: store, directory: downloads, options: options, onEvent: { event in
+            events.withLock { $0.append(event) }
+        })
+
+        await engine.start()
+        try await waitUntil(store, id, hasReceived: Int64(Self.mib))
+        // Removing the row makes every later segment insert break its foreign key.
+        try store.remove(id: id)
+        let deadline = ContinuousClock.now + .seconds(10)
+        while events.withLock({ $0.isEmpty }), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        await engine.stop()
+        #expect(events.withLock { $0.first?.hasPrefix("checkpoint-save-failed id=\(id)") } == true)
+    }
+
     private func waitUntil(_ store: Store, _ id: Int64, hasReceived bytes: Int64) async throws {
         let deadline = ContinuousClock.now + .seconds(30)
         while (try store.checkpoint(for: id)?.receivedBytes ?? 0) < bytes {
