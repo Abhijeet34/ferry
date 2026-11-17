@@ -25,7 +25,6 @@ final class BackgroundRunner {
     /// behind the same hand-off.
     private var starting = false
     private var log: MeasurementLog?
-    private var measuredID: Int64?
 
     init(store: Store, directory: URL) {
         self.store = store
@@ -69,7 +68,7 @@ final class BackgroundRunner {
     // MARK: - Measurement hooks (launch arguments, used by docs/how-to/measure-background-throughput.md)
 
     /// `-ferryReset YES` removes every download and its files first; `-ferryAdd <url>` queues a
-    /// URL; `-ferryLog YES` writes a CSV of bytes per second; `-ferryMeasureSeconds N` stops the
+    /// URL (`-ferryAddCount N` queues it N times); `-ferryLog YES` writes a CSV of bytes per second; `-ferryMeasureSeconds N` stops the
     /// queue after N seconds, so runs are comparable; `-ferryExpireAfter N` runs the expiry
     /// hand-off after N seconds.
     func applyLaunchArguments() {
@@ -78,10 +77,13 @@ final class BackgroundRunner {
             reset()
         }
         if let url = defaults.string(forKey: "ferryAdd") {
-            do {
-                measuredID = try store.add(url: url).id
-            } catch {
-                note("add-failed \(error)")
+            // Several copies make a queue long enough for a 10-minute window.
+            for _ in 0..<max(1, defaults.integer(forKey: "ferryAddCount")) {
+                do {
+                    try store.add(url: url)
+                } catch {
+                    note("add-failed \(error)")
+                }
             }
         }
         if defaults.bool(forKey: "ferryLog") {
@@ -216,11 +218,12 @@ final class BackgroundRunner {
     private func sample() async {
         while !Task.isCancelled {
             let progress = latest.get()
-            var bytes = progress?.receivedBytes ?? 0
-            if let id = measuredID ?? progress?.downloadID, let stored = try? store.download(id) {
-                // After a hand-off the store holds what the background session moved.
-                let live = progress?.downloadID == id ? bytes : 0
-                bytes = max(live, stored.receivedBytes)
+            // Across the whole queue: the store has every download's saved bytes, including
+            // what a hand-off moved, and the engine's live count is fresher for the running one.
+            var bytes: Int64 = 0
+            for record in (try? store.downloads()) ?? [] {
+                let live = record.id == progress?.downloadID ? progress?.receivedBytes ?? 0 : 0
+                bytes += max(live, record.receivedBytes)
             }
             if let task, let progress {
                 let mib: Int64 = 1 << 20
