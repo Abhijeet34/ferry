@@ -44,6 +44,11 @@ final class BackgroundRunner {
         Task { await sample() }
     }
 
+    /// The running download's freshest byte count, newer than the store's last checkpoint.
+    func liveProgress() -> DownloadEngine.Progress? {
+        latest.get()
+    }
+
     /// Starts the queue and, while the app is on screen, asks for continued processing time.
     func start() {
         guard !measurementEnded, !starting else { return }
