@@ -53,8 +53,12 @@ The design replaced the spec's segment map with one connections line and moved s
 1. Search: an FTS5 external-content table over name and host, kept in step by triggers, prefix-matching as the owner types; the result set is observed like any list, so a downloading result shows live progress and the same ferry line as the Queue.
 1. Lists are inset-grouped cards, one per section, and every count names its unit ("4 files, 4.9 GB").
 1. Long content never becomes one long scroll: on the Queue, Needs attention and Up next show two rows and then Show all, which opens that section alone, paged; Finished folds older days; a torrent's file list and tracker list open as their own screens.
-1. Search opens on six filters (Downloading, Paused, Needs attention, Seeding, Finished today, Torrents), each a query on a stored state, so the filter is exact.
-1. Seeding uses the same line as downloading, mirrored and green, and the seeding detail keeps the downloading detail's rows in the same order.
+1. Search opens on a list of six filters (Downloading, Paused, Needs attention, Seeding, Finished today, Torrents), each with its live count and each a query on a stored state, so the filter is exact; empty filters are hidden; a chosen filter becomes a search token in the field. No results uses the system `ContentUnavailableView.search` wording.
+1. Finished jumps through history by dragging the system scroll indicator, with the sticky month header naming where you are; tapping the header opens a month list. No custom index.
+1. Seeding uses the same line as downloading, mirrored and green, and the seeding detail keeps the downloading detail's rows in the same order. Its figure is megabytes sent back, never a ratio.
+1. Live numbers hold still: at most one update a second; the rate is an average over about five seconds and drops its decimal at 10 MB/s; minutes left change only when the estimate moves and never rise by one; the percentage never falls; digits are monospaced (`.monospacedDigit()`) and swap with no rolling transition (`.contentTransition(.identity)`); the progress line animates between updates. Proof: a unit test feeds a noisy rate and asserts the shown values change at most once a second and minutes never rise by one.
+1. Type follows Dynamic Type styles: row names Body, detail names Title 2, summaries Subheadline, meta Footnote; the large figures scale with `@ScaledMetric` and are capped so the largest text size still fits.
+1. Glass only on the floating layer (top buttons, tab bar, search), through the system `glassEffect`, never hand-made; content keys use the system prominent button style; the selected tab is the system capsule.
 1. Foldable iPhone: one column below 600 points wide, list and detail above it; folding keeps the selection, scroll position, open sheet and search text. Checked on the iPhone Duo simulator, whose screens are 466 by 678 and 669 by 951 points.
 1. iPad: one large figure per screen; the list column states its rate in a line.
 1. Touch: every target at least 44 by 44 points with 8 points between neighbours, whole rows tappable, no target closer than 16 points to a screen edge.
@@ -95,7 +99,7 @@ A setting ships only with its feature and a test that flips it and checks the be
 | Pause in Low Power Mode | Switch | `ProcessInfo.isLowPowerModeEnabled` and its change notification | Toggle Low Power Mode on the device mid-download | 3b |
 | Keep going when iOS would stop | Switch, off | Silent-audio keep-alive above | Unplugged run with battery logged | 3b |
 | When you remove a download | Picker: Ask, Keep file, Delete file | Remove asks or follows the choice; Undo for 5 s | XCUITest for each choice | 3a |
-| Seed after downloading | Picker: Off, until 1.0, until 2.0, Always; per torrent in the add sheet | Swift actor compares uploaded to downloaded and pauses at the ratio, since libtorrent's share limit is session-wide | Local seeder test stops at 1.0 | 4 |
+| Seed after downloading | Picker: Off, Until its size, Until twice its size, Always; per torrent in the add sheet | Swift actor compares uploaded to downloaded and pauses at the ratio, since libtorrent's share limit is session-wide | Local seeder test stops at 1.0 | 4 |
 | Seed on cellular | Switch, off | Seeding paused on cellular | Device run | 4 |
 | Extra trackers | Screen with a switch | Daily fetch merged as a lower tier | Test with a local list server | 4 |
 | When a download finishes, When one needs attention | Switch | Ferry does not post that kind; greyed with a link to iOS Settings when notifications are denied | Unit test of the posting rules, device check | 5 |
