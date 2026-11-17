@@ -1,0 +1,48 @@
+import Foundation
+
+/// What a server says about a URL before any body bytes are fetched.
+public struct ProbeResult: Sendable, Equatable {
+    public var length: Int64?
+    public var acceptsRanges: Bool
+    /// The ETag if the server sent one, else Last-Modified; resume is only safe while it holds.
+    public var validator: String?
+}
+
+public enum DownloadError: Error, Equatable {
+    case httpStatus(Int)
+    case unexpectedContentRange(expectedStart: Int64, got: String?)
+    case validatorChanged
+    case unknownLength
+    case shortRead(segmentStart: Int64)
+    case io(errno: Int32)
+}
+
+public enum Probe {
+    /// Probes with a one-byte ranged GET rather than HEAD, because many servers answer HEAD
+    /// with different headers (or not at all) than the GET that follows.
+    public static func run(_ url: URL, session: URLSession) async throws -> ProbeResult {
+        var request = URLRequest(url: url)
+        request.setValue("bytes=0-0", forHTTPHeaderField: "Range")
+        let (bytes, response) = try await session.bytes(for: request)
+        // The body is not needed; a server that ignored Range would otherwise stream the whole file.
+        bytes.task.cancel()
+        guard let http = response as? HTTPURLResponse else { throw DownloadError.httpStatus(-1) }
+        let validator = http.value(forHTTPHeaderField: "ETag") ?? http.value(forHTTPHeaderField: "Last-Modified")
+        switch http.statusCode {
+        case 206:
+            let total = http.value(forHTTPHeaderField: "Content-Range").flatMap(parseTotal)
+            return ProbeResult(length: total, acceptsRanges: total != nil, validator: validator)
+        case 200:
+            let length = http.expectedContentLength >= 0 ? http.expectedContentLength : nil
+            return ProbeResult(length: length, acceptsRanges: false, validator: validator)
+        default:
+            throw DownloadError.httpStatus(http.statusCode)
+        }
+    }
+
+    /// `bytes 0-0/12345` -> 12345; `bytes 0-0/*` -> nil.
+    static func parseTotal(_ contentRange: String) -> Int64? {
+        guard let slash = contentRange.lastIndex(of: "/") else { return nil }
+        return Int64(contentRange[contentRange.index(after: slash)...].trimmingCharacters(in: .whitespaces))
+    }
+}

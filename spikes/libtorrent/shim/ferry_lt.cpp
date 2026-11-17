@@ -1,0 +1,201 @@
+#include "ferry_lt.h"
+
+#include <libtorrent/add_torrent_params.hpp>
+#include <libtorrent/create_torrent.hpp>
+#include <libtorrent/magnet_uri.hpp>
+#include <libtorrent/session.hpp>
+#include <libtorrent/settings_pack.hpp>
+#include <libtorrent/torrent_handle.hpp>
+#include <libtorrent/torrent_info.hpp>
+#include <libtorrent/torrent_status.hpp>
+
+#include <cstring>
+#include <fstream>
+#include <iterator>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+
+namespace lt = libtorrent;
+
+struct ferry_session {
+    lt::session session;
+    std::mutex lock;
+    // Ids are indices; a removed torrent leaves an invalid handle so ids stay stable.
+    std::vector<lt::torrent_handle> torrents;
+
+    explicit ferry_session(lt::settings_pack const &pack) : session(pack) {}
+};
+
+namespace {
+
+void set_err(char *err, size_t errlen, char const *msg) {
+    if (err == nullptr || errlen == 0) return;
+    std::strncpy(err, msg, errlen - 1);
+    err[errlen - 1] = '\0';
+}
+
+lt::torrent_handle handle_for(ferry_session *s, int id) {
+    std::lock_guard<std::mutex> guard(s->lock);
+    if (id < 0 || static_cast<size_t>(id) >= s->torrents.size()) return {};
+    return s->torrents[static_cast<size_t>(id)];
+}
+
+int add(ferry_session *s, lt::add_torrent_params params) {
+    lt::torrent_handle h = s->session.add_torrent(std::move(params));
+    std::lock_guard<std::mutex> guard(s->lock);
+    s->torrents.push_back(h);
+    return static_cast<int>(s->torrents.size() - 1);
+}
+
+}  // namespace
+
+extern "C" {
+
+ferry_session *ferry_session_create(const char *listen, int discovery, char *err, size_t errlen) {
+    try {
+        lt::settings_pack pack;
+        pack.set_str(lt::settings_pack::listen_interfaces, listen);
+        bool const on = discovery != 0;
+        pack.set_bool(lt::settings_pack::enable_dht, on);
+        pack.set_bool(lt::settings_pack::enable_lsd, on);
+        pack.set_bool(lt::settings_pack::enable_upnp, on);
+        pack.set_bool(lt::settings_pack::enable_natpmp, on);
+        pack.set_int(lt::settings_pack::alert_mask, lt::alert_category::error);
+        return new ferry_session(pack);
+    } catch (std::exception const &e) {
+        set_err(err, errlen, e.what());
+        return nullptr;
+    }
+}
+
+void ferry_session_destroy(ferry_session *s) { delete s; }
+
+int ferry_session_listen_port(ferry_session *s) { return s->session.listen_port(); }
+
+int ferry_create_torrent(const char *file_path, const char *torrent_out, int piece_size, char *err, size_t errlen) {
+    try {
+        std::string const path(file_path);
+        lt::file_storage fs;
+        lt::add_files(fs, path);
+        if (fs.num_files() == 0) {
+            set_err(err, errlen, "no files found");
+            return -1;
+        }
+        lt::create_torrent t(fs, piece_size);
+        auto const slash = path.find_last_of('/');
+        std::string const parent = slash == std::string::npos ? "." : path.substr(0, slash);
+        lt::set_piece_hashes(t, parent);
+        std::vector<char> buf;
+        lt::bencode(std::back_inserter(buf), t.generate());
+        std::ofstream out(torrent_out, std::ios::binary);
+        out.write(buf.data(), static_cast<std::streamsize>(buf.size()));
+        if (!out) {
+            set_err(err, errlen, "could not write torrent file");
+            return -1;
+        }
+        return 0;
+    } catch (std::exception const &e) {
+        set_err(err, errlen, e.what());
+        return -1;
+    }
+}
+
+int ferry_add_torrent_file(ferry_session *s, const char *torrent_path, const char *save_path, char *err, size_t errlen) {
+    try {
+        lt::add_torrent_params p;
+        p.ti = std::make_shared<lt::torrent_info>(std::string(torrent_path));
+        p.save_path = save_path;
+        return add(s, std::move(p));
+    } catch (std::exception const &e) {
+        set_err(err, errlen, e.what());
+        return -1;
+    }
+}
+
+int ferry_add_magnet(ferry_session *s, const char *uri, const char *save_path, char *err, size_t errlen) {
+    try {
+        lt::add_torrent_params p = lt::parse_magnet_uri(uri);
+        p.save_path = save_path;
+        return add(s, std::move(p));
+    } catch (std::exception const &e) {
+        set_err(err, errlen, e.what());
+        return -1;
+    }
+}
+
+int ferry_connect_peer(ferry_session *s, int id, const char *ip, int port, char *err, size_t errlen) {
+    try {
+        lt::torrent_handle h = handle_for(s, id);
+        if (!h.is_valid()) {
+            set_err(err, errlen, "unknown torrent id");
+            return -1;
+        }
+        h.connect_peer(lt::tcp::endpoint(lt::make_address(ip), static_cast<unsigned short>(port)));
+        return 0;
+    } catch (std::exception const &e) {
+        set_err(err, errlen, e.what());
+        return -1;
+    }
+}
+
+int ferry_pause(ferry_session *s, int id) {
+    try {
+        lt::torrent_handle h = handle_for(s, id);
+        if (!h.is_valid()) return -1;
+        h.unset_flags(lt::torrent_flags::auto_managed);
+        h.pause();
+        return 0;
+    } catch (...) {
+        return -1;
+    }
+}
+
+int ferry_resume(ferry_session *s, int id) {
+    try {
+        lt::torrent_handle h = handle_for(s, id);
+        if (!h.is_valid()) return -1;
+        h.resume();
+        return 0;
+    } catch (...) {
+        return -1;
+    }
+}
+
+int ferry_remove(ferry_session *s, int id, int delete_files) {
+    try {
+        lt::torrent_handle h = handle_for(s, id);
+        if (!h.is_valid()) return -1;
+        s->session.remove_torrent(h, delete_files ? lt::session::delete_files : lt::remove_flags_t{});
+        std::lock_guard<std::mutex> guard(s->lock);
+        s->torrents[static_cast<size_t>(id)] = lt::torrent_handle{};
+        return 0;
+    } catch (...) {
+        return -1;
+    }
+}
+
+int ferry_status_get(ferry_session *s, int id, ferry_status *out) {
+    try {
+        lt::torrent_handle h = handle_for(s, id);
+        if (!h.is_valid()) return -1;
+        lt::torrent_status const st = h.status();
+        *out = ferry_status{};
+        out->state = static_cast<int32_t>(st.state);
+        out->progress = st.progress;
+        out->total_done = st.total_done;
+        out->total_wanted = st.total_wanted;
+        out->download_rate = st.download_rate;
+        out->upload_rate = st.upload_rate;
+        out->num_peers = st.num_peers;
+        out->is_seeding = st.is_seeding ? 1 : 0;
+        out->is_paused = (st.flags & lt::torrent_flags::paused) ? 1 : 0;
+        if (st.errc) set_err(out->error, sizeof(out->error), st.errc.message().c_str());
+        return 0;
+    } catch (...) {
+        return -1;
+    }
+}
+
+}  // extern "C"
