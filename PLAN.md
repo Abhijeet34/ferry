@@ -52,6 +52,11 @@ The design replaced the spec's segment map with one connections line and moved s
 1. Long lists: a composite index on `(state, finishedAt DESC, id)`; Finished loads in keyset pages of 100 and observes only the loaded window; Queue loads whole, since the scheduler bounds it.
 1. Search: an FTS5 external-content table over name and host, kept in step by triggers, prefix-matching as the owner types; the result set is observed like any list, so a downloading result shows live progress and the same ferry line as the Queue.
 1. Lists are inset-grouped cards, one per section, and every count names its unit ("4 files, 4.9 GB").
+1. Long content never becomes one long scroll: on the Queue, Needs attention and Up next show two rows and then Show all, which opens that section alone, paged; Finished folds older days; a torrent's file list and tracker list open as their own screens.
+1. Search opens on six filters (Downloading, Paused, Needs attention, Seeding, Finished today, Torrents), each a query on a stored state, so the filter is exact.
+1. Seeding uses the same line as downloading, mirrored and green, and the seeding detail keeps the downloading detail's rows in the same order.
+1. Foldable iPhone: one column below 600 points wide, list and detail above it; folding keeps the selection, scroll position, open sheet and search text. Checked on the iPhone Duo simulator, whose screens are 466 by 678 and 669 by 951 points.
+1. iPad: one large figure per screen; the list column states its rate in a line.
 1. Touch: every target at least 44 by 44 points with 8 points between neighbours, whole rows tappable, no target closer than 16 points to a screen edge.
 1. States: loading, waiting, empty, no-match, long error and finished, as drawn; one arrival moment when a download finishes (the ferry docks, a success haptic), and nothing louder.
 1. Gaps the design left: Remove asks whether to delete the file too (goal 9) and offers Undo; the add sheet takes an optional SHA-256, since goal 10 checks only a supplied checksum; a disk-full state; a duplicate-link warning.
@@ -77,18 +82,24 @@ The keep-alive, named "Keep going when iOS would stop" in Settings:
 
 Proof: tests against the local range server for each limit; a frame-rate trace with 10 active tasks; an unplugged on-device run of the keep-alive that logs battery level at start and end, which 0003 did not record.
 
-### Settings and where each is built
+### Settings: what each one does and how it is proven
 
-| Setting | Control | Phase |
-|---|---|---|
-| Downloads at once, connections each | Stepper | 3b |
-| Speed limit | Picker | 3b |
-| Use cellular data, Pause in Low Power Mode | Switch | 3b |
-| Keep going when iOS would stop | Switch, off by default | 3b |
-| When you remove a download (Ask, Keep file, Delete file) | Picker | 3a |
-| Seed after downloading (Off, until 1.0, until 2.0, Always), Seed on cellular | Picker, switch | 4 |
-| Extra trackers (on or off, last updated) | Screen with a switch | 4 |
-| When a download finishes, When one needs attention, Progress on the Lock Screen | Switch | 5 |
+A setting ships only with its feature and a test that flips it and checks the behaviour; a switch that changes nothing is a defect.
+"Connections each" was dropped on 2026-11-18: the engine chooses it, starting at 8, backing off on 429, 503 or resets, regrowing when the server keeps up, capped at 16.
+
+| Setting | Control | Mechanism | Proof | Phase |
+|---|---|---|---|---|
+| Downloads at once | Stepper, 1 to 10 | Scheduler active limit | Local server: with 2, a third task stays queued until one finishes | 3b |
+| Speed limit | Picker | Token bucket in the engine's read loop; libtorrent's rate limit for torrents. A background `URLSession` handoff cannot be throttled, and the setting says so | Local server measures the rate within 10 percent | 3b, 4 |
+| Use cellular data | Switch | `allowsCellularAccess` on every session; torrents pause on cellular | Network Link Conditioner on the device | 3b |
+| Pause in Low Power Mode | Switch | `ProcessInfo.isLowPowerModeEnabled` and its change notification | Toggle Low Power Mode on the device mid-download | 3b |
+| Keep going when iOS would stop | Switch, off | Silent-audio keep-alive above | Unplugged run with battery logged | 3b |
+| When you remove a download | Picker: Ask, Keep file, Delete file | Remove asks or follows the choice; Undo for 5 s | XCUITest for each choice | 3a |
+| Seed after downloading | Picker: Off, until 1.0, until 2.0, Always; per torrent in the add sheet | Swift actor compares uploaded to downloaded and pauses at the ratio, since libtorrent's share limit is session-wide | Local seeder test stops at 1.0 | 4 |
+| Seed on cellular | Switch, off | Seeding paused on cellular | Device run | 4 |
+| Extra trackers | Screen with a switch | Daily fetch merged as a lower tier | Test with a local list server | 4 |
+| When a download finishes, When one needs attention | Switch | Ferry does not post that kind; greyed with a link to iOS Settings when notifications are denied | Unit test of the posting rules, device check | 5 |
+| Progress on the Lock Screen | Switch | No Live Activity is started; iOS's own Live Activities switch also wins | Device check | 5 |
 
 ## Phase 4: torrent engine
 
@@ -99,6 +110,7 @@ The spike in `spikes/libtorrent` sets only listen interfaces, DHT, LSD, UPnP and
 1. OpenSSL in the XCFramework, so the HTTPS trackers that most of an extra list is made of work ([0001](docs/decisions/0001-phase-0-engines.md)).
 1. Resume data saved on every `save_resume_data_alert`, on pause and on backgrounding, written atomically to the app group, so a kill never forces a full recheck.
 1. Seeding: stop at the chosen share ratio; Wi-Fi only unless allowed; in the background only with the keep-alive on, since iOS closes peer sockets on suspend.
+1. Choosing files: a large sheet when a torrent has more than 20 files, with folders that fold, a part-chosen state, Select all, and a filter; the selection is applied through libtorrent file priorities.
 1. Network changes: rebind listen sockets when the interface changes (Wi-Fi to cellular), and pause torrents on cellular unless allowed.
 1. Local network: LSD multicast and UPnP or NAT-PMP trigger the Local Network permission; ask in context and show "Off, allow in Settings" when refused.
 
@@ -118,7 +130,8 @@ Proof: three sites from yt-dlp's supported list complete on the device with a pl
 Live Activity and Dynamic Island, notifications, Share extension, App Intents and Shortcuts, Control Center control, `ferry://` and `magnet:` handling, Files.app visibility.
 
 Notifications: permission asked after the first download starts; finished files notify passively and group into one thread; failures notify actively with Retry, Paste new link and Remove; nothing notifies while Ferry is in front; a delivered notification is removed when its file is opened or removed.
-One Live Activity for the whole queue, with Pause through an App Intent, ending with a summary that stays 15 minutes.
+Each download posts under one identifier, its id, so a later state replaces the earlier notification instead of adding another.
+One Live Activity for the whole queue, with Pause and Resume through an App Intent; its ferry shows the real state: sailing while bytes move, grey and still when paused, docked when done, ending with a summary that stays 15 minutes.
 
 Proof: each entry point adds a task end to end on a device, recorded as a screen capture; each of the three notification switches turns its notification off.
 
