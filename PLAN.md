@@ -49,7 +49,7 @@ Built to the approved high-fidelity design (Harbour): Queue, Finished, task deta
 The design replaced the spec's segment map with one connections line and moved search to a tab-bar button; the spec is updated to match.
 
 1. Schema v3: `startedAt`, `finishedAt`, `attempts`, `host`, and the server's reply capped at 4 KB, because the design shows each of them.
-1. Long lists: a composite index on `(state, finishedAt DESC, id)`; Finished loads in keyset pages of 100 and observes only the loaded window; Queue loads whole, since the scheduler bounds it.
+1. Long lists: a composite index on `(state, finishedAt DESC, id DESC)`; Finished loads in keyset pages of 100 and observes only the loaded window; Queue loads whole, since the scheduler bounds it.
 1. Search: an FTS5 external-content table over name and host, kept in step by triggers, prefix-matching as the owner types; the result set is observed like any list, so a downloading result shows live progress and the same ferry line as the Queue.
 1. Lists are inset-grouped cards, one per section, and every count names its unit ("4 files, 4.9 GB").
 1. Long content never becomes one long scroll: on the Queue, Needs attention and Up next show two rows and then Show all, which opens that section alone, paged; Finished folds older days; a torrent's file list and tracker list open as their own screens.

@@ -23,6 +23,15 @@ public struct DownloadRecord: Codable, Sendable, Equatable, Identifiable, Fetcha
     public var lastError: String?
     public var createdAt: Date
     public var updatedAt: Date
+    /// When the first byte was asked for, and when the file was finished; the design shows both.
+    public var startedAt: Date?
+    public var finishedAt: Date?
+    /// How many times the engine has started this download.
+    public var attempts: Int
+    /// The server's host, kept apart from the URL so lists and search need not parse it.
+    public var host: String?
+    /// The server's reply to a failed request, capped at `Store.replyLimit` bytes.
+    public var serverReply: String?
 
     public mutating func didInsert(_ inserted: InsertionSuccess) {
         id = inserted.rowID
@@ -150,6 +159,30 @@ public final class Store: Sendable {
                 t.add(column: "sha256", .text)
             }
         }
+        migrator.registerMigration("v3") { db in
+            try db.alter(table: "download") { t in
+                t.add(column: "startedAt", .datetime)
+                t.add(column: "finishedAt", .datetime)
+                t.add(column: "attempts", .integer).notNull().defaults(to: 0)
+                t.add(column: "host", .text)
+                t.add(column: "serverReply", .text)
+            }
+            // Older rows: the host comes from the URL, and a finished file's last change is when it finished.
+            let rows = try Row.fetchAll(db, sql: "SELECT id, url FROM download")
+            for row in rows {
+                let url: String = row["url"]
+                try db.execute(sql: "UPDATE download SET host = ? WHERE id = ?", arguments: [Self.host(of: url), row["id"] as Int64])
+            }
+            try db.execute(sql: "UPDATE download SET finishedAt = updatedAt WHERE state = 'completed'")
+            // Finished is paged by finish time, newest first; the index serves that order directly.
+            try db.execute(sql: "CREATE INDEX download_state_finished ON download(state, finishedAt DESC, id DESC)")
+            try db.create(virtualTable: "downloadSearch", using: FTS5()) { t in
+                t.synchronize(withTable: "download")
+                t.tokenizer = .unicode61()
+                t.column("fileName")
+                t.column("host")
+            }
+        }
         return migrator
     }
 
@@ -178,7 +211,8 @@ public final class Store: Sendable {
         }
         var record = DownloadRecord(
             id: nil, url: trimmed, kind: kind, state: .queued, fileName: nil, totalBytes: nil,
-            receivedBytes: 0, validator: nil, priority: 0, sha256: checksum, lastError: nil, createdAt: now, updatedAt: now
+            receivedBytes: 0, validator: nil, priority: 0, sha256: checksum, lastError: nil, createdAt: now, updatedAt: now,
+            startedAt: nil, finishedAt: nil, attempts: 0, host: Self.host(of: trimmed), serverReply: nil
         )
         try writer.write { db in try record.insert(db) }
         return record
@@ -189,6 +223,92 @@ public final class Store: Sendable {
         try writer.read { db in
             try DownloadRecord.order(Column("priority").desc, Column("createdAt"), Column("id")).fetchAll(db)
         }
+    }
+
+    /// One page of finished downloads, newest first. Pass the last row of the previous page as
+    /// `after`; a keyset page costs the same at row 20,000 as at row 1, which an offset would not.
+    public func finishedPage(after last: DownloadRecord? = nil, limit: Int = 100) throws -> [DownloadRecord] {
+        try writer.read { db in
+            var request = DownloadRecord
+                .filter(Column("state") == DownloadRecord.State.completed.rawValue)
+                .order(Column("finishedAt").desc, Column("id").desc)
+                .limit(limit)
+            if let last, let finished = last.finishedAt, let id = last.id {
+                request = request.filter(sql: "(finishedAt < ? OR (finishedAt = ? AND id < ?))", arguments: [finished, finished, id])
+            }
+            return try request.fetchAll(db)
+        }
+    }
+
+    /// Downloads whose name or host has a word starting with each typed word, best match first.
+    /// Empty or punctuation-only text matches nothing rather than everything.
+    public func search(_ text: String, limit: Int = 50) throws -> [DownloadRecord] {
+        guard let pattern = FTS5Pattern(matchingAllPrefixesIn: text) else { return [] }
+        return try writer.read { db in
+            try DownloadRecord.fetchAll(db, sql: """
+                SELECT download.* FROM download
+                JOIN downloadSearch ON downloadSearch.rowid = download.id
+                WHERE downloadSearch MATCH ?
+                ORDER BY downloadSearch.rank
+                LIMIT ?
+                """, arguments: [pattern, limit])
+        }
+    }
+
+    /// The search screen's filters, each one a stored state, so a filter is exact.
+    public enum Filter: String, CaseIterable, Sendable {
+        case downloading, paused, needsAttention, seeding, finishedToday, torrents
+    }
+
+    public func downloads(matching filter: Filter, now: Date = Date(), calendar: Calendar = .current) throws -> [DownloadRecord] {
+        try writer.read { db in try Self.request(filter, now: now, calendar: calendar).fetchAll(db) }
+    }
+
+    /// How many downloads each filter would show; a filter with none is hidden.
+    public func counts(now: Date = Date(), calendar: Calendar = .current) throws -> [Filter: Int] {
+        try writer.read { db in
+            var counts: [Filter: Int] = [:]
+            for filter in Filter.allCases {
+                counts[filter] = try Self.request(filter, now: now, calendar: calendar).fetchCount(db)
+            }
+            return counts
+        }
+    }
+
+    private static func request(_ filter: Filter, now: Date, calendar: Calendar) -> QueryInterfaceRequest<DownloadRecord> {
+        let state = Column("state")
+        switch filter {
+        case .downloading: return DownloadRecord.filter(state == DownloadRecord.State.active.rawValue)
+        case .paused: return DownloadRecord.filter(state == DownloadRecord.State.paused.rawValue)
+        case .needsAttention: return DownloadRecord.filter(state == DownloadRecord.State.failed.rawValue)
+        // Seeding arrives with the torrent engine in Phase 4; until then no row is in it.
+        case .seeding: return DownloadRecord.none()
+        case .finishedToday:
+            return DownloadRecord.filter(state == DownloadRecord.State.completed.rawValue && Column("finishedAt") >= calendar.startOfDay(for: now))
+        case .torrents: return DownloadRecord.filter(Column("kind") == DownloadRecord.Kind.torrent.rawValue)
+        }
+    }
+
+    /// A server's reply is kept for the error screen, but never more than this many bytes.
+    public static let replyLimit = 4096
+
+    /// `reply` cut to `replyLimit` bytes at a character boundary, so the stored text stays valid.
+    public static func cappedReply(_ reply: String) -> String {
+        guard reply.utf8.count > replyLimit else { return reply }
+        var kept = 0
+        var end = reply.startIndex
+        for index in reply.indices {
+            let size = reply[index].utf8.count
+            guard kept + size <= replyLimit else { break }
+            kept += size
+            end = reply.index(after: index)
+        }
+        return String(reply[..<end])
+    }
+
+    static func host(of url: String) -> String? {
+        guard let host = URL(string: url)?.host(), !host.isEmpty else { return nil }
+        return host.lowercased()
     }
 
     public func remove(id: Int64) throws {
