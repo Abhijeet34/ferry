@@ -13,6 +13,9 @@ let package = Package(
     ],
     targets: [
         .target(name: "FerryKit", dependencies: [.product(name: "GRDB", package: "GRDB.swift")]),
-        .testTarget(name: "FerryKitTests", dependencies: ["FerryKit"]),
+        // A test-only helper: a separate process the kill-and-resume test can SIGKILL. No
+        // product names it, so the app never builds it.
+        .executableTarget(name: "ferry-fetch", dependencies: ["FerryKit"]),
+        .testTarget(name: "FerryKitTests", dependencies: ["FerryKit", "ferry-fetch"]),
     ]
 )
