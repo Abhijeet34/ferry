@@ -92,7 +92,13 @@ public actor DownloadEngine {
         guard let id = record.id, let url = URL(string: record.url) else { return }
         runningID = id
         do {
-            try store.update(id) { $0.state = .active; $0.lastError = nil }
+            try store.update(id) {
+                $0.state = .active
+                $0.lastError = nil
+                $0.serverReply = nil
+                $0.attempts += 1
+                if $0.startedAt == nil { $0.startedAt = Date() }
+            }
             try FileManager.default.createDirectory(at: partialFile(for: id).deletingLastPathComponent(), withIntermediateDirectories: true)
             var fileName = record.fileName
             if fileName == nil {
@@ -135,6 +141,7 @@ public actor DownloadEngine {
             try store.replaceSegments([], for: id)
             try store.update(id) {
                 $0.state = .completed
+                $0.finishedAt = Date()
                 $0.fileName = final
                 $0.receivedBytes = stats.bytes
                 $0.totalBytes = stats.bytes
