@@ -16,7 +16,9 @@ Both need to run outside the agent sandbox:
 
 ## Test
 
-`cd FerryKit && swift test` runs every engine and store test, 19 tests in about 21 s.
+`scripts/check.sh` is the gate every change passes before it is committed, about 55 s: the engine tests, an unsigned iOS build of the app, `repo-standard check`, the docs shape rule, Markdown, a secret scan, zizmor and shellcheck; `--fast` skips the iOS build.
+It replaces macOS CI, which the owner turned down on cost; GitHub Actions runs only the dependency-advisory caller.
+`cd FerryKit && swift test` alone runs the engine and store tests, 35 tests in about 25 s.
 Run it outside the agent sandbox: inside it, `NSFileCoordinator` fails with Cocoa error 512 and `aSecondProcessSeesWritesThroughTheSharedFile` fails, measured 2026-11-17.
 `FERRY_BENCH=1 swift test -c release --filter benchmark` adds a 1 GiB loopback benchmark.
 Device behaviour (background, locked) is proved with `spikes/bgthroughput/`, not unit tests; its README has the steps.

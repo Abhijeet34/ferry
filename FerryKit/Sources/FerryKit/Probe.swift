@@ -6,6 +6,8 @@ public struct ProbeResult: Sendable, Equatable {
     public var acceptsRanges: Bool
     /// The ETag if the server sent one, else Last-Modified; resume is only safe while it holds.
     public var validator: String?
+    /// Already sanitized: from `Content-Disposition`, else the final URL after redirects.
+    public var fileName: String = FileName.fallback
 }
 
 public enum DownloadError: Error, Equatable {
@@ -15,6 +17,8 @@ public enum DownloadError: Error, Equatable {
     case unknownLength
     case shortRead(segmentStart: Int64)
     case io(errno: Int32)
+    /// The finished file's SHA-256 differs from the one the owner supplied.
+    case checksumMismatch(expected: String, actual: String)
 }
 
 public enum Probe {
@@ -28,13 +32,17 @@ public enum Probe {
         bytes.task.cancel()
         guard let http = response as? HTTPURLResponse else { throw DownloadError.httpStatus(-1) }
         let validator = http.value(forHTTPHeaderField: "ETag") ?? http.value(forHTTPHeaderField: "Last-Modified")
+        let fileName = FileName.resolve(
+            contentDisposition: http.value(forHTTPHeaderField: "Content-Disposition"),
+            url: http.url ?? url
+        )
         switch http.statusCode {
         case 206:
             let total = http.value(forHTTPHeaderField: "Content-Range").flatMap(parseTotal)
-            return ProbeResult(length: total, acceptsRanges: total != nil, validator: validator)
+            return ProbeResult(length: total, acceptsRanges: total != nil, validator: validator, fileName: fileName)
         case 200:
             let length = http.expectedContentLength >= 0 ? http.expectedContentLength : nil
-            return ProbeResult(length: length, acceptsRanges: false, validator: validator)
+            return ProbeResult(length: length, acceptsRanges: false, validator: validator, fileName: fileName)
         default:
             throw DownloadError.httpStatus(http.statusCode)
         }

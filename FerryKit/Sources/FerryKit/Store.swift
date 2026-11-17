@@ -18,6 +18,8 @@ public struct DownloadRecord: Codable, Sendable, Equatable, Identifiable, Fetcha
     /// ETag or Last-Modified seen at probe time; resume is only safe while it holds.
     public var validator: String?
     public var priority: Int
+    /// The SHA-256 the owner supplied, lowercased; the finished file must match it.
+    public var sha256: String?
     public var lastError: String?
     public var createdAt: Date
     public var updatedAt: Date
@@ -47,6 +49,8 @@ public struct SegmentRecord: Codable, Sendable, Equatable, FetchableRecord, Pers
 
 public enum StoreError: Error, Equatable {
     case unsupportedURL(String)
+    /// A checksum that is not 64 hexadecimal characters.
+    case invalidChecksum(String)
     case appGroupUnavailable(String)
     /// A newer build migrated this database; opening it would risk writing an old schema's rows.
     case databaseTooRecent
@@ -141,6 +145,11 @@ public final class Store: Sendable {
                 t.check(sql: "start <= flushed AND flushed <= \"end\"")
             }
         }
+        migrator.registerMigration("v2") { db in
+            try db.alter(table: "download") { t in
+                t.add(column: "sha256", .text)
+            }
+        }
         return migrator
     }
 
@@ -149,8 +158,13 @@ public final class Store: Sendable {
     /// Queues a URL. Only http, https and magnet are accepted, so a hostile share or deep link
     /// cannot make the engine open a file:// or custom-scheme URL.
     @discardableResult
-    public func add(url string: String, now: Date = Date()) throws -> DownloadRecord {
+    public func add(url string: String, sha256: String? = nil, now: Date = Date()) throws -> DownloadRecord {
         let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Checked here, when the owner can still fix it, not after the download finishes.
+        let checksum = sha256?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let checksum, checksum.count != 64 || !checksum.allSatisfy(\.isHexDigit) {
+            throw StoreError.invalidChecksum(sha256 ?? "")
+        }
         guard let url = URL(string: trimmed), let scheme = url.scheme?.lowercased() else {
             throw StoreError.unsupportedURL(trimmed)
         }
@@ -164,7 +178,7 @@ public final class Store: Sendable {
         }
         var record = DownloadRecord(
             id: nil, url: trimmed, kind: kind, state: .queued, fileName: nil, totalBytes: nil,
-            receivedBytes: 0, validator: nil, priority: 0, lastError: nil, createdAt: now, updatedAt: now
+            receivedBytes: 0, validator: nil, priority: 0, sha256: checksum, lastError: nil, createdAt: now, updatedAt: now
         )
         try writer.write { db in try record.insert(db) }
         return record
@@ -189,6 +203,87 @@ public final class Store: Sendable {
             try SegmentRecord.filter(Column("downloadID") == downloadID).deleteAll(db)
             for segment in segments { try segment.insert(db) }
         }
+    }
+
+    /// Persists an engine checkpoint: the segment map and the download's length, validator and
+    /// received bytes change together, so a reader never sees a map from one file and a
+    /// validator from another.
+    public func saveCheckpoint(_ checkpoint: Checkpoint, for downloadID: Int64, now: Date = Date()) throws {
+        try writer.write { db in
+            try SegmentRecord.filter(Column("downloadID") == downloadID).deleteAll(db)
+            for range in checkpoint.ranges {
+                try SegmentRecord(downloadID: downloadID, start: range.start, end: range.end, flushed: range.flushed).insert(db)
+            }
+            try db.execute(
+                sql: "UPDATE download SET totalBytes = ?, validator = ?, receivedBytes = ?, updatedAt = ? WHERE id = ?",
+                arguments: [checkpoint.length, checkpoint.validator, checkpoint.receivedBytes, now, downloadID]
+            )
+        }
+    }
+
+    /// The last saved checkpoint, or nil when the download has no length, validator or segments yet.
+    public func checkpoint(for downloadID: Int64) throws -> Checkpoint? {
+        try writer.read { db in
+            guard let record = try DownloadRecord.fetchOne(db, key: downloadID),
+                  let length = record.totalBytes, let validator = record.validator else { return nil }
+            let ranges = try SegmentRecord.filter(Column("downloadID") == downloadID).order(Column("start")).fetchAll(db)
+                .map { Checkpoint.ByteRange(start: $0.start, end: $0.end, flushed: $0.flushed) }
+            return ranges.isEmpty ? nil : Checkpoint(length: length, validator: validator, ranges: ranges)
+        }
+    }
+
+    /// Records that bytes `start..<end` are on disk although they may not follow what was
+    /// already flushed, as a background chunk finishing out of order does. The segment holding
+    /// them is split around the range, then finished neighbours are merged, in one transaction,
+    /// so any number of processes may report chunks without losing one another's.
+    public func markOnDisk(_ start: Int64, _ end: Int64, for downloadID: Int64, now: Date = Date()) throws {
+        try writer.write { db in
+            let rows = try SegmentRecord.filter(Column("downloadID") == downloadID).order(Column("start")).fetchAll(db)
+            var ranges: [Checkpoint.ByteRange] = []
+            for row in rows {
+                // Only the not-yet-flushed part of a segment can gain bytes.
+                let gapStart = max(row.flushed, start), gapEnd = min(row.end, end)
+                guard gapStart < gapEnd else {
+                    ranges.append(Checkpoint.ByteRange(start: row.start, end: row.end, flushed: row.flushed))
+                    continue
+                }
+                if gapStart == row.flushed {
+                    ranges.append(Checkpoint.ByteRange(start: row.start, end: row.end, flushed: gapEnd))
+                } else {
+                    ranges.append(Checkpoint.ByteRange(start: row.start, end: gapStart, flushed: row.flushed))
+                    ranges.append(Checkpoint.ByteRange(start: gapStart, end: row.end, flushed: gapEnd))
+                }
+            }
+            var merged: [Checkpoint.ByteRange] = []
+            for range in ranges {
+                if let last = merged.last, last.flushed == last.end, last.end == range.start {
+                    merged[merged.count - 1] = Checkpoint.ByteRange(start: last.start, end: range.end, flushed: range.flushed)
+                } else {
+                    merged.append(range)
+                }
+            }
+            try SegmentRecord.filter(Column("downloadID") == downloadID).deleteAll(db)
+            for range in merged {
+                try SegmentRecord(downloadID: downloadID, start: range.start, end: range.end, flushed: range.flushed).insert(db)
+            }
+            let received = merged.reduce(Int64(0)) { $0 + ($1.flushed - $1.start) }
+            try db.execute(sql: "UPDATE download SET receivedBytes = ?, updatedAt = ? WHERE id = ?", arguments: [received, now, downloadID])
+        }
+    }
+
+    /// Changes one download in a transaction; a missing download is not an error, because the
+    /// owner may have removed it while it ran.
+    public func update(_ downloadID: Int64, now: Date = Date(), _ change: (inout DownloadRecord) -> Void) throws {
+        try writer.write { db in
+            guard var record = try DownloadRecord.fetchOne(db, key: downloadID) else { return }
+            change(&record)
+            record.updatedAt = now
+            try record.update(db)
+        }
+    }
+
+    public func download(_ downloadID: Int64) throws -> DownloadRecord? {
+        try writer.read { db in try DownloadRecord.fetchOne(db, key: downloadID) }
     }
 
     public func segments(for downloadID: Int64) throws -> [SegmentRecord] {

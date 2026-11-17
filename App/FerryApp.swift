@@ -1,19 +1,45 @@
 import FerryKit
 import SwiftUI
+import UIKit
 
 @main
 struct FerryApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @Environment(\.scenePhase) private var phase
-    @State private var model = AppModel()
+    @State private var model = AppModel.shared
 
     var body: some Scene {
         WindowGroup {
             DownloadsView(model: model)
         }
         .onChange(of: phase) { _, newPhase in
-            Store.setSuspended(newPhase == .background)
-            if newPhase == .active { model.reload() }
+            // BackgroundRunner decides when the store is suspended; see updateSuspension().
+            if newPhase == .active {
+                model.reload()
+                // Takes back a handed-off download and resumes anything queued.
+                model.runner?.start()
+            }
         }
+    }
+}
+
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        AppModel.shared.runner?.note("launch state=\(application.applicationState.rawValue)")
+        AppModel.shared.runner?.applyLaunchArguments()
+        return true
+    }
+
+    /// The system relaunched the app for the hand-off session; the runner's RangeHandoff has
+    /// already recreated it, and calls this once every event is handled.
+    func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String, completionHandler: @escaping () -> Void) {
+        guard identifier == RangeHandoff.identifier, let runner = AppModel.shared.runner else {
+            completionHandler()
+            return
+        }
+        runner.note("session-events \(identifier)")
+        nonisolated(unsafe) let completion = completionHandler
+        runner.handleSessionEvents { DispatchQueue.main.async { completion() } }
     }
 }
 
@@ -21,16 +47,21 @@ struct FerryApp: App {
 @Observable
 final class AppModel {
     static let appGroup = "group.com.halderworks.ferry"
+    static let shared = AppModel()
 
     private(set) var downloads: [DownloadRecord] = []
     private(set) var failure: String?
+    @ObservationIgnored let runner: BackgroundRunner?
     @ObservationIgnored private let store: Store?
 
-    init() {
+    private init() {
         do {
-            store = try Store.appGroup(Self.appGroup)
+            let store = try Store.appGroup(Self.appGroup)
+            self.store = store
+            runner = BackgroundRunner(store: store, directory: URL.documentsDirectory)
         } catch {
             store = nil
+            runner = nil
             failure = "Could not open the download store: \(error)"
         }
         reload()

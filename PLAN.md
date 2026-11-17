@@ -29,6 +29,8 @@ Probe, segmentation, work stealing, persistence, resume, retry, checksum, filena
 
 Proof: tests against the local server for spec goals 1, 2, 4 and 10, including kill-and-resume mid-segment and an `ETag` change between runs.
 
+Result, 2026-11-17: passed; 47 tests in `scripts/check.sh`, and on battery the background ran at 143 percent of foreground unlocked and 86 percent locked with no expiry; the battery level used was not logged; see [0003](docs/decisions/0003-background-acceptance.md).
+
 ## Phase 3: app UI
 
 Queue, add sheet with live probe, task detail with segment map, settings (active limit, speed limits, network policy), iPad layout.

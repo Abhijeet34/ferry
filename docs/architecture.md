@@ -15,14 +15,18 @@ Finished files are meant to appear in Files.app; that is not built yet.
 |---|---|---|
 | App | `App/` | The SwiftUI shell; opens the store and posts suspend and resume notifications on scene phase |
 | Store | `FerryKit/Sources/FerryKit/Store.swift` | The SQLite database (GRDB) in the app group, shared with future extensions: downloads, segments, migrations |
-| HTTP engine | `FerryKit/Sources/FerryKit/SegmentedDownload.swift`, `Probe.swift` | Probing, ranged connections, `pwrite` into a preallocated file, work stealing, `If-Range` pinning |
+| HTTP engine | `FerryKit/Sources/FerryKit/SegmentedDownload.swift`, `Probe.swift`, `FileName.swift` | Probing and file names, ranged connections, `pwrite` into a preallocated file, work stealing, `If-Range` pinning, retry with connection back-off, checkpoints, checksum |
+| Scheduler | `FerryKit/Sources/FerryKit/DownloadEngine.swift` | The queue: one download at a time by priority, `.partial/<id>` files, final names, states and errors in the store |
+| Background hand-off | `FerryKit/Sources/FerryKit/RangeHandoff.swift` | The remaining ranges of one download, in 16 MiB chunks on a background `URLSession`, after the continued-processing task expires |
 | Torrent engine | `spikes/libtorrent/` | libtorrent 2.0.15 behind a C shim; still a spike, joins `FerryKit` in Phase 4 |
 
 ## How a request flows
 
 A link enters through `Store.add(url:)`, which accepts only `http(s)` with a host and `magnet`, and is stored as a `queued` download.
-The scheduler (Phase 2) starts it under a `BGContinuedProcessingTask` and runs `SegmentedDownload`, which probes the URL with a one-byte ranged `GET`, preallocates the file and opens up to 16 ranged connections.
-Each connection writes 1 MiB buffers at its own offset; the segment's flushed offset goes to the `segment` table, so a killed process resumes from there.
+`DownloadEngine` takes it in priority order under a `BGContinuedProcessingTask`, probes it with a one-byte ranged `GET` for its length, validator and file name, and runs `SegmentedDownload` into `.partial/<id>`, which opens up to 16 ranged connections.
+Each connection writes 1 MiB buffers at its own offset, and at most once a second the engine fsyncs and saves every range's flushed offset to the `segment` table, so a killed process resumes from there.
+If the task expires, the engine stops after a last checkpoint and `RangeHandoff` gives the remaining ranges to a background `URLSession`; each finished chunk is written in place and recorded with `Store.markOnDisk`.
+On success the file is checked against any supplied SHA-256 and moved to its final name.
 
 ## Constraints
 
@@ -32,6 +36,7 @@ Each connection writes 1 MiB buffers at its own offset; the segment's flushed of
 
 ## Known limits
 
-- Battery cost of background downloading is unmeasured: every 2026-11-17 run was on USB power (decision 0002).
-- Several public servers refuse 8 parallel connections (403, 429, reset), and the engine has no adaptive back-off yet (decision 0002).
+- Battery cost of background downloading is unmeasured: the on-battery acceptance passes did not log the battery level (decision 0003).
+- A background-session hand-off started after the app has left the screen is deferred by iOS; on battery it moved 0 bytes in 406 s, so an expiry in the background pauses the queue in practice (decision 0003).
+- The connection limit only shrinks within a run: after a 403, 429, 503 or reset halves it, it does not grow back, so a server that throttled briefly stays at the lower count until the next run (`SegmentedDownload.retryOrFail`).
 - The torrent engine has no HTTPS trackers until OpenSSL is built for iOS (decision 0001).
