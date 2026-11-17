@@ -50,7 +50,8 @@ The design replaced the spec's segment map with one connections line and moved s
 
 1. Schema v3: `startedAt`, `finishedAt`, `attempts`, `host`, and the server's reply capped at 4 KB, because the design shows each of them.
 1. Long lists: a composite index on `(state, finishedAt DESC, id)`; Finished loads in keyset pages of 100 and observes only the loaded window; Queue loads whole, since the scheduler bounds it.
-1. Search: an FTS5 external-content table over name and host, kept in step by triggers, prefix-matching as the owner types.
+1. Search: an FTS5 external-content table over name and host, kept in step by triggers, prefix-matching as the owner types; the result set is observed like any list, so a downloading result shows live progress and the same ferry line as the Queue.
+1. Lists are inset-grouped cards, one per section, and every count names its unit ("4 files, 4.9 GB").
 1. Touch: every target at least 44 by 44 points with 8 points between neighbours, whole rows tappable, no target closer than 16 points to a screen edge.
 1. States: loading, waiting, empty, no-match, long error and finished, as drawn; one arrival moment when a download finishes (the ferry docks, a success haptic), and nothing louder.
 1. Gaps the design left: Remove asks whether to delete the file too (goal 9) and offers Undo; the add sheet takes an optional SHA-256, since goal 10 checks only a supplied checksum; a disk-full state; a duplicate-link warning.
@@ -65,15 +66,45 @@ Proof:
 
 ## Phase 3b: queue controls
 
-Parallel-download limit, per-task and global speed limits, Wi-Fi-only and cellular policy, priorities.
+Parallel-download limit, per-task and global speed limits, Wi-Fi-only and cellular policy, Pause in Low Power Mode, priorities, and the opt-in keep-alive decided in [0002](docs/decisions/0002-background-execution.md), which is not built yet.
 
-Proof: tests against the local range server for each limit, and a frame-rate trace with 10 active tasks.
+The keep-alive, named "Keep going when iOS would stop" in Settings:
+
+1. Add `audio` to `UIBackgroundModes` beside `processing`.
+1. Play a looped silent buffer through an `AVAudioSession` in `.playback` with `.mixWithOthers`, so other apps' sound is untouched.
+1. Run it only while the setting is on and Ferry is in the background with a torrent active or seeding, or after a `BGContinuedProcessingTask` expired with work left; stop it the moment the queue is idle.
+1. On an audio interruption (a call), let the downloads fall back to the continued task, and restart the silence when the interruption ends.
+
+Proof: tests against the local range server for each limit; a frame-rate trace with 10 active tasks; an unplugged on-device run of the keep-alive that logs battery level at start and end, which 0003 did not record.
+
+### Settings and where each is built
+
+| Setting | Control | Phase |
+|---|---|---|
+| Downloads at once, connections each | Stepper | 3b |
+| Speed limit | Picker | 3b |
+| Use cellular data, Pause in Low Power Mode | Switch | 3b |
+| Keep going when iOS would stop | Switch, off by default | 3b |
+| When you remove a download (Ask, Keep file, Delete file) | Picker | 3a |
+| Seed after downloading (Off, until 1.0, until 2.0, Always), Seed on cellular | Picker, switch | 4 |
+| Extra trackers (on or off, last updated) | Screen with a switch | 4 |
+| When a download finishes, When one needs attention, Progress on the Lock Screen | Switch | 5 |
 
 ## Phase 4: torrent engine
 
-libtorrent XCFramework, Swift actor wrapper, magnet and `.torrent` add flow with file picker, piece map, resume data, tracker list refresh.
+libtorrent XCFramework, Swift actor wrapper, magnet and `.torrent` add flow with file picker, resume data, tracker handling and seeding.
+The spike in `spikes/libtorrent` sets only listen interfaces, DHT, LSD, UPnP and NAT-PMP, and error alerts; everything below is new work.
 
-Proof: a local tracker plus seeder on this Mac serves a torrent the device completes with a SHA-256 match, then resumes after an app kill without a full recheck.
+1. Trackers: keep each torrent's own tiers; merge an extra list, fetched at most daily and cached in the app group, as a lower tier; record each tracker's last result and next announce for the Trackers screen.
+1. OpenSSL in the XCFramework, so the HTTPS trackers that most of an extra list is made of work ([0001](docs/decisions/0001-phase-0-engines.md)).
+1. Resume data saved on every `save_resume_data_alert`, on pause and on backgrounding, written atomically to the app group, so a kill never forces a full recheck.
+1. Seeding: stop at the chosen share ratio; Wi-Fi only unless allowed; in the background only with the keep-alive on, since iOS closes peer sockets on suspend.
+1. Network changes: rebind listen sockets when the interface changes (Wi-Fi to cellular), and pause torrents on cellular unless allowed.
+1. Local network: LSD multicast and UPnP or NAT-PMP trigger the Local Network permission; ask in context and show "Off, allow in Settings" when refused.
+
+The torrent detail shows peers, trackers working, files chosen and data sent; the piece map is dropped, matching the design.
+
+Proof: a local tracker plus seeder on this Mac serves a torrent the device completes with a SHA-256 match, then resumes after an app kill without a full recheck; it then seeds to a second client until ratio 1.0 and stops; a dead tracker in the list shows as not answering while the others work.
 
 ## Phase 4b: media links
 
@@ -86,7 +117,10 @@ Proof: three sites from yt-dlp's supported list complete on the device with a pl
 
 Live Activity and Dynamic Island, notifications, Share extension, App Intents and Shortcuts, Control Center control, `ferry://` and `magnet:` handling, Files.app visibility.
 
-Proof: each entry point adds a task end to end on a device, recorded as a screen capture.
+Notifications: permission asked after the first download starts; finished files notify passively and group into one thread; failures notify actively with Retry, Paste new link and Remove; nothing notifies while Ferry is in front; a delivered notification is removed when its file is opened or removed.
+One Live Activity for the whole queue, with Pause through an App Intent, ending with a summary that stays 15 minutes.
+
+Proof: each entry point adds a task end to end on a device, recorded as a screen capture; each of the three notification switches turns its notification off.
 
 ## Phase 6: remote mode
 
