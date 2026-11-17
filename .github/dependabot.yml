@@ -2,7 +2,8 @@ version: 2
 
 # `cooldown` holds a version update until the release is 7 days old, the
 # machine-wide supply-chain floor; it does not apply to security updates.
-# Each Package.resolved directory gets its own entry so its pins are updated.
+# Each committed Package.resolved directory gets an entry so its pins are
+# updated; the BGSpike project commits none, so it has no entry.
 updates:
   - package-ecosystem: github-actions
     directory: /
@@ -21,7 +22,6 @@ updates:
     directories:
       - /FerryKit
       - /Ferry.xcodeproj/project.xcworkspace/xcshareddata/swiftpm
-      - /spikes/bgthroughput/BGSpike.xcodeproj/project.xcworkspace/xcshareddata/swiftpm
     schedule:
       interval: weekly
       day: monday
