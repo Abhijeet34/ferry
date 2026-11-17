@@ -98,13 +98,16 @@ public final class SegmentedDownload: NSObject, URLSessionDataDelegate, @uncheck
         let probeSession = URLSession(configuration: config)
         defer { probeSession.finishTasksAndInvalidate() }
         let probe = try await Probe.run(url, session: probeSession)
-        guard let length = probe.length else { throw DownloadError.unknownLength }
+        // A server that sends neither ranges nor a length (chunked encoding) can still be read
+        // to the end on one connection; only a ranged download needs the length up front.
+        if probe.length == nil && probe.acceptsRanges { throw DownloadError.unknownLength }
+        let length = probe.length ?? Int64.max
 
         let fd = open(destination.path, O_RDWR | O_CREAT | O_TRUNC, 0o644)
         guard fd >= 0 else { throw DownloadError.io(errno: errno) }
         // simplified: ftruncate makes a sparse file; F_PREALLOCATE would reserve blocks up front
         // so a full disk fails at start instead of mid-download.
-        guard ftruncate(fd, off_t(length)) == 0 else {
+        guard probe.length == nil || ftruncate(fd, off_t(length)) == 0 else {
             let code = errno
             close(fd)
             throw DownloadError.io(errno: code)
@@ -137,7 +140,10 @@ public final class SegmentedDownload: NSObject, URLSessionDataDelegate, @uncheck
 
         let elapsed = clock.now - started
         let seconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
-        return DownloadStats(bytes: length, seconds: seconds, connections: connections, steals: steals)
+        let bytes = await withCheckedContinuation { continuation in
+            delegateQueue.addOperation { continuation.resume(returning: self.received) }
+        }
+        return DownloadStats(bytes: bytes, seconds: seconds, connections: connections, steals: steals)
     }
 
     // MARK: - Delegate-queue only

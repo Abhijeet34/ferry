@@ -14,6 +14,10 @@ final class RangeServer: @unchecked Sendable {
         var slowFirstSegmentDivisor = 1
         /// When set, every request after the first sees this ETag, as if the file changed after the probe.
         var etagAfterFirstRequest: String?
+        /// Sent verbatim as the `Content-Disposition` header.
+        var contentDisposition: String?
+        /// False omits `Content-Length`, so the body ends when the connection closes.
+        var sendsLength = true
     }
 
     let file: URL
@@ -109,7 +113,9 @@ final class RangeServer: @unchecked Sendable {
 
         let length = size == 0 ? 0 : end - start + 1
         var header = partial ? "HTTP/1.1 206 Partial Content\r\n" : "HTTP/1.1 200 OK\r\n"
-        header += "Content-Length: \(length)\r\nETag: \(etag)\r\nConnection: close\r\nContent-Type: application/octet-stream\r\n"
+        if options.sendsLength { header += "Content-Length: \(length)\r\n" }
+        header += "ETag: \(etag)\r\nConnection: close\r\nContent-Type: application/octet-stream\r\n"
+        if let disposition = options.contentDisposition { header += "Content-Disposition: \(disposition)\r\n" }
         if options.supportsRanges { header += "Accept-Ranges: bytes\r\n" }
         if partial { header += "Content-Range: bytes \(start)-\(end)/\(size)\r\n" }
         header += "\r\n"

@@ -7,13 +7,12 @@ This page names the inputs, what each could do, and the code that stands in the 
 |---|---|---|
 | A link from Share, a deep link or the clipboard | Opening `file://`, `javascript:` or a custom scheme | `Store.add(url:)` accepts only `http(s)` with a host and `magnet`; `addRefusesAnythingElse` tests six hostile forms |
 | An HTTP server | Answering a ranged request with the wrong bytes, or a changed file mid-download | `Content-Range` must start at the requested offset; `If-Range` pinned to the probe's validator turns a changed file into a refusal, not a splice (`fileChangedSinceProbeIsRefusedNotSpliced`) |
-| A filename from `Content-Disposition` | Path traversal or reserved names writing outside the downloads folder | Not built: the engine writes to a path the caller chooses; sanitizing arrives with filename handling in Phase 2 |
+| A filename from `Content-Disposition` | Path traversal, hidden or reserved names, or a bidirectional override disguising the extension | `FileName.sanitize` in `FerryKit/Sources/FerryKit/FileName.swift` keeps the last path component, drops control, `:` and bidi-override characters and leading dots, and caps the name at 255 bytes; `hostileNamesCannotLeaveTheFolder` tests nine hostile forms |
 | Torrent peers | Malformed messages against libtorrent's parser | libtorrent's own validation; the C shim converts every C++ exception to an error code so none crosses into Swift |
 | The shared store | A second process (an extension) writing a corrupt row | `CHECK` keeps a segment's flushed offset inside its range; a database from a newer build is refused rather than written with an old schema |
 
 ## Known limits
 
-- No filename sanitizing yet, so the threat in row 3 is open until Phase 2; nothing writes a server-chosen name today.
 - The torrent engine accepts any peer; there is no IP blocklist.
 - No HTTPS trackers (decision 0001), so tracker traffic is plain HTTP or UDP and visible on the network.
 
