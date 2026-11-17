@@ -134,6 +134,13 @@ final class RangeServer: @unchecked Sendable {
         }
         if refusal != nil { seenState.rejected += 1 }
         let stall = refusal == nil && requests > 1 && options.stallBeyond.map { active >= $0 } == true
+        // Admission and counting happen under one lock: two requests arriving together must not
+        // both pass the cap before either is counted. The slot is released if no body follows.
+        let admitted = refusal == nil && !stall && method != "HEAD"
+        if admitted {
+            active += 1
+            seenState.peakConcurrent = max(seenState.peakConcurrent, active)
+        }
         lock.unlock()
         if stall { return }
         if let refusal {
@@ -156,6 +163,7 @@ final class RangeServer: @unchecked Sendable {
             }
         }
         guard start <= end || size == 0 else {
+            release()
             send(connection, header: "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */\(size)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
             return
         }
@@ -170,19 +178,19 @@ final class RangeServer: @unchecked Sendable {
         header += "\r\n"
 
         if method == "HEAD" || length == 0 {
+            if admitted { release() }
             send(connection, header: header)
             return
         }
         let slow = start == 0 && length > 1
         let rate = options.bytesPerSecond.map { slow ? $0 / options.slowFirstSegmentDivisor : $0 }
         guard let handle = try? FileHandle(forReadingFrom: file) else {
+            release()
             connection.cancel()
             return
         }
         try? handle.seek(toOffset: UInt64(start))
         lock.lock()
-        active += 1
-        seenState.peakConcurrent = max(seenState.peakConcurrent, active)
         var cutAfter: Int64?
         if options.drops > 0, let bytes = options.dropAfterBytes, length > Int64(bytes) {
             options.drops -= 1
@@ -197,6 +205,13 @@ final class RangeServer: @unchecked Sendable {
             }
             pump(connection, body: body, left: length, cutAfter: cutAfter, rate: rate)
         })
+    }
+
+    /// Gives back a slot taken at admission when the response turns out to have no body.
+    private func release() {
+        lock.lock()
+        active -= 1
+        lock.unlock()
     }
 
     /// Closes the file and counts the body as finished exactly once, however it ends.
