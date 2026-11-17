@@ -1,0 +1,25 @@
+t_seconds,bytes,state,note
+0.0,0,active,start mode=plain url=https://github.com/ollama/ollama/releases/download/v0.40.16/ollama-linux-amd64-rocm.tar.zst seconds=600 connections=8 freeBytes=19998427920 device=iPhone os=27.2
+0.0,0,active,enter-foreground
+0.1,0,active,
+1.1,0,active,
+2.2,7740612,active,
+3.2,10845964,active,
+4.3,13858001,active,
+5.3,17784525,active,
+6.3,22215739,active,
+7.3,27615491,active,
+8.4,33339943,active,
+9.4,37102771,active,
+10.4,41735420,active,
+11.4,47197890,active,
+12.4,53002064,active,
+13.4,55899449,active,
+14.4,59589779,active,
+15.5,64126295,active,
+16.5,69371755,active,
+16.9,70435779,background,enter-background
+607.2,72023605,background,
+607.2,72023605,background,end mode=plain bytes=72023605 avgMiBps=0.11
+607.2,72023605,active,enter-foreground
+607.3,72023605,active,error Error Domain=NSURLErrorDomain Code=-1001 "The request timed out." UserInfo={_kCFStreamErrorCodeKey=-2102; NSUnderlyingError=0x106ff2640 {Error Domain=kCFErrorDomainCFNetwork Code=-1001 "(null)" UserInfo={_kCFStreamErrorCodeKey=-2102; _kCFStreamErrorDomainKey=4}}; _NSURLErrorFailingURLSessionTaskErrorKey=LocalDataTask <87E775EA-2E5F-42F6-BE3A-3DA51A20561E>.<3>; _NSURLErrorRelatedURLSessionTaskErrorKey=(     "LocalDataTask <87E775EA-2E5F-42F6-BE3A-3DA51A20561E>.<3>" ); NSLocalizedDescription=The request timed out.; NSErrorFailingURLStringKey=https://release-assets.githubusercontent.com/github-production-release-asset/658928958/c9b0b52e-03c1-45dd-a612-dbeb4fa4e0b6?sp=r&sv=2018-11-09&sr=b&spr=https&se=2026-11-17T12%3A22%3A02Z&rscd=attachment%3B+filename%3Dollama-linux-amd64-rocm.tar.zst&rsct=application%2Foctet-stream&skoid=96c2d410-5711-43a1-aedd-ab1947aa7ab0&sktid=398a6654-997b-47e9-b12b-9515b896b4de&skt=2026-11-17T11%3A21%3A40Z&ske=2026-11-17T12%3A22%3A02Z&sks=b&skv=2018-11-09&sig=inURBlEcg3wrZLcQFT35pz%2BFmi5jUs5kZPHuQc%2BgiaM%3D&jwt=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJnaXRodWIuY29tIiwiYXVkIjoicmVsZWFzZS1hc3NldHMuZ2l0aHVidXNlcmNvbnRlbnQuY29tIiwia2V5Ijoia2V5MSIsImV4cCI6MTc5NDkxOTE4OCwibmJmIjoxNzk0OTE1NTg4LCJwYXRoIjoicmVsZWFzZWFzc2V0cHJvZHVjdGlvbi5ibG9iLmNvcmUud2luZG93cy5uZXQifQ.lGt4r_fUCTWNIRdv6ihMdvty9DN0S5JnnMFNUnu2VXE&response-content-disposition=attachment%3B%20filename%3Dollama-linux-amd64-rocm.tar.zst&response-content-type=application%2Foctet-stream; NSErrorFailingURLKey=https://release-assets.githubusercontent.com/github-production-release-asset/658928958/c9b0b52e-03c1-45dd-a612-dbeb4fa4e0b6?sp=r&sv=2018-11-09&sr=b&spr=https&se=2026-11-17T12%3A22%3A02Z&rscd=attachment%3B+filename%3Dollama-linux-amd64-rocm.tar.zst&rsct=application%2Foctet-stream&skoid=96c2d410-5711-43a1-aedd-ab1947aa7ab0&sktid=398a6654-997b-47e9-b12b-9515b896b4de&skt=2026-11-17T11%3A21%3A40Z&ske=2026-11-17T12%3A22%3A02Z&sks=b&skv=2018-11-09&sig=inURBlEcg3wrZLcQFT35pz%2BFmi5jUs5kZPHuQc%2BgiaM%3D&jwt=eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJnaXRodWIuY29tIiwiYXVkIjoicmVsZWFzZS1hc3NldHMuZ2l0aHVidXNlcmNvbnRlbnQuY29tIiwia2V5Ijoia2V5MSIsImV4cCI6MTc5NDkxOTE4OCwibmJmIjoxNzk0OTE1NTg4LCJwYXRoIjoicmVsZWFzZWFzc2V0cHJvZHVjdGlvbi5ibG9iLmNvcmUud2luZG93cy5uZXQifQ.lGt4r_fUCTWNIRdv6ihMdvty9DN0S5JnnMFNUnu2VXE&response-content-disposition=attachment%3B%20filename%3Dollama-linux-amd64-rocm.tar.zst&response-content-type=application%2Foctet-stream; _kCFStreamErrorDomainKey=4}
