@@ -25,15 +25,25 @@ public actor DownloadEngine {
     public nonisolated let directory: URL
     private let options: Options
     private let onProgress: @Sendable (Progress) -> Void
+    private let onEvent: @Sendable (String) -> Void
     private var current: SegmentedDownload?
     private var loop: Task<Void, Never>?
     private var stopping = false
 
-    public init(store: Store, directory: URL, options: Options = Options(), onProgress: @escaping @Sendable (Progress) -> Void = { _ in }) {
+    /// - Parameter onEvent: problems that do not stop a download but cost resumability, such as
+    ///   a checkpoint the store refused, so the app can log them instead of losing them.
+    public init(
+        store: Store,
+        directory: URL,
+        options: Options = Options(),
+        onProgress: @escaping @Sendable (Progress) -> Void = { _ in },
+        onEvent: @escaping @Sendable (String) -> Void = { _ in }
+    ) {
         self.store = store
         self.directory = directory
         self.options = options
         self.onProgress = onProgress
+        self.onEvent = onEvent
     }
 
     public nonisolated func partialFile(for downloadID: Int64) -> URL {
@@ -94,6 +104,7 @@ public actor DownloadEngine {
             }
             let store = self.store
             let onProgress = self.onProgress
+            let onEvent = self.onEvent
             let total = try store.download(id)?.totalBytes
             let download = SegmentedDownload(
                 url: url,
@@ -107,8 +118,13 @@ public actor DownloadEngine {
                 sha256: record.sha256,
                 progress: { bytes in onProgress(Progress(downloadID: id, receivedBytes: bytes, totalBytes: total)) },
                 checkpoint: { checkpoint in
-                    // A failed save costs at most the bytes since the last one; the download goes on.
-                    try? store.saveCheckpoint(checkpoint, for: id)
+                    // The download goes on, but a resume would repeat everything since the last
+                    // saved checkpoint, so the failure is reported rather than dropped.
+                    do {
+                        try store.saveCheckpoint(checkpoint, for: id)
+                    } catch {
+                        onEvent("checkpoint-save-failed id=\(id) \(error)")
+                    }
                 }
             )
             current = download
