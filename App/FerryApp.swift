@@ -10,12 +10,12 @@ struct FerryApp: App {
 
     var body: some Scene {
         WindowGroup {
-            DownloadsView(model: model)
+            RootView(model: model)
         }
         .onChange(of: phase) { _, newPhase in
             // BackgroundRunner decides when the store is suspended; see updateSuspension().
             if newPhase == .active {
-                model.reload()
+                model.refresh()
                 // Takes back a handed-off download and resumes anything queued.
                 model.runner?.start()
             }
@@ -43,60 +43,47 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     }
 }
 
-@MainActor
-@Observable
-final class AppModel {
-    static let appGroup = "group.com.halderworks.ferry"
-    static let shared = AppModel()
-
-    private(set) var downloads: [DownloadRecord] = []
-    private(set) var failure: String?
-    @ObservationIgnored let runner: BackgroundRunner?
-    @ObservationIgnored private let store: Store?
-
-    private init() {
-        do {
-            let store = try Store.appGroup(Self.appGroup)
-            self.store = store
-            runner = BackgroundRunner(store: store, directory: URL.documentsDirectory)
-        } catch {
-            store = nil
-            runner = nil
-            failure = "Could not open the download store: \(error)"
-        }
-        reload()
-    }
-
-    func reload() {
-        guard let store else { return }
-        do {
-            downloads = try store.downloads()
-        } catch {
-            failure = "Could not read downloads: \(error)"
-        }
-    }
-}
-
-struct DownloadsView: View {
+/// Queue, Finished and Search as tabs; one stack per tab so a row opens its detail in place.
+struct RootView: View {
     let model: AppModel
+    @State private var adding = false
+    @State private var settings = false
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if let failure = model.failure {
-                    ContentUnavailableView("Store unavailable", systemImage: "exclamationmark.triangle", description: Text(failure))
-                } else if model.downloads.isEmpty {
-                    ContentUnavailableView("No downloads", systemImage: "arrow.down.circle", description: Text("Downloads you add appear here."))
-                } else {
-                    List(model.downloads) { download in
-                        VStack(alignment: .leading) {
-                            Text(download.fileName ?? download.url).lineLimit(1)
-                            Text(download.state.rawValue.capitalized).font(.caption).foregroundStyle(.secondary)
-                        }
+        Group {
+            if let failure = model.failure {
+                ContentUnavailableView("Ferry could not start", systemImage: "exclamationmark.triangle", description: Text(failure))
+            } else {
+                TabView {
+                    Tab("Queue", systemImage: "arrow.down.circle") {
+                        stack { QueueView(model: model, adding: $adding, settings: $settings) }
+                    }
+                    Tab("Finished", systemImage: "checkmark.circle") {
+                        stack { FinishedView(model: model) }
+                    }
+                    Tab(role: .search) {
+                        stack { SearchView(model: model) }
                     }
                 }
+                .tint(Palette.tint)
+                .safeAreaInset(edge: .bottom) {
+                    UndoBar(model: model).padding(.bottom, 60)
+                }
+                .animation(.default, value: model.pendingRemoval?.record.id)
             }
-            .navigationTitle("Ferry")
+        }
+        .sheet(isPresented: $adding) { AddSheet(model: model) }
+        .sheet(isPresented: $settings) { SettingsSheet(model: model) }
+        .alert("Something went wrong", isPresented: Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(model.notice ?? "")
+        }
+    }
+
+    private func stack(@ViewBuilder _ content: () -> some View) -> some View {
+        NavigationStack {
+            content().navigationDestination(for: Int64.self) { DetailView(id: $0, model: model) }
         }
     }
 }

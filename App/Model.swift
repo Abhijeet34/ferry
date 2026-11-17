@@ -1,0 +1,212 @@
+import FerryKit
+import Foundation
+import SwiftUI
+
+/// Everything the screens show, refreshed on one beat a second so every number on screen
+/// changes together (PLAN.md, Phase 3a), and right away after anything the owner does.
+@MainActor
+@Observable
+final class AppModel {
+    static let appGroup = "group.com.halderworks.ferry"
+    static let shared = AppModel()
+
+    private(set) var queue: [DownloadRecord] = []
+    private(set) var finished: [DownloadRecord] = []
+    private(set) var finishedComplete = false
+    private(set) var counts: [Store.Filter: Int] = [:]
+    /// The latest reading for each download that is moving, keyed by id.
+    private(set) var readings: [Int64: LiveMeter.Reading] = [:]
+    /// The whole queue as one reading, for the line under the Queue title.
+    private(set) var queueReading = LiveMeter.Reading(received: 0, total: nil)
+    private(set) var failure: String?
+    /// A removal waiting out its five seconds of Undo.
+    private(set) var pendingRemoval: PendingRemoval?
+    /// The last error an action hit, shown once and cleared.
+    var notice: String?
+
+    @ObservationIgnored let runner: BackgroundRunner?
+    @ObservationIgnored let store: Store?
+    @ObservationIgnored private var meters: [Int64: LiveMeter] = [:]
+    @ObservationIgnored private var queueMeter = LiveMeter()
+    @ObservationIgnored private var beat: Task<Void, Never>?
+    @ObservationIgnored private let clock = ContinuousClock()
+    @ObservationIgnored private let started = ContinuousClock.now
+
+    struct PendingRemoval {
+        var record: DownloadRecord
+        var deleteFile: Bool
+        var wasRunning: Bool
+        var task: Task<Void, Never>
+    }
+
+    private init() {
+        do {
+            let store = try Store.appGroup(Self.appGroup)
+            self.store = store
+            runner = BackgroundRunner(store: store, directory: URL.documentsDirectory)
+        } catch {
+            store = nil
+            runner = nil
+            failure = "Ferry could not open its list of downloads. \(error.localizedDescription)"
+        }
+        refresh()
+        beat = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                self?.tick()
+            }
+        }
+    }
+
+    // MARK: - Reading
+
+    /// Re-reads the store; the Finished list keeps the pages already loaded and refreshes the newest.
+    func refresh() {
+        guard let store else { return }
+        do {
+            let hidden = pendingRemoval?.record.id
+            queue = try store.downloads().filter { $0.state != .completed && $0.id != hidden }
+            let newest = try store.finishedPage().filter { $0.id != hidden }
+            let newestIDs = Set(newest.compactMap(\.id))
+            let older = finished.filter { !newestIDs.contains($0.id ?? -1) && $0.id != hidden && ($0.finishedAt ?? .distantPast) < (newest.last?.finishedAt ?? .distantFuture) }
+            finished = newest + older
+            if finished.count < 100 { finishedComplete = true }
+            counts = try store.counts()
+        } catch {
+            failure = "Ferry could not read its list of downloads. \(error.localizedDescription)"
+        }
+    }
+
+    /// The next page of Finished, read along its index from the last row shown.
+    func loadMoreFinished() {
+        guard let store, !finishedComplete else { return }
+        do {
+            let page = try store.finishedPage(after: finished.last)
+            finished += page
+            finishedComplete = page.count < 100
+        } catch {
+            notice = "Ferry could not read older downloads. \(error.localizedDescription)"
+        }
+    }
+
+    func search(_ text: String) -> [DownloadRecord] {
+        (try? store?.search(text)) ?? []
+    }
+
+    func downloads(matching filter: Store.Filter) -> [DownloadRecord] {
+        (try? store?.downloads(matching: filter)) ?? []
+    }
+
+    func download(_ id: Int64) -> DownloadRecord? {
+        queue.first { $0.id == id } ?? finished.first { $0.id == id } ?? (try? store?.download(id))
+    }
+
+    func reading(for record: DownloadRecord) -> LiveMeter.Reading {
+        if let id = record.id, let reading = readings[id] { return reading }
+        return LiveMeter.Reading(received: record.receivedBytes, total: record.totalBytes)
+    }
+
+    func fileURL(for record: DownloadRecord) -> URL? {
+        guard record.state == .completed, let name = record.fileName else { return nil }
+        return URL.documentsDirectory.appending(path: name)
+    }
+
+    /// One beat: sample the running download, then re-read, so values change together.
+    private func tick() {
+        let now = (clock.now - started) / .seconds(1)
+        if let live = runner?.liveProgress() {
+            var meter = meters[live.downloadID] ?? LiveMeter()
+            meter.record(received: live.receivedBytes, total: live.totalBytes, at: now)
+            meters[live.downloadID] = meter
+        }
+        refresh()
+        let moving = Set(queue.filter { $0.state == .active }.compactMap(\.id))
+        meters = meters.filter { moving.contains($0.key) }
+        readings = meters.mapValues { $0.reading() }
+        let received = queue.reduce(Int64(0)) { $0 + max($1.receivedBytes, readings[$1.id ?? -1]?.received ?? 0) }
+        let total = queue.reduce(Int64(0)) { $0 + ($1.totalBytes ?? 0) }
+        queueMeter.record(received: received, total: total, at: now)
+        queueReading = queueMeter.reading()
+    }
+
+    // MARK: - Actions
+
+    func add(_ text: String, sha256: String?) throws {
+        guard let store else { return }
+        let checksum = sha256?.trimmingCharacters(in: .whitespacesAndNewlines)
+        try store.add(url: text, sha256: (checksum?.isEmpty ?? true) ? nil : checksum)
+        refresh()
+        runner?.start()
+    }
+
+    func pause(_ id: Int64) {
+        change(id, stopping: true) { $0.state = .paused }
+    }
+
+    func resume(_ id: Int64) {
+        change(id, stopping: false) { $0.state = .queued }
+    }
+
+    func retry(_ id: Int64) {
+        change(id, stopping: false) {
+            $0.state = .queued
+            $0.lastError = nil
+        }
+    }
+
+    /// Hides the download at once and removes it after five seconds unless Undo is tapped.
+    func remove(_ id: Int64, deleteFile: Bool) {
+        guard let record = download(id) else { return }
+        commitPendingRemoval()
+        let wasRunning = record.state == .active
+        let task = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled else { return }
+            self?.commitPendingRemoval()
+        }
+        pendingRemoval = PendingRemoval(record: record, deleteFile: deleteFile, wasRunning: wasRunning, task: task)
+        if wasRunning { change(id, stopping: true) { $0.state = .paused } }
+        refresh()
+    }
+
+    func undoRemoval() {
+        guard let pending = pendingRemoval, let id = pending.record.id else { return }
+        pending.task.cancel()
+        pendingRemoval = nil
+        if pending.wasRunning { resume(id) } else { refresh() }
+    }
+
+    private func commitPendingRemoval() {
+        guard let pending = pendingRemoval, let id = pending.record.id, let store, let runner else { return }
+        pending.task.cancel()
+        pendingRemoval = nil
+        do {
+            try store.remove(id: id)
+            // Best effort: a partial file left behind is only wasted space, not a wrong result.
+            try? FileManager.default.removeItem(at: runner.engine.partialFile(for: id))
+            if pending.deleteFile, let url = fileURL(for: pending.record) {
+                try FileManager.default.removeItem(at: url)
+            }
+        } catch {
+            notice = "Ferry could not remove \(pending.record.displayName). \(error.localizedDescription)"
+        }
+        refresh()
+    }
+
+    /// The engine runs one download at a time, so changing the running one means stopping the
+    /// queue, recording the change, and starting the queue again.
+    private func change(_ id: Int64, stopping: Bool, _ update: @escaping (inout DownloadRecord) -> Void) {
+        guard let store, let runner else { return }
+        Task {
+            let running = await runner.engine.runningID
+            if running == id { await runner.engine.stop() }
+            do {
+                try store.update(id, update)
+            } catch {
+                notice = "Ferry could not change the download. \(error.localizedDescription)"
+            }
+            refresh()
+            runner.start()
+        }
+    }
+}
