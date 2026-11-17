@@ -10,6 +10,8 @@ final class BackgroundSessionDriver: NSObject, URLSessionDownloadDelegate, @unch
 
     private struct State {
         var inFlight: [Int: Int64] = [:]
+        /// Tasks this run created; nsurlsessiond also replays tasks left over from earlier runs.
+        var ours: Set<Int> = []
         var completed: Int64 = 0
         var stopped = false
     }
@@ -34,6 +36,15 @@ final class BackgroundSessionDriver: NSObject, URLSessionDownloadDelegate, @unch
         session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
     }
 
+    /// Cancels tasks a previous run left in nsurlsessiond, then starts this run's first batch.
+    func start() {
+        session.getAllTasks { [self] tasks in
+            tasks.forEach { $0.cancel() }
+            onEvent("cancelled-stale tasks=\(tasks.count)")
+            startBatch()
+        }
+    }
+
     func startBatch() {
         let count: Int64 = 8
         let size = length / count
@@ -42,16 +53,18 @@ final class BackgroundSessionDriver: NSObject, URLSessionDownloadDelegate, @unch
             let end = index == count - 1 ? length - 1 : start + size - 1
             var request = URLRequest(url: url)
             request.setValue("bytes=\(start)-\(end)", forHTTPHeaderField: "Range")
-            session.downloadTask(with: request).resume()
+            let task = session.downloadTask(with: request)
+            state.withLock { _ = $0.ours.insert(task.taskIdentifier) }
+            task.resume()
         }
         onEvent("batch-started")
     }
 
     /// Asks nsurlsessiond for progress made while this process was suspended.
-    func refresh() {
+    func refresh(then completion: (@Sendable () -> Void)? = nil) {
         session.getAllTasks { [self] tasks in
             let total = state.withLock { state in
-                for task in tasks where task.state == .running {
+                for task in tasks where task.state == .running && state.ours.contains(task.taskIdentifier) {
                     state.inFlight[task.taskIdentifier] = task.countOfBytesReceived
                 }
                 return state.completed + state.inFlight.values.reduce(0, +)
@@ -59,6 +72,7 @@ final class BackgroundSessionDriver: NSObject, URLSessionDownloadDelegate, @unch
             // Bytes first, so the event row logs the refreshed total.
             onBytes(total)
             onEvent("refresh tasks=\(tasks.count)")
+            completion?()
         }
     }
 
@@ -68,20 +82,27 @@ final class BackgroundSessionDriver: NSObject, URLSessionDownloadDelegate, @unch
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
-        let total = state.withLock { state in
+        let total = state.withLock { state -> Int64? in
+            guard state.ours.contains(downloadTask.taskIdentifier) else { return nil }
             state.inFlight[downloadTask.taskIdentifier] = totalBytesWritten
             return state.completed + state.inFlight.values.reduce(0, +)
         }
-        onBytes(total)
+        if let total { onBytes(total) }
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         // The bytes are only measured, never kept.
         try? FileManager.default.removeItem(at: location)
-        let next = state.withLock { state -> Bool in
-            state.completed += state.inFlight.removeValue(forKey: downloadTask.taskIdentifier) ?? downloadTask.countOfBytesReceived
-            return state.inFlight.isEmpty && !state.stopped
+        let outcome = state.withLock { state -> (Bool, Int64)? in
+            guard state.ours.contains(downloadTask.taskIdentifier) else { return nil }
+            // The final didWriteData may never arrive for a task that finished while this process
+            // was suspended, so countOfBytesReceived is the authority here.
+            state.inFlight.removeValue(forKey: downloadTask.taskIdentifier)
+            state.completed += downloadTask.countOfBytesReceived
+            return (state.inFlight.isEmpty && !state.stopped, state.completed + state.inFlight.values.reduce(0, +))
         }
+        guard let (next, total) = outcome else { return }
+        onBytes(total)
         if next {
             onEvent("batch-complete")
             startBatch()
