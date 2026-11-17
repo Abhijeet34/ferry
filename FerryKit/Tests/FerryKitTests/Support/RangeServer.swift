@@ -18,6 +18,25 @@ final class RangeServer: @unchecked Sendable {
         var contentDisposition: String?
         /// False omits `Content-Length`, so the body ends when the connection closes.
         var sendsLength = true
+        /// Requests beyond this many open bodies get `overLimitStatus` and no body, as servers
+        /// that cap connections per client do.
+        var maxConcurrent: Int?
+        var overLimitStatus = 429
+        /// Sent with `overLimitStatus` and with `statusAfterProbe`.
+        var retryAfter: String?
+        /// The next `drops` bodies are cut off after this many bytes, as a reset connection is.
+        var dropAfterBytes: Int?
+        var drops = 0
+        /// Every request after the first (the probe) answers this status with no body.
+        var statusAfterProbe: Int?
+    }
+
+    /// What the server saw, for tests to assert on.
+    struct Seen {
+        var requests = 0
+        var rejected = 0
+        var peakConcurrent = 0
+        var userAgents: Set<String> = []
     }
 
     let file: URL
@@ -25,8 +44,15 @@ final class RangeServer: @unchecked Sendable {
     var options: Options
     private let listener: NWListener
     private let queue = DispatchQueue(label: "ferry.test.range-server", attributes: .concurrent)
-    private let lock = NSLock()
+    fileprivate let lock = NSLock()
     private var requests = 0
+    private var active = 0
+    private var seenState = Seen()
+    var seen: Seen {
+        lock.lock()
+        defer { lock.unlock() }
+        return seenState
+    }
 
     init(file: URL, options: Options = Options()) throws {
         self.file = file
@@ -91,8 +117,23 @@ final class RangeServer: @unchecked Sendable {
 
         lock.lock()
         requests += 1
+        seenState.requests = requests
+        if let agent = headers["user-agent"] { seenState.userAgents.insert(agent) }
         let etag = requests > 1 ? (options.etagAfterFirstRequest ?? options.etag) : options.etag
+        var refusal: Int?
+        if requests > 1, let status = options.statusAfterProbe {
+            refusal = status
+        } else if let cap = options.maxConcurrent, active >= cap {
+            refusal = options.overLimitStatus
+        }
+        if refusal != nil { seenState.rejected += 1 }
         lock.unlock()
+        if let refusal {
+            var header = "HTTP/1.1 \(refusal) Refused\r\nContent-Length: 0\r\nConnection: close\r\n"
+            if let retryAfter = options.retryAfter { header += "Retry-After: \(retryAfter)\r\n" }
+            send(connection, header: header + "\r\n")
+            return
+        }
 
         var start: Int64 = 0
         var end: Int64 = size - 1
@@ -131,36 +172,75 @@ final class RangeServer: @unchecked Sendable {
             return
         }
         try? handle.seek(toOffset: UInt64(start))
+        lock.lock()
+        active += 1
+        seenState.peakConcurrent = max(seenState.peakConcurrent, active)
+        var cutAfter: Int64?
+        if options.drops > 0, let bytes = options.dropAfterBytes, length > Int64(bytes) {
+            options.drops -= 1
+            cutAfter = Int64(bytes)
+        }
+        lock.unlock()
+        let body = Body(handle: handle, server: self)
         connection.send(content: Data(header.utf8), completion: .contentProcessed { [self] error in
             if error != nil {
-                try? handle.close()
+                body.end()
                 return connection.cancel()
             }
-            pump(connection, handle: handle, left: length, rate: rate)
+            pump(connection, body: body, left: length, cutAfter: cutAfter, rate: rate)
         })
     }
 
-    private func pump(_ connection: NWConnection, handle: FileHandle, left: Int64, rate: Int?) {
-        guard left > 0 else {
+    /// Closes the file and counts the body as finished exactly once, however it ends.
+    private final class Body: @unchecked Sendable {
+        let handle: FileHandle
+        weak var server: RangeServer?
+        private var ended = false
+        init(handle: FileHandle, server: RangeServer) {
+            self.handle = handle
+            self.server = server
+        }
+        func end() {
+            guard let server else { return }
+            server.lock.lock()
+            defer { server.lock.unlock() }
+            guard !ended else { return }
+            ended = true
+            server.active -= 1
             try? handle.close()
+        }
+    }
+
+    private func pump(_ connection: NWConnection, body: Body, left: Int64, cutAfter: Int64?, rate: Int?) {
+        let handle = body.handle
+        if let cutAfter, cutAfter <= 0 {
+            // An abrupt close mid-body, which the client sees as a lost connection.
+            body.end()
+            return connection.forceCancel()
+        }
+        guard left > 0 else {
+            body.end()
             connection.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in
                 connection.cancel()
             })
             return
         }
-        let chunkSize = rate == nil ? 256 * 1024 : 32 * 1024
-        let chunk = (try? handle.read(upToCount: Int(min(Int64(chunkSize), left)))) ?? Data()
+        let chunkSize = Int64(rate == nil ? 256 * 1024 : 32 * 1024)
+        let chunk = (try? handle.read(upToCount: Int(min(chunkSize, left, cutAfter ?? left)))) ?? Data()
         guard !chunk.isEmpty else {
-            try? handle.close()
+            body.end()
             return connection.cancel()
         }
         connection.send(content: chunk, completion: .contentProcessed { [self] error in
             if error != nil {
                 // The client cancelled (a clipped or stolen segment); that is normal, not a failure.
-                try? handle.close()
+                body.end()
                 return connection.cancel()
             }
-            let next: @Sendable () -> Void = { self.pump(connection, handle: handle, left: left - Int64(chunk.count), rate: rate) }
+            let sent = Int64(chunk.count)
+            let next: @Sendable () -> Void = {
+                self.pump(connection, body: body, left: left - sent, cutAfter: cutAfter.map { $0 - sent }, rate: rate)
+            }
             if let rate {
                 queue.asyncAfter(deadline: .now() + Double(chunk.count) / Double(rate), execute: next)
             } else {

@@ -33,5 +33,5 @@ Each connection writes 1 MiB buffers at its own offset; the segment's flushed of
 ## Known limits
 
 - Battery cost of background downloading is unmeasured: every 2026-11-17 run was on USB power (decision 0002).
-- Several public servers refuse 8 parallel connections (403, 429, reset), and the engine has no adaptive back-off yet (decision 0002).
+- The connection limit only shrinks within a run: after a 403, 429, 503 or reset halves it, it does not grow back, so a server that throttled briefly stays at the lower count until the next run (`SegmentedDownload.retryOrFail`).
 - The torrent engine has no HTTPS trackers until OpenSSL is built for iOS (decision 0001).
