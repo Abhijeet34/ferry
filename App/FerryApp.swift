@@ -74,6 +74,8 @@ struct RootView: View {
         .sheet(isPresented: $adding) { AddSheet(model: model) }
         .sheet(isPresented: $settings) { SettingsSheet(model: model) }
         .removeConfirmation(model: model)
+        // The arrival moment: one success haptic when a download finishes, nothing louder.
+        .sensoryFeedback(.success, trigger: model.arrivals)
         // On the root, so sheets and dialogs take Ferry's ink rather than system blue.
         .tint(Palette.tint)
         .alert("Something went wrong", isPresented: Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })) {
@@ -84,8 +86,51 @@ struct RootView: View {
     }
 
     private func stack(@ViewBuilder _ content: () -> some View) -> some View {
-        NavigationStack {
-            content().navigationDestination(for: Int64.self) { DetailView(id: $0, model: model) }
+        ListDetail(model: model, list: content())
+    }
+}
+
+/// A tab's list and the selected download's detail: side by side when there is room (an
+/// unfolded foldable, an iPad), one stack when there is not. The selection outlives the change,
+/// so folding keeps the open download.
+struct ListDetail<Content: View>: View {
+    let model: AppModel
+    let list: Content
+    @State private var selection: Int64?
+
+    var body: some View {
+        NavigationSplitView {
+            NavigationStack {
+                list.environment(\.downloadSelection, $selection)
+            }
+        } detail: {
+            NavigationStack {
+                if let selection {
+                    DetailView(id: selection, model: model).id(selection)
+                } else {
+                    ContentUnavailableView("No download selected", systemImage: "arrow.down.circle", description: Text("Choose one from the list."))
+                }
+            }
         }
+        .navigationSplitViewStyle(.balanced)
+        .onChange(of: model.pendingRemoval?.record.id) { _, removing in
+            if removing != nil, removing == selection { selection = nil }
+        }
+    }
+}
+
+extension EnvironmentValues {
+    /// The tab's selected download; a row's NavigationLink(value:) sets it inside a SelectableList.
+    @Entry var downloadSelection: Binding<Int64?> = .constant(nil)
+}
+
+/// A List bound to the tab's selection, so a row opens its detail beside the list when there
+/// is room and pushes it when there is not.
+struct SelectableList<Content: View>: View {
+    @Environment(\.downloadSelection) private var selection
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        List(selection: selection) { content }
     }
 }

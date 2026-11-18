@@ -9,7 +9,7 @@ struct SearchView: View {
     @State private var tokens: [FilterToken] = []
 
     var body: some View {
-        List {
+        SelectableList {
             if text.isEmpty && tokens.isEmpty {
                 Section {
                     ForEach(FilterToken.all.filter { (model.counts[$0.filter] ?? 0) > 0 }) { token in
