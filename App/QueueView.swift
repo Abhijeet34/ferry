@@ -33,7 +33,8 @@ struct QueueView: View {
         .background(Palette.ground)
         .overlay {
             if model.queue.isEmpty {
-                let today = model.finished.filter { $0.finishedAt.map(Calendar.current.isDateInToday) ?? false }
+                // Finished is newest first, so today's rows are a prefix.
+                let today = Array(model.finished.prefix { $0.finishedAt.map(Calendar.current.isDateInToday) ?? false })
                 if today.isEmpty { FirstRun(adding: $adding) } else { AllDone(today: today, showFinished: showFinished) }
             }
         }
@@ -190,8 +191,9 @@ struct DownloadRow: View {
     /// In search results the match is in ink and the rest of the name in slate, so the eye lands
     /// on why the row is there; elsewhere the whole name is ink.
     private func highlighted(_ name: String) -> AttributedString {
+        guard !match.isEmpty else { return AttributedString(name) }
         var text = AttributedString(name)
-        guard !match.isEmpty, let range = text.range(of: match, options: [.caseInsensitive, .diacriticInsensitive]) else { return text }
+        guard let range = text.range(of: match, options: [.caseInsensitive, .diacriticInsensitive]) else { return text }
         text.foregroundColor = Palette.slate
         text[range].foregroundColor = Palette.ink
         text[range].font = .legible(.body, weight: .semibold)
@@ -291,7 +293,7 @@ struct DownloadRow: View {
             let action: (String, String, () -> Void)? = switch record.state {
             case .active: ("Pause", "pause.fill", { model.pause(id) })
             case .paused: ("Resume", "play.fill", { model.resume(id) })
-            case .failed where Fault(record.lastError).checksum: ("Download again", "arrow.clockwise", { model.downloadAgain(id) })
+            case .failed where record.checksumMismatch: ("Download again", "arrow.clockwise", { model.downloadAgain(id) })
             case .failed: ("Retry", "arrow.clockwise", { model.retry(id) })
             case .queued, .completed: nil
             }
@@ -317,7 +319,7 @@ struct DownloadRow: View {
             switch record.state {
             case .active, .queued: Button("Pause", systemImage: "pause.fill") { model.pause(id) }
             case .paused: Button("Resume", systemImage: "play.fill") { model.resume(id) }
-            case .failed where Fault(record.lastError).checksum:
+            case .failed where record.checksumMismatch:
                 Button("Download again", systemImage: "arrow.clockwise") { model.downloadAgain(id) }
             case .failed: Button("Retry", systemImage: "arrow.clockwise") { model.retry(id) }
             case .completed: EmptyView()
@@ -362,7 +364,7 @@ struct DownloadRow: View {
             Label(Fault(record.lastError).short, systemImage: "exclamationmark.triangle")
         case .completed:
             let time = record.finishedAt.map(Format.clock) ?? ""
-            if record.sha256 != nil, !Fault(record.lastError).checksum {
+            if record.sha256 != nil, !record.checksumMismatch {
                 Text("\(time) · \(Image(systemName: "checkmark")) checksum matches")
             } else {
                 Text([time, record.host.map { "from \($0)" }].compactMap { $0 }.joined(separator: " · "))
@@ -407,6 +409,15 @@ extension View {
 }
 
 /// Ferry's own sentence for an engine error; the server's raw words stay in the details.
+extension DownloadRecord {
+    /// Failed on a checksum mismatch: the way out is Download again, not Retry. The same rule as
+    /// `Fault`'s headline, without its regex, for row bodies that redraw every second.
+    var checksumMismatch: Bool {
+        guard let error = lastError else { return false }
+        return error.contains("checksumMismatch") && !error.contains("httpStatus(")
+    }
+}
+
 struct Fault {
     let headline: String
     let short: String
@@ -515,7 +526,7 @@ private struct AllDone: View {
         let bytes = today.reduce(Int64(0)) { $0 + ($1.totalBytes ?? 0) }
         let checked = today.filter { $0.sha256 != nil }
         // Only claim every checksum matched when each file had one and none was kept anyway.
-        let allMatch = checked.count == today.count && !checked.contains { Fault($0.lastError).checksum }
+        let allMatch = checked.count == today.count && !checked.contains { $0.checksumMismatch }
         VStack(spacing: 10) {
             Mark()
                 .frame(height: 48)

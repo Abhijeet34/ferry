@@ -86,16 +86,21 @@ final class AppModel {
         guard let store else { return }
         do {
             let hidden = pendingRemoval?.ids ?? []
-            queue = try store.unfinished().filter { !hidden.contains($0.id ?? -1) }
+            // Assigned only on change: each assignment redraws every view that reads it, and the
+            // beat calls this every second.
+            let unfinished = try store.unfinished().filter { !hidden.contains($0.id ?? -1) }
+            if unfinished != queue { queue = unfinished }
             if finishedToo {
                 let limit = max(Self.pageSize, finished.count)
                 let interval = signposter.beginInterval("firstPage")
                 let page = try store.finishedPage(limit: limit)
                 signposter.endInterval("firstPage", interval)
-                finished = page.filter { !hidden.contains($0.id ?? -1) }
-                finishedComplete = page.count < limit
+                let shown = page.filter { !hidden.contains($0.id ?? -1) }
+                if shown != finished { finished = shown }
+                if finishedComplete != (page.count < limit) { finishedComplete = page.count < limit }
             }
-            counts = try store.counts()
+            let latest = try store.counts()
+            if latest != counts { counts = latest }
         } catch {
             failure = "Ferry could not read its list of downloads. \(error.localizedDescription)"
         }
@@ -168,7 +173,8 @@ final class AppModel {
     }
 
     func reading(for record: DownloadRecord) -> LiveMeter.Reading {
-        if let id = record.id, let reading = readings[id] { return reading }
+        // A finished row never moves; not reading `readings` keeps it off the per-second redraw.
+        if record.state != .completed, let id = record.id, let reading = readings[id] { return reading }
         return LiveMeter.Reading(received: record.receivedBytes, total: record.totalBytes)
     }
 

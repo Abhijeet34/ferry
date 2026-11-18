@@ -52,6 +52,9 @@ struct RootView: View {
     @State private var searchText = ""
     @State private var searchTokens: [FilterToken] = []
 
+    /// With fewer than two downloads there is nothing to search, so no search button.
+    private var canSearch: Bool { model.queue.count + model.finished.count >= 2 }
+
     var body: some View {
         Group {
             if let failure = model.failure {
@@ -75,7 +78,7 @@ struct RootView: View {
                     Tab(value: AppTab.search, role: .search) {
                         stack { SearchView(model: model, text: $searchText, tokens: $searchTokens) }
                     }
-                    .hidden(model.queue.count + model.finished.count < 2)
+                    .hidden(!canSearch)
                 }
                 // On the TabView: on iOS 27 only this sets the search button apart and docks its field
                 // at the bottom, as Harbour draws it (measured on the iPhone 17 simulator, iOS 27.2).
@@ -83,6 +86,10 @@ struct RootView: View {
                     Text(token.title)
                 }
                 .tabViewSearchActivation(.searchTabSelection)
+                // Showing or hiding the search tab leaves its field docked on the Queue until the
+                // TabView next redraws (iOS 27.2, measured 2026-11-18), so it is rebuilt once when
+                // that changes: at the second download, and when the list drops below two.
+                .id(canSearch)
                 .safeAreaInset(edge: .bottom) {
                     UndoBar(model: model).padding(.bottom, 60)
                 }

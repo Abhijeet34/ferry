@@ -69,7 +69,7 @@ struct DetailView: View {
                     ShareLink(item: url) { Label("Share link", systemImage: "square.and.arrow.up") }
                 }
             }
-            if record.state == .failed, Fault(record.lastError).checksum {
+            if record.state == .failed, record.checksumMismatch {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu("More", systemImage: "ellipsis") {
                         Button("Keep anyway…", systemImage: "exclamationmark.triangle") { confirmingKeep = true }
@@ -87,7 +87,7 @@ struct DetailView: View {
     @ViewBuilder private func head(_ record: DownloadRecord, _ reading: LiveMeter.Reading) -> some View {
         switch record.state {
         case .completed:
-            if Fault(record.lastError).checksum {
+            if record.checksumMismatch {
                 // Kept anyway: never shown as verified.
                 Label("Kept \(record.finishedAt.map(Format.clock) ?? "") · does not match its checksum", systemImage: "exclamationmark.triangle")
                     .font(.legible(.subheadline))
@@ -172,7 +172,7 @@ struct DetailView: View {
                 }
             }
             // A file kept anyway finished when the owner chose, not when its bytes arrived.
-            if !Fault(record.lastError).checksum, let started = record.startedAt, let finished = record.finishedAt, let total = record.totalBytes {
+            if !record.checksumMismatch, let started = record.startedAt, let finished = record.finishedAt, let total = record.totalBytes {
                 let seconds = max(0.1, finished.timeIntervalSince(started))
                 LabeledContent("Took", value: "\(Format.duration(seconds)) at \(Format.speed(Double(total) / seconds))")
             }
@@ -192,11 +192,13 @@ struct DetailView: View {
         let running = [.active, .queued, .paused].contains(record.state)
         if running {
             // Harbour's downloading facts: how it is fetched and whether a drop costs anything.
-            if record.state == .active, model.online, let open = model.openRanges(id), open > 0 {
+            // One store read per redraw; the screen redraws every second.
+            let ranges = model.openRanges(id)
+            if record.state == .active, model.online, let open = ranges, open > 0 {
                 LabeledContent("Connections", value: "\(open)")
             }
             if let host = record.host { LabeledContent("From", value: host) }
-            if model.openRanges(id) != nil {
+            if ranges != nil {
                 LabeledContent("Resumes after a drop") {
                     Label("Yes", systemImage: "checkmark").labelStyle(TightLabel()).foregroundStyle(Palette.ok)
                 }
@@ -209,7 +211,7 @@ struct DetailView: View {
         if let sha = record.sha256, record.state != .failed {
             LabeledContent("SHA-256") { Text(sha).lineLimit(1).truncationMode(.middle).monospaced() }
         }
-        let mismatch = Fault(record.lastError).checksum
+        let mismatch = record.checksumMismatch
         if record.state == .failed, !mismatch {
             let last = record.updatedAt
             LabeledContent("Tried", value: record.attempts == 1 ? "once, at \(Format.clock(last))" : "\(record.attempts) times, last at \(Format.clock(last))")
@@ -232,7 +234,7 @@ struct DetailView: View {
                     primary("Pause") { model.pause(id) }
                 case .paused:
                     primary("Resume") { model.resume(id) }
-                case .failed where Fault(record.lastError).checksum:
+                case .failed where record.checksumMismatch:
                     primary("Download again") { model.downloadAgain(id) }
                 case .failed:
                     primary("Retry") { model.retry(id) }
@@ -467,13 +469,20 @@ struct FinishedView: View {
         defer { signposter.endInterval("days", interval) }
         let calendar = Calendar.current
         var groups: [(title: String, rows: [DownloadRecord])] = []
+        var groupDay: Date?
         for record in model.finished {
             let date = record.finishedAt ?? record.updatedAt
+            // Rows are newest first, so a day's rows are adjacent: name a day once, not each row.
+            if let day = groupDay, calendar.isDate(date, inSameDayAs: day) {
+                groups[groups.count - 1].rows.append(record)
+                continue
+            }
             let title: String
             if calendar.isDateInToday(date) { title = "Today" }
             else if calendar.isDateInYesterday(date) { title = "Yesterday" }
             else { title = date.formatted(.dateTime.day().month(.wide).year()) }
-            if groups.last?.title == title { groups[groups.count - 1].rows.append(record) } else { groups.append((title, [record])) }
+            groupDay = date
+            groups.append((title, [record]))
         }
         return groups
     }
