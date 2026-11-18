@@ -26,6 +26,8 @@ final class AppModel {
     private(set) var pendingRemoval: PendingRemoval?
     /// The download whose Remove is waiting for the owner's choice; one dialog serves every screen.
     var confirmingRemoval: DownloadRecord?
+    /// Counts downloads that finished while Ferry watched, for the one arrival haptic each.
+    private(set) var arrivals = 0
     /// False while the device has no route; waiting downloads say so rather than fail.
     private(set) var online = true
     /// The last error an action hit, shown once and cleared.
@@ -146,7 +148,11 @@ final class AppModel {
         // Finished changes only when a download leaves the queue, so the beat re-reads it then.
         let before = Set(queue.compactMap(\.id))
         refresh(finishedToo: false)
-        if Set(queue.compactMap(\.id)) != before { refresh() }
+        if Set(queue.compactMap(\.id)) != before {
+            refresh()
+            let finishedIDs = Set(finished.compactMap(\.id))
+            arrivals += before.subtracting(Set(queue.compactMap(\.id))).intersection(finishedIDs).count
+        }
         let moving = Set(queue.filter { $0.state == .active }.compactMap(\.id))
         meters = meters.filter { moving.contains($0.key) }
         readings = meters.mapValues { $0.reading() }

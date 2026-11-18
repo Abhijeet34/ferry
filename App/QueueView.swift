@@ -11,7 +11,7 @@ struct QueueView: View {
     private var upNext: [DownloadRecord] { model.queue.filter { $0.state == .queued || $0.state == .paused } }
 
     var body: some View {
-        List {
+        SelectableList {
             // Only while something is moving or waiting; a queue of faults has no progress to show.
             if model.queue.contains(where: { $0.state == .active || $0.state == .queued }) {
                 Section {
@@ -136,7 +136,7 @@ struct SectionList: View {
     let model: AppModel
 
     var body: some View {
-        List {
+        SelectableList {
             Section {
                 ForEach(rows) { DownloadRow(record: $0, model: model) }
             } header: {

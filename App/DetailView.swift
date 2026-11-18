@@ -231,7 +231,7 @@ struct FinishedView: View {
     let model: AppModel
 
     var body: some View {
-        List {
+        SelectableList {
             ForEach(days, id: \.title) { day in
                 Section {
                     ForEach(day.rows) { record in
