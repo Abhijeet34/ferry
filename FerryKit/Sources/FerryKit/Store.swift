@@ -183,6 +183,18 @@ public final class Store: Sendable {
                 t.column("host")
             }
         }
+        migrator.registerMigration("v4") { db in
+            // A waiting download has no file name until it starts, so the link is searched too.
+            try db.dropFTS5SynchronizationTriggers(forTable: "downloadSearch")
+            try db.drop(table: "downloadSearch")
+            try db.create(virtualTable: "downloadSearch", using: FTS5()) { t in
+                t.synchronize(withTable: "download")
+                t.tokenizer = .unicode61()
+                t.column("fileName")
+                t.column("host")
+                t.column("url")
+            }
+        }
         return migrator
     }
 
