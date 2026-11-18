@@ -121,10 +121,18 @@ public actor DownloadEngine {
 
     /// Starts working through the queue unless it already is; returns at once.
     public func start() {
-        guard loop == nil, online else { return }
+        guard online else { return }
+        guard loop == nil else {
+            // A start while a stop is still winding the loop down (Pause, Remove, the network
+            // dropping and returning) runs once that loop ends instead of being lost.
+            if stopping { startAfterStop = true }
+            return
+        }
         stopping = false
         loop = Task { await self.drain() }
     }
+
+    private var startAfterStop = false
 
     /// Waits until the queue is empty or the engine was stopped.
     public func idle() async {
@@ -134,6 +142,7 @@ public actor DownloadEngine {
     /// Cancels the running download after its last checkpoint is saved, and leaves it queued.
     public func stop() async {
         stopping = true
+        startAfterStop = false
         wake?.cancel()
         wake = nil
         current?.cancel()
@@ -147,6 +156,10 @@ public actor DownloadEngine {
         defer {
             loop = nil
             runningID = nil
+            if startAfterStop {
+                startAfterStop = false
+                start()
+            }
         }
         while !stopping, let next = nextRunnable() {
             await run(next)

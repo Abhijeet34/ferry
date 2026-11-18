@@ -35,7 +35,12 @@ final class RangeServer: @unchecked Sendable {
         /// The first this many requests, the probe included, answer 503 with no body, as a
         /// server that is briefly down does.
         var unavailableFirst = 0
+        /// The first request, the probe, is answered only after this many seconds, as a slow
+        /// server's is, so a test knows the engine is inside its probe.
+        var firstAnswerDelay: Double = 0
     }
+
+    private var delayedFirst = false
 
     /// What the server saw, for tests to assert on.
     struct Seen {
@@ -106,7 +111,16 @@ final class RangeServer: @unchecked Sendable {
             var head = accumulated
             if let data { head.append(data) }
             if let end = head.range(of: Data("\r\n\r\n".utf8)) {
-                respond(connection, head: String(decoding: head[..<end.lowerBound], as: UTF8.self))
+                let text = String(decoding: head[..<end.lowerBound], as: UTF8.self)
+                lock.lock()
+                let delay = !delayedFirst && options.firstAnswerDelay > 0
+                delayedFirst = true
+                lock.unlock()
+                if delay {
+                    DispatchQueue.global().asyncAfter(deadline: .now() + options.firstAnswerDelay) { self.respond(connection, head: text) }
+                } else {
+                    respond(connection, head: text)
+                }
             } else if error != nil || isComplete || head.count > 64 * 1024 {
                 connection.cancel()
             } else {

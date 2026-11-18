@@ -492,6 +492,28 @@ struct EngineTests {
         #expect(try await waitFor { try store.download(id)?.state == .completed })
     }
 
+    /// A start that arrives while a stop is still winding the queue down (the network dropping
+    /// and returning, or Pause then Resume) runs once that stop is done instead of being lost.
+    /// Stopping takes about 24 ms here, so the start arrives 5 ms into it.
+    @Test func aStartDuringAStopRunsOnceTheStopIsDone() async throws {
+        let dir = try Fixtures.tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var options = RangeServer.Options()
+        options.firstAnswerDelay = 1
+        let served = try await serve(size: Self.mib, in: dir, options)
+        defer { served.server.stop() }
+        let store = try Store.inMemory()
+        let id = try #require(try store.add(url: served.url.absoluteString).id)
+        let engine = try engine(store, in: dir)
+        await engine.start()
+        #expect(try await waitFor { served.server.seen.requests >= 1 })
+        let stopping = Task { await engine.setNetworkAvailable(false) }
+        try await Task.sleep(for: .milliseconds(5))
+        await engine.setNetworkAvailable(true)
+        await stopping.value
+        #expect(try await waitFor(.seconds(15)) { try store.download(id)?.state == .completed })
+    }
+
     @Test func onlyFailuresThatMayPassAreRetried() {
         #expect(DownloadEngine.mayPass(URLError(.notConnectedToInternet)))
         #expect(DownloadEngine.mayPass(URLError(.cannotConnectToHost)))
