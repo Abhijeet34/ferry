@@ -97,8 +97,10 @@ struct ListsAndSearchTests {
 
         let gimp = try #require(try store.search("gimp").first?.id)
         try store.update(gimp) { $0.fileName = "krita-5.3.dmg" }
-        #expect(try store.search("gimp arm").isEmpty)
         #expect(try store.search("krita").map(\.id) == [gimp])
+        // The link keeps its old words, so the name in it still finds the download.
+        try store.update(gimp) { $0.url = "https://download.krita.org/krita-5.3.dmg" }
+        #expect(try store.search("gimp arm").isEmpty)
         try store.remove(id: gimp)
         #expect(try store.search("krita").isEmpty)
     }
@@ -157,5 +159,30 @@ struct ListsAndSearchTests {
             let keystroke = clock.measure { _ = try? store.search(typed) }
             #expect(keystroke < .milliseconds(50), "search \"\(typed)\" took \(keystroke)")
         }
+    }
+
+    @Test func aWaitingDownloadIsFoundByTheNameInItsLink() throws {
+        let store = try Store.inMemory()
+        let queued = try store.add(url: "https://mirror.example.org/big/Blender-5.2-macos.dmg?token=abc")
+        try store.add(url: "https://mirror.example.org/big/Xcode_27.1.xip")
+        #expect(queued.fileName == nil)
+        #expect(try store.search("blender").map(\.id) == [queued.id])
+        #expect(try store.search("blend mac").map(\.id) == [queued.id])
+    }
+
+    @Test func aVersion3DatabaseKeepsItsRowsSearchable() throws {
+        let queue = try DatabaseQueue()
+        try Store.migrator.migrate(queue, upTo: "v3")
+        try queue.write { db in
+            try db.execute(sql: """
+                INSERT INTO download (url, kind, state, receivedBytes, priority, createdAt, updatedAt, attempts, host)
+                VALUES ('https://cdn.kernel.org/linux-6.18.tar.xz', 'http', 'queued', 0, 0, '2026-11-18', '2026-11-18', 0, 'cdn.kernel.org')
+                """)
+        }
+        try Store.migrator.migrate(queue)
+        let count = try queue.read { db in
+            try Int.fetchOne(db, sql: "SELECT count(*) FROM downloadSearch WHERE downloadSearch MATCH 'linux*'")
+        }
+        #expect(count == 1)
     }
 }
