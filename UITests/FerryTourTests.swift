@@ -81,7 +81,12 @@ final class FerryTourTests: XCTestCase {
             app.staticTexts["Xcode_27.1.xip"].press(forDuration: 1.2)
             sleep(1)
             shot("\(mode)-10-press-and-hold")
-            // A plain tap lands on a menu item; tapping above the menu dismisses it.
+            app.buttons["Remove…"].firstMatch.tap()
+            if app.buttons["Remove download"].waitForExistence(timeout: 5) {
+                sleep(1)
+                shot("\(mode)-10b-remove")
+            }
+            // Tapping above the sheet cancels it.
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.08)).tap()
             sleep(1)
             app.buttons["Search"].firstMatch.tap()

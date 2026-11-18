@@ -622,3 +622,73 @@ extension View {
         buttonStyle(.plain).glassEffect(.regular.interactive(), in: Circle())
     }
 }
+
+/// One choice in a `confirmSheet`.
+struct ConfirmChoice: Identifiable {
+    let title: String
+    var role: ButtonRole?
+    let run: () -> Void
+    var id: String { title }
+}
+
+extension View {
+    /// Harbour's confirmation (frame 47): a sheet from the bottom edge, sized to its words, with
+    /// the choices as full-width keys within thumb reach. A confirmationDialog on the root has no
+    /// source to point at, so iOS 26 drew it as a popover at the top of the screen (owner,
+    /// 2026-11-19). Swiping down or tapping outside cancels.
+    func confirmSheet(_ title: String, isPresented: Binding<Bool>, message: String, footnote: String? = nil, choices: [ConfirmChoice]) -> some View {
+        sheet(isPresented: isPresented) {
+            ConfirmSheet(title: title, message: message, footnote: footnote, choices: choices, isPresented: isPresented)
+        }
+    }
+}
+
+private struct ConfirmSheet: View {
+    let title: String
+    let message: String
+    let footnote: String?
+    let choices: [ConfirmChoice]
+    @Binding var isPresented: Bool
+    @State private var height: CGFloat = 300
+
+    var body: some View {
+        VStack(spacing: 20) {
+            VStack(spacing: 8) {
+                Text(title)
+                    .font(.legible(.headline))
+                    .foregroundStyle(Palette.ink)
+                    .accessibilityAddTraits(.isHeader)
+                Text(message)
+                    .font(.legible(.subheadline))
+                    .foregroundStyle(Palette.slate)
+            }
+            .multilineTextAlignment(.center)
+            VStack(spacing: 10) {
+                ForEach(choices) { choice in
+                    Button(role: choice.role) {
+                        isPresented = false
+                        choice.run()
+                    } label: {
+                        Text(choice.title).frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.tonal)
+                }
+            }
+            if let footnote {
+                Text(footnote)
+                    .font(.legible(.footnote))
+                    .foregroundStyle(Palette.slate)
+                    .multilineTextAlignment(.center)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 20)
+        .padding(.top, 28)
+        .padding(.bottom, 12)
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height = $0 }
+        .presentationDetents([.height(height)])
+        .presentationDragIndicator(.visible)
+        // Solid, as frame 47 draws it: on the floating glass the slate message fell to about 3:1.
+        .presentationBackground(Palette.raised)
+    }
+}

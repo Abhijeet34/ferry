@@ -244,12 +244,14 @@ struct DownloadRow: View {
         }
         .swipeActions(edge: .leading) { stateAction }
         .contextMenu {
-            // The list's pale selection tint would otherwise colour these icons at about 1.2:1.
-            Group {
+            // One row of tiles, as Photos and Notes set short actions: three short words in a
+            // full-width list left half the menu empty (owner, 2026-11-19). The list's pale
+            // selection tint would otherwise colour these icons at about 1.2:1.
+            ControlGroup {
                 stateAction
                 if let url = URL(string: record.url) {
-                    Button("Copy link", systemImage: "doc.on.doc") { UIPasteboard.general.url = url }
-                    ShareLink("Share link", item: url)
+                    Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.url = url }
+                    ShareLink("Share", item: url)
                 }
             }
             .tint(Palette.ink)
@@ -399,21 +401,20 @@ extension View {
     /// It lives above the lists, so a row that re-renders cannot take the dialog with it.
     func removeConfirmation(model: AppModel) -> some View {
         let shown = Binding(get: { model.confirmingRemoval != nil }, set: { if !$0 { model.confirmingRemoval = nil } })
-        return confirmationDialog(Text("Remove \(model.confirmingRemoval?.displayName ?? "this download")?"), isPresented: shown, titleVisibility: .visible, presenting: model.confirmingRemoval) { record in
-            if record.state == .completed {
-                Button("Remove download and file", role: .destructive) { model.remove(record.id ?? -1, deleteFile: true) }
-                Button("Remove from list, keep file") { model.remove(record.id ?? -1, deleteFile: false) }
-            } else {
-                Button("Remove download", role: .destructive) { model.remove(record.id ?? -1, deleteFile: true) }
-            }
-        } message: { record in
-            if record.state == .completed {
-                let size = record.totalBytes.map { "The \(Format.bytes($0)) file" } ?? "The file"
-                Text("\(size) is in the Ferry folder, and a deleted file goes to no bin. Change what Remove does in Settings.")
-            } else {
-                Text("What has arrived so far is deleted.")
-            }
-        }
+        let record = model.confirmingRemoval
+        let id = record?.id ?? -1
+        let finished = record?.state == .completed
+        let size = record?.totalBytes.map { "The \(Format.bytes($0)) file" } ?? "The file"
+        return confirmSheet(
+            "Remove \(record?.displayName ?? "this download")?",
+            isPresented: shown,
+            message: finished ? "\(size) is in the Ferry folder. A deleted file goes to no bin." : "What has arrived so far is deleted.",
+            footnote: finished ? "Change what Remove does in Settings." : nil,
+            choices: finished
+                ? [ConfirmChoice(title: "Remove download and file", role: .destructive) { model.remove(id, deleteFile: true) },
+                   ConfirmChoice(title: "Remove from list, keep file") { model.remove(id, deleteFile: false) }]
+                : [ConfirmChoice(title: "Remove download", role: .destructive) { model.remove(id, deleteFile: true) }]
+        )
     }
 }
 

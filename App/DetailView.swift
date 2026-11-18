@@ -79,11 +79,12 @@ struct DetailView: View {
                 }
             }
         }
-        .confirmationDialog("Keep a file that does not match?", isPresented: $confirmingKeep, titleVisibility: .visible) {
-            Button("Keep anyway", role: .destructive) { model.keepAnyway(id) }
-        } message: {
-            Text("Ferry cannot tell whether it was damaged or changed. It moves to the Ferry folder and stays marked as not matching.")
-        }
+        .confirmSheet(
+            "Keep a file that does not match?",
+            isPresented: $confirmingKeep,
+            message: "Ferry cannot tell whether it was damaged or changed. It moves to the Ferry folder and stays marked as not matching.",
+            choices: [ConfirmChoice(title: "Keep anyway", role: .destructive) { model.keepAnyway(id) }]
+        )
     }
 
     @ViewBuilder private func head(_ record: DownloadRecord, _ reading: LiveMeter.Reading) -> some View {
@@ -331,12 +332,14 @@ struct FinishedView: View {
         .safeAreaInset(edge: .bottom) {
             if selecting { selectionBar }
         }
-        .confirmationDialog(Text(picks.count == 1 ? "Remove 1 download?" : "Remove \(picks.count) downloads?"), isPresented: $confirmingRemove, titleVisibility: .visible) {
-            Button("Remove downloads and files", role: .destructive) { removePicks(deleteFile: true) }
-            Button("Remove from list, keep files") { removePicks(deleteFile: false) }
-        } message: {
-            Text("A deleted file goes to no bin. Change what Remove does in Settings.")
-        }
+        .confirmSheet(
+            picks.count == 1 ? "Remove 1 download?" : "Remove \(picks.count) downloads?",
+            isPresented: $confirmingRemove,
+            message: "A deleted file goes to no bin.",
+            footnote: "Change what Remove does in Settings.",
+            choices: [ConfirmChoice(title: "Remove downloads and files", role: .destructive) { removePicks(deleteFile: true) },
+                      ConfirmChoice(title: "Remove from list, keep files") { removePicks(deleteFile: false) }]
+        )
     }
 
     private var pickedRecords: [DownloadRecord] {
