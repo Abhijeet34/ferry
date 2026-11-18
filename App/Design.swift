@@ -19,8 +19,6 @@ enum Palette {
     /// Green is text ("Arrived", "Link works"): light is 5.0:1 on the ground, where #14874E was 4.2.
     static let ok = dynamic(0x117A45, 0x63D18F, high: (0x0B6A3B, 0x86E0AA))
     static let tint = dynamic(0x111F2E, 0xA2C2E0)
-    /// Text on a tint fill: 16.7:1 light, 9.9:1 dark. White on the dark tint was 1.8:1.
-    static let onTint = dynamic(0xFFFFFF, 0x0B1620)
     /// The lit key, Harbour's --pri-b: navy in light, the light key in dark, where the blue tint
     /// read as a link rather than the one main action.
     static let key = dynamic(0x111F2E, 0xE9EEF2)
@@ -451,8 +449,6 @@ extension URL {
     }
 }
 
-/// Harbour's fact row (`.kv`): the label in slate, the value in ink at medium weight, both at
-/// 15 points on one line, the value cut in the middle so a link keeps its host and its name.
 /// Ferry's motion. Only state changes move; live numbers swap in place (PLAN goal 4), and
 /// Reduce Motion turns every one of these off.
 enum Motion {
@@ -479,6 +475,8 @@ private struct MotionModifier<V: Equatable>: ViewModifier {
     }
 }
 
+/// Harbour's fact row (`.kv`): the label in slate, the value in ink at medium weight, both at
+/// 15 points on one line, the value cut in the middle so a link keeps its host and its name.
 struct FactStyle: LabeledContentStyle {
     @Environment(\.dynamicTypeSize) private var size
 
@@ -507,4 +505,28 @@ struct FactStyle: LabeledContentStyle {
 
 extension LabeledContentStyle where Self == FactStyle {
     static var fact: FactStyle { FactStyle() }
+}
+
+extension View {
+    /// A list of facts: the fact style, whose 8-point insets make Harbour's 44-point rows only
+    /// with the list's minimum row height set to match.
+    func factList() -> some View {
+        labeledContentStyle(.fact).environment(\.defaultMinListRowHeight, 44)
+    }
+}
+
+/// Harbour's round glass key: one symbol in a 52-point circle, beside a lit key or in the
+/// selection bar. The caller names it for VoiceOver.
+struct RoundKey: View {
+    let systemImage: String
+
+    var body: some View {
+        Image(systemName: systemImage).font(.system(size: 17, weight: .medium)).frame(width: 52, height: 52)
+    }
+}
+
+extension View {
+    func roundKeyStyle() -> some View {
+        buttonStyle(.glass).buttonBorderShape(.circle)
+    }
 }

@@ -170,8 +170,7 @@ struct AddSheet: View {
                     }
                 }
             }
-            .labeledContentStyle(.fact)
-            .environment(\.defaultMinListRowHeight, 44)
+            .factList()
             .scrollContentBackground(.hidden)
             .background(Palette.ground)
             .navigationTitle("New download")
@@ -317,8 +316,7 @@ struct SettingsSheet: View {
                     .accessibilityValue(version)
                 }
             }
-            .labeledContentStyle(.fact)
-            .environment(\.defaultMinListRowHeight, 44)
+            .factList()
             .scrollContentBackground(.hidden)
             .background(Palette.ground)
             .navigationTitle("Settings")
@@ -334,7 +332,6 @@ struct SettingsSheet: View {
 
 struct AboutView: View {
     @State private var showsLicences = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var version: String {
         let info = Bundle.main.infoDictionary
         return "Version \(info?["CFBundleShortVersionString"] as? String ?? "?") (\(info?["CFBundleVersion"] as? String ?? "?"))"
@@ -360,7 +357,7 @@ struct AboutView: View {
                 // button, because DisclosureGroup's chevron is a second control Voice Control
                 // cannot name (iOS 27.2, measured 2026-11-18).
                 Button {
-                    withAnimation(reduceMotion ? nil : Motion.state) { showsLicences.toggle() }
+                    showsLicences.toggle()
                 } label: {
                     HStack {
                         Text("Open-source licences").font(.legible(.subheadline)).foregroundStyle(Palette.slate)
@@ -387,8 +384,8 @@ struct AboutView: View {
                 }
             }
         }
-        .labeledContentStyle(.fact)
-        .environment(\.defaultMinListRowHeight, 44)
+        .factList()
+        .motion(Motion.state, value: showsLicences)
         .scrollContentBackground(.hidden)
         .background(Palette.ground)
         .navigationTitle("About")

@@ -172,9 +172,13 @@ struct SectionList: View {
 
 /// Counts that say their unit: "4 files, 4.9 GB".
 enum Summary {
+    static func bytes(_ rows: [DownloadRecord]) -> Int64 {
+        rows.reduce(0) { $0 + ($1.totalBytes ?? 0) }
+    }
+
     static func count(_ rows: [DownloadRecord]) -> String {
         let files = rows.count == 1 ? "1 file" : "\(rows.count) files"
-        let bytes = rows.reduce(Int64(0)) { $0 + ($1.totalBytes ?? 0) }
+        let bytes = Self.bytes(rows)
         return bytes > 0 ? "\(files), \(Format.bytes(bytes))" : files
     }
 }
@@ -288,42 +292,40 @@ struct DownloadRow: View {
 
     /// Harbour's row control: an icon with a 44-point target that acts in place, while the rest
     /// of the row opens the detail. A queued row waits its turn and has none.
+    /// What the row's state lets the owner do, one table for the row key, the swipe and the
+    /// press-and-hold menu.
+    private var action: (title: String, icon: String, run: () -> Void)? {
+        guard let id = record.id else { return nil }
+        return switch record.state {
+        case .active, .queued: ("Pause", "pause.fill", { model.pause(id) })
+        case .paused: ("Resume", "play.fill", { model.resume(id) })
+        case .failed where record.checksumMismatch: ("Download again", "arrow.clockwise", { model.downloadAgain(id) })
+        case .failed: ("Retry", "arrow.clockwise", { model.retry(id) })
+        case .completed: nil
+        }
+    }
+
+    /// The row's own key; a queued row waits its turn and has none, its Pause is in the menus.
     @ViewBuilder private var rowButton: some View {
-        if let id = record.id {
-            let action: (String, String, () -> Void)? = switch record.state {
-            case .active: ("Pause", "pause.fill", { model.pause(id) })
-            case .paused: ("Resume", "play.fill", { model.resume(id) })
-            case .failed where record.checksumMismatch: ("Download again", "arrow.clockwise", { model.downloadAgain(id) })
-            case .failed: ("Retry", "arrow.clockwise", { model.retry(id) })
-            case .queued, .completed: nil
+        if record.state != .queued, let action {
+            Button(action: action.run) {
+                Image(systemName: action.icon)
+                    .font(.system(size: 17, weight: .semibold))
+                    .contentTransition(.symbolEffect(.replace))
+                    .foregroundStyle(Palette.ink)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
-            if let (title, icon, run) = action {
-                Button(action: run) {
-                    Image(systemName: icon)
-                        .font(.system(size: 17, weight: .semibold))
-                        .contentTransition(.symbolEffect(.replace))
-                        .foregroundStyle(Palette.ink)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.borderless)
-                .accessibilityLabel(title)
-                .accessibilityIdentifier("row \(title)")
-                .padding(.trailing, -6)
-            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel(action.title)
+            .accessibilityIdentifier("row \(action.title)")
+            .padding(.trailing, -6)
         }
     }
 
     @ViewBuilder private var stateAction: some View {
-        if let id = record.id {
-            switch record.state {
-            case .active, .queued: Button("Pause", systemImage: "pause.fill") { model.pause(id) }
-            case .paused: Button("Resume", systemImage: "play.fill") { model.resume(id) }
-            case .failed where record.checksumMismatch:
-                Button("Download again", systemImage: "arrow.clockwise") { model.downloadAgain(id) }
-            case .failed: Button("Retry", systemImage: "arrow.clockwise") { model.retry(id) }
-            case .completed: EmptyView()
-            }
+        if let action {
+            Button(action.title, systemImage: action.icon, action: action.run)
         }
     }
 
@@ -523,7 +525,7 @@ private struct AllDone: View {
     let showFinished: () -> Void
 
     var body: some View {
-        let bytes = today.reduce(Int64(0)) { $0 + ($1.totalBytes ?? 0) }
+        let bytes = Summary.bytes(today)
         let checked = today.filter { $0.sha256 != nil }
         // Only claim every checksum matched when each file had one and none was kept anyway.
         let allMatch = checked.count == today.count && !checked.contains { $0.checksumMismatch }

@@ -59,8 +59,7 @@ struct DetailView: View {
         // The name sits right under the back button, as Harbour draws it, not a section's gap below.
         .contentMargins(.top, 0, for: .scrollContent)
         .listSectionSpacing(.compact)
-        .labeledContentStyle(.fact)
-        .environment(\.defaultMinListRowHeight, 44)
+        .factList()
         .scrollContentBackground(.hidden)
         .safeAreaInset(edge: .bottom) { actions(record) }
         .toolbar {
@@ -107,9 +106,8 @@ struct DetailView: View {
                 HStack(spacing: 10) {
                     Button { preview = url } label: { Text("Open").frame(maxWidth: .infinity) }
                         .buttonStyle(.primary)
-                    ShareLink(item: url) { Image(systemName: "square.and.arrow.up").font(.system(size: 17, weight: .medium)).frame(width: 52, height: 52) }
-                        .buttonStyle(.glass)
-                        .buttonBorderShape(.circle)
+                    ShareLink(item: url) { RoundKey(systemImage: "square.and.arrow.up") }
+                        .roundKeyStyle()
                         .accessibilityLabel("Share")
                 }
                 .padding(.top, 10)
@@ -345,12 +343,10 @@ struct FinishedView: View {
     private var selectionBar: some View {
         let picked = pickedRecords
         let urls = picked.compactMap(model.fileURL)
-        let bytes = picked.reduce(Int64(0)) { $0 + ($1.totalBytes ?? 0) }
-        let summary = picked.isEmpty ? "Select files" : "\(picked.count) \(picked.count == 1 ? "file" : "files"), \(Format.bytes(bytes))"
+        let summary = picked.isEmpty ? "Select files" : Summary.count(picked)
         return HStack(spacing: 10) {
-            ShareLink(items: urls) { Image(systemName: "square.and.arrow.up").font(.system(size: 17, weight: .medium)).frame(width: 52, height: 52) }
-                .buttonStyle(.glass)
-                .buttonBorderShape(.circle)
+            ShareLink(items: urls) { RoundKey(systemImage: "square.and.arrow.up") }
+                .roundKeyStyle()
                 .accessibilityLabel("Share \(urls.count)")
                 .disabled(urls.isEmpty)
             Text(summary)
@@ -365,10 +361,9 @@ struct FinishedView: View {
                 case .deleteFile: removePicks(deleteFile: true)
                 }
             } label: {
-                Image(systemName: "trash").font(.system(size: 17, weight: .medium)).frame(width: 52, height: 52)
+                RoundKey(systemImage: "trash")
             }
-            .buttonStyle(.glass)
-            .buttonBorderShape(.circle)
+            .roundKeyStyle()
             .tint(Palette.fault)
             .accessibilityLabel("Remove \(picks.count)")
             .disabled(picks.isEmpty)
@@ -385,14 +380,18 @@ struct FinishedView: View {
     }
 
     private static func month(of record: DownloadRecord) -> Date? {
-        record.finishedAt.flatMap { Calendar.current.dateInterval(of: .month, for: $0)?.start }
+        record.finishedAt.flatMap(month)
+    }
+
+    private static func month(_ date: Date) -> Date? {
+        Calendar.current.dateInterval(of: .month, for: date)?.start
     }
 
     private func rowShown(_ record: DownloadRecord, _ shown: Bool) {
         guard let id = record.id else { return }
         if shown { visible.dates[id] = record.finishedAt } else { visible.dates.removeValue(forKey: id) }
         let newest = visible.dates.values.compactMap { $0 }.max()
-        let month = newest.flatMap { Calendar.current.dateInterval(of: .month, for: $0)?.start }
+        let month = newest.flatMap(Self.month)
         if month != shownMonth { shownMonth = month }
     }
 
