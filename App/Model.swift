@@ -42,10 +42,13 @@ final class AppModel {
     @ObservationIgnored private let started = ContinuousClock.now
 
     struct PendingRemoval {
-        var record: DownloadRecord
+        var records: [DownloadRecord]
         var deleteFile: Bool
-        var wasRunning: Bool
+        /// The download that was running when removed, so Undo can start it again.
+        var running: Int64?
         var task: Task<Void, Never>
+        var ids: Set<Int64> { Set(records.compactMap(\.id)) }
+        var title: String { records.count == 1 ? "Removed \(records[0].displayName)" : "Removed \(records.count) downloads" }
     }
 
     private init() {
@@ -74,12 +77,12 @@ final class AppModel {
     func refresh(finishedToo: Bool = true) {
         guard let store else { return }
         do {
-            let hidden = pendingRemoval?.record.id
-            queue = try store.downloads().filter { $0.state != .completed && $0.id != hidden }
+            let hidden = pendingRemoval?.ids ?? []
+            queue = try store.downloads().filter { $0.state != .completed && !hidden.contains($0.id ?? -1) }
             if finishedToo {
                 let limit = max(Self.pageSize, finished.count)
                 let page = try store.finishedPage(limit: limit)
-                finished = page.filter { $0.id != hidden }
+                finished = page.filter { !hidden.contains($0.id ?? -1) }
                 finishedComplete = page.count < limit
             }
             counts = try store.counts()
@@ -239,40 +242,51 @@ final class AppModel {
 
     /// Hides the download at once and removes it after five seconds unless Undo is tapped.
     func remove(_ id: Int64, deleteFile: Bool) {
-        guard let record = download(id) else { return }
+        remove([id], deleteFile: deleteFile)
+    }
+
+    /// Several at once, as Select does; one Undo brings them all back.
+    func remove(_ ids: [Int64], deleteFile: Bool) {
         commitPendingRemoval()
-        let wasRunning = record.state == .active
+        let records = ids.compactMap(download)
+        guard !records.isEmpty else { return }
+        let running = records.first { $0.state == .active }?.id
         let task = Task { [weak self] in
             try? await Task.sleep(for: .seconds(5))
             guard !Task.isCancelled else { return }
             self?.commitPendingRemoval()
         }
-        pendingRemoval = PendingRemoval(record: record, deleteFile: deleteFile, wasRunning: wasRunning, task: task)
-        if wasRunning { change(id, stopping: true) { $0.state = .paused } }
+        pendingRemoval = PendingRemoval(records: records, deleteFile: deleteFile, running: running, task: task)
+        if let running { change(running, stopping: true) { $0.state = .paused } }
         refresh()
     }
 
     func undoRemoval() {
-        guard let pending = pendingRemoval, let id = pending.record.id else { return }
+        guard let pending = pendingRemoval else { return }
         pending.task.cancel()
         pendingRemoval = nil
-        if pending.wasRunning { resume(id) } else { refresh() }
+        if let running = pending.running { resume(running) } else { refresh() }
     }
 
     private func commitPendingRemoval() {
-        guard let pending = pendingRemoval, let id = pending.record.id, let store, let runner else { return }
+        guard let pending = pendingRemoval, let store, let runner else { return }
         pending.task.cancel()
         pendingRemoval = nil
-        do {
-            try store.remove(id: id)
-            // Best effort: a partial file left behind is only wasted space, not a wrong result.
-            try? FileManager.default.removeItem(at: runner.engine.partialFile(for: id))
-            if pending.deleteFile, let url = fileURL(for: pending.record) {
-                try FileManager.default.removeItem(at: url)
+        var failed: [String] = []
+        for record in pending.records {
+            guard let id = record.id else { continue }
+            do {
+                try store.remove(id: id)
+                // Best effort: a partial file left behind is only wasted space, not a wrong result.
+                try? FileManager.default.removeItem(at: runner.engine.partialFile(for: id))
+                if pending.deleteFile, let url = fileURL(for: record) {
+                    try FileManager.default.removeItem(at: url)
+                }
+            } catch {
+                failed.append("\(record.displayName): \(error.localizedDescription)")
             }
-        } catch {
-            notice = "Ferry could not remove \(pending.record.displayName). \(error.localizedDescription)"
         }
+        if !failed.isEmpty { notice = "Ferry could not remove \(failed.joined(separator: "; "))." }
         refresh()
     }
 

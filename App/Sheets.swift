@@ -323,7 +323,7 @@ struct UndoBar: View {
     var body: some View {
         if let pending = model.pendingRemoval {
             HStack {
-                Text("Removed \(pending.record.displayName)").lineLimit(1).truncationMode(.middle)
+                Text(pending.title).lineLimit(1).truncationMode(.middle)
                 Spacer()
                 Button("Undo") { model.undoRemoval() }
                     .fontWeight(.semibold)

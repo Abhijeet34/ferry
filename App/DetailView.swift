@@ -24,8 +24,8 @@ struct DetailView: View {
         .background(Palette.ground)
         .navigationBarTitleDisplayMode(.inline)
         .quickLookPreview($preview)
-        .onChange(of: model.pendingRemoval?.record.id) { _, removing in
-            if removing == id { dismiss() }
+        .onChange(of: model.pendingRemoval?.ids) { _, removing in
+            if removing?.contains(id) == true { dismiss() }
         }
     }
 
@@ -232,10 +232,15 @@ struct FinishedView: View {
     /// Rows on screen now; the newest of them names the month in the header.
     @State private var visible: Set<Int64> = []
     @State private var months: [(month: Date, count: Int)] = []
+    @State private var selecting = false
+    @State private var picks: Set<Int64?> = []
+    @State private var confirmingRemove = false
+    @AppStorage("removeChoice") private var removeChoice = RemoveChoice.ask
 
     var body: some View {
         ScrollViewReader { proxy in
             list
+                .environment(\.downloadPicks, selecting ? $picks : nil)
                 .safeAreaInset(edge: .top, spacing: 0) {
                     if months.count > 1, let month = topMonth {
                         monthMenu(current: month, proxy: proxy)
@@ -243,6 +248,61 @@ struct FinishedView: View {
                 }
         }
         .task(id: model.finished.count) { months = model.finishedMonths() }
+        .toolbar {
+            if !model.finished.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(selecting ? "Done" : "Select") {
+                        selecting.toggle()
+                        picks = []
+                    }
+                }
+            }
+        }
+        .safeAreaInset(edge: .bottom) {
+            if selecting { selectionBar }
+        }
+        .confirmationDialog(Text(picks.count == 1 ? "Remove 1 download?" : "Remove \(picks.count) downloads?"), isPresented: $confirmingRemove, titleVisibility: .visible) {
+            Button("Remove downloads and files", role: .destructive) { removePicks(deleteFile: true) }
+            Button("Remove from list, keep files") { removePicks(deleteFile: false) }
+        } message: {
+            Text("A deleted file goes to no bin. Change what Remove does in Settings.")
+        }
+    }
+
+    private var pickedRecords: [DownloadRecord] {
+        model.finished.filter { picks.contains($0.id) }
+    }
+
+    /// Share and Remove for what is picked; both name how many, and wait for at least one.
+    private var selectionBar: some View {
+        let urls = pickedRecords.compactMap(model.fileURL)
+        return HStack(spacing: 10) {
+            ShareLink(items: urls) { Text("Share \(urls.count)").frame(maxWidth: .infinity) }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+                .disabled(urls.isEmpty)
+            Button(role: .destructive) {
+                switch removeChoice {
+                case .ask: confirmingRemove = true
+                case .keepFile: removePicks(deleteFile: false)
+                case .deleteFile: removePicks(deleteFile: true)
+                }
+            } label: {
+                Text("Remove \(picks.count)").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.large)
+            .disabled(picks.isEmpty)
+        }
+        .padding(.horizontal, 20)
+        .padding(.bottom, 8)
+        .bottomBarBacking()
+    }
+
+    private func removePicks(deleteFile: Bool) {
+        model.remove(picks.compactMap { $0 }, deleteFile: deleteFile)
+        picks = []
+        selecting = false
     }
 
     /// The month of the newest row on screen, which is the topmost one in this newest-first list.
