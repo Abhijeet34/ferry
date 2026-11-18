@@ -60,7 +60,7 @@ private struct QueueHeader: View {
         let waiting = model.queue.filter { $0.state == .queued || $0.state == .paused }.count
         VStack(alignment: .leading, spacing: 8) {
             if !model.queue.isEmpty {
-                FerryLine(fraction: reading.total.map { $0 > 0 ? Double(reading.received) / Double($0) : 0 } ?? 0)
+                FerryLine(fraction: reading.total.map { $0 > 0 ? Double(reading.received) / Double($0) : 0 } ?? 0, speed: reading.bytesPerSecond)
                 // One Text, so at large sizes it wraps as a sentence instead of splitting into columns.
                 rateLine(reading, waiting: waiting)
                 .font(.legible(.subheadline))
@@ -223,7 +223,7 @@ struct DownloadRow: View {
                     .contentTransition(.identity)
                     .labelStyle(TightLabel())
                 if record.state == .active, let total = reading.total, total > 0 {
-                    FerryLine(fraction: Double(reading.received) / Double(total))
+                    FerryLine(fraction: Double(reading.received) / Double(total), speed: reading.bytesPerSecond)
                 }
             }
             if !size.isAccessibilitySize { Spacer(minLength: 0) }

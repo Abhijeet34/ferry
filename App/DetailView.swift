@@ -113,7 +113,7 @@ struct DetailView: View {
                 .monospacedDigit()
                 .contentTransition(.identity)
                 .padding(.top, 14)
-            FerryLine(fraction: Double(model.checking[id] ?? 0) / 100, color: Palette.ok)
+            FerryLine(fraction: Double(model.checking[id] ?? 0) / 100, color: Palette.ok, height: 24)
             Text("The file opens once it matches. Until then it stays inside Ferry.")
                 .font(.legible(.subheadline))
                 .foregroundStyle(Palette.slate)
@@ -121,7 +121,7 @@ struct DetailView: View {
             Figure(value: reading.percent.map(String.init) ?? "–", unit: "%")
                 .padding(.top, 14)
             if let total = reading.total, total > 0 {
-                FerryLine(fraction: Double(reading.received) / Double(total), color: record.state == .active ? Palette.signal : Palette.mist)
+                FerryLine(fraction: Double(reading.received) / Double(total), speed: record.state == .active ? reading.bytesPerSecond : nil, height: 24)
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(progressLine(record, reading))

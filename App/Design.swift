@@ -80,38 +80,140 @@ enum Format {
     }
 }
 
-/// The progress line: a hairline track, the crossed water in orange, and a small ferry at its
-/// head. It glides between two real readings and is never drawn ahead of the last one.
+/// The progress line, as Harbour v22 draws it: a hairline of water ahead, the crossed water
+/// behind, and at its head the ferry from the icon, hull and arrow. Under way it rocks, faster as
+/// the speed rises, and casts off wake ripples at a ship's 19.47 degree wake angle; above about
+/// 10 MB/s they join into a trail. Stalled or paused it is grey and still. Reduce Motion keeps
+/// it level with no wake. Between two real readings it glides for a second, never ahead of the
+/// last one.
 struct FerryLine: View {
     var fraction: Double
-    var color: Color = Palette.signal
-    var height: CGFloat = 2
+    /// Bytes a second; nil or a trickle means stalled or paused.
+    var speed: Double? = nil
+    /// A fixed colour for work that is not the network, such as the green checksum check.
+    var color: Color? = nil
+    var height: CGFloat = 16
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var voyage = Voyage()
+
+    private var moving: Bool { (speed ?? 0) > 50_000 }
 
     var body: some View {
-        GeometryReader { geometry in
-            let width = geometry.size.width
-            let head = width * min(max(fraction, 0), 1)
-            ZStack(alignment: .leading) {
-                Rectangle().fill(Palette.rule).frame(height: 1)
-                Rectangle().fill(color).frame(width: head, height: height)
-                Hull().fill(color).frame(width: 12, height: 6).offset(x: max(0, head - 10), y: -2)
+        let target = min(max(fraction, 0), 1)
+        let ink = color ?? (moving ? Palette.signal : Palette.mist)
+        // Only a moving ferry or a glide needs frames; a still one is drawn once.
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: !moving && !voyage.gliding(to: target))) { timeline in
+            Canvas { context, size in
+                voyage.draw(in: &context, size: size, target: target, now: timeline.date.timeIntervalSinceReferenceDate,
+                            rate: moving ? (speed ?? 0) / 1_000_000 : 0, animate: moving && !reduceMotion,
+                            ink: ink, water: Palette.rule)
             }
-            .frame(maxHeight: .infinity)
         }
-        .frame(height: 10)
-        .animation(.linear(duration: 1), value: fraction)
+        .frame(height: height)
         .accessibilityHidden(true)
     }
 }
 
-/// The hull from Ferry's mark: a flat deck and a sloping keel.
-struct Hull: Shape {
-    func path(in rect: CGRect) -> Path {
+/// What a FerryLine remembers between frames: where the glide started and the live wake.
+@MainActor
+final class Voyage {
+    private var from: Double?
+    private var to = 0.0
+    private var changedAt = 0.0
+    private var lastFrame: Double?
+    private var phase = 0.0
+    private var ripples: [Double] = []
+    private static let rippleLife = 1.4
+    private static let sine = 1.0 / 3
+    private static let cosine = 8.0.squareRoot() / 3
+
+    func gliding(to target: Double) -> Bool {
+        target != to || Date().timeIntervalSinceReferenceDate - changedAt < 1
+    }
+
+    func draw(in context: inout GraphicsContext, size: CGSize, target: Double, now: Double, rate: Double, animate: Bool, ink: Color, water: Color) {
+        // Glide linearly from where the ferry is to the new reading over one second.
+        if from == nil {
+            from = target
+            to = target
+            changedAt = now - 1
+        }
+        if target != to {
+            from = position(at: now)
+            to = target
+            changedAt = now
+        }
+        let p = position(at: now)
+        let dt = min(0.1, max(0, now - (lastFrame ?? now)))
+        lastFrame = now
+
+        let s = size.height / 16, cy = size.height * 0.62
+        let bow = 14 * s + p * (size.width - 16 * s), stern = bow - 14 * s
+
+        var ahead = Path()
+        ahead.move(to: CGPoint(x: bow + 2 * s, y: cy))
+        ahead.addLine(to: CGPoint(x: size.width - s, y: cy))
+        context.stroke(ahead, with: .color(water), style: StrokeStyle(lineWidth: s, lineCap: .round))
+        var crossed = Path()
+        crossed.move(to: CGPoint(x: s, y: cy))
+        crossed.addLine(to: CGPoint(x: max(s, stern + 2 * s), y: cy))
+        context.stroke(crossed, with: .color(ink), style: StrokeStyle(lineWidth: 2 * s, lineCap: .round))
+
+        // Ripples leave the stern at a cadence that rises with speed, and fade as they spread.
+        if animate {
+            let cadence = rate <= 0.05 ? 0 : min(7, 0.9 * pow(rate, 0.6))
+            phase += cadence * dt
+            while phase >= 1 {
+                ripples.append(now - (phase - 1) / max(cadence, 0.01))
+                phase -= 1
+            }
+            ripples.removeAll { now - $0 >= Self.rippleLife }
+        } else {
+            ripples.removeAll()
+            phase = 0
+        }
+        for born in ripples {
+            let age = (now - born) / Self.rippleLife
+            let x = stern - s - age * 30 * s, length = (1.5 + 6 * age) * s
+            guard x >= s else { continue }
+            var ripple = Path()
+            ripple.move(to: CGPoint(x: x - length * Self.cosine, y: cy - length * Self.sine))
+            ripple.addLine(to: CGPoint(x: x, y: cy))
+            ripple.addLine(to: CGPoint(x: x - length * Self.cosine, y: cy + length * Self.sine))
+            context.stroke(ripple, with: .color(ink.opacity(pow(1 - age, 1.5) * 0.85)),
+                           style: StrokeStyle(lineWidth: s, lineCap: .round, lineJoin: .round))
+        }
+
+        let rock = 0.5 + 0.06 * rate
+        let bob = animate ? sin(now * 2 * .pi * rock) * 0.5 * s : 0
+        let tilt = animate ? sin(now * 2 * .pi * rock + 1) * 0.035 : 0
+        var ferry = context
+        ferry.translateBy(x: bow, y: cy + bob)
+        ferry.rotate(by: .radians(tilt))
+        ferry.fill(Self.ferry(scale: s), with: .color(ink))
+    }
+
+    private func position(at now: Double) -> Double {
+        let start = from ?? to
+        return start + (to - start) * min(1, max(0, now - changedAt))
+    }
+
+    /// The icon's hull and the arrow above its deck, from Harbour v22's drawing, bow at the origin.
+    private static func ferry(scale s: CGFloat) -> Path {
+        let k = 14 * s / 616
+        func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: (x - 820) * k, y: (y - 680) * k) }
         var path = Path()
-        path.move(to: CGPoint(x: rect.minX, y: rect.minY))
-        path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
-        path.addLine(to: CGPoint(x: rect.maxX - rect.width * 0.18, y: rect.maxY))
-        path.addLine(to: CGPoint(x: rect.minX + rect.width * 0.18, y: rect.maxY))
+        path.move(to: pt(204, 600))
+        path.addLine(to: pt(820, 600))
+        path.addLine(to: pt(726, 772))
+        path.addQuadCurve(to: pt(686, 796), control: pt(712, 796))
+        path.addLine(to: pt(338, 796))
+        path.addQuadCurve(to: pt(298, 772), control: pt(312, 796))
+        path.closeSubpath()
+        path.move(to: pt(468, 560))
+        path.addLine(to: pt(556, 560))
+        path.addLine(to: pt(512, 590))
         path.closeSubpath()
         return path
     }
