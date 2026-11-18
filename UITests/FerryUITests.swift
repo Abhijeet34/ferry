@@ -348,14 +348,22 @@ final class FerryUITests: XCTestCase {
         XCTAssertTrue(app.buttons["About Ferry"].waitForExistence(timeout: 5), "About is not a button")
         // A menu picker's label carries its value: "When you remove a download, Ask".
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'When you remove a download'")).firstMatch.exists, "the Remove choice is not a menu button")
-        XCTAssertFalse(app.buttons["Free"].exists, "a fixed value is a control")
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS 'free on this'")).firstMatch.exists, "a fixed value is a control")
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Ferry uses'")).firstMatch.exists, "Ferry's size does not open its folder")
         app.buttons["Done"].firstMatch.tap()
 
         tab("Finished")
         let row = app.staticTexts["Field-Notes-2026.pdf"]
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         row.tap()
-        XCTAssertTrue(app.links.matching(NSPredicate(format: "label BEGINSWITH 'Saved in'")).firstMatch.waitForExistence(timeout: 5), "Saved in does not leave Ferry as a link")
+        // Saved in shows Ferry's folder inside Ferry: a link out went to whichever app claimed
+        // it, which was VLC on the owner's iPhone (2026-11-19).
+        let savedIn = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Saved in'")).firstMatch
+        XCTAssertTrue(savedIn.waitForExistence(timeout: 5), "Saved in is not a button")
+        savedIn.tap()
+        XCTAssertTrue(app.buttons["Cancel"].waitForExistence(timeout: 10), "Ferry's folder did not open")
+        XCTAssertEqual(app.state, .runningForeground, "showing the folder left Ferry")
+        app.buttons["Cancel"].tap()
         XCTAssertFalse(app.buttons["Took"].exists, "a fixed value is a control")
         app.buttons["BackButton"].firstMatch.tap()
 

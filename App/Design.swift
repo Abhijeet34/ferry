@@ -1,4 +1,5 @@
 import FerryKit
+import QuickLook
 import SwiftUI
 import UIKit
 
@@ -475,11 +476,55 @@ struct Mark: View {
     }
 }
 
-extension URL {
-    /// Ferry's folder in the Files app, through Files' shareddocuments scheme; it needs
-    /// UIFileSharingEnabled and LSSupportsOpeningDocumentsInPlace, which make the folder visible.
-    static var ferryFolderInFiles: URL {
-        URL(string: "shareddocuments://" + URL.documentsDirectory.path(percentEncoded: true)) ?? .documentsDirectory
+/// Ferry's folder, browsed in the system's Files sheet inside Ferry. A `shareddocuments://` link
+/// went to whichever app claimed it, and on the owner's iPhone that was VLC (2026-11-19); this
+/// never leaves Ferry. A file picked here opens in Quick Look.
+struct FolderBrowser: UIViewControllerRepresentable {
+    var folder: URL = .documentsDirectory
+    let open: (URL) -> Void
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: false)
+        picker.directoryURL = folder
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ picker: UIDocumentPickerViewController, context: Context) {}
+
+    func makeCoordinator() -> Coordinator { Coordinator(open: open) }
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let open: (URL) -> Void
+        init(open: @escaping (URL) -> Void) { self.open = open }
+
+        func documentPicker(_ picker: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            if let first = urls.first { open(first) }
+        }
+    }
+}
+
+extension View {
+    /// Shows Ferry's folder while `isPresented`, and previews the file picked there.
+    func ferryFolder(isPresented: Binding<Bool>) -> some View {
+        modifier(FerryFolderSheet(isPresented: isPresented))
+    }
+}
+
+private struct FerryFolderSheet: ViewModifier {
+    @Binding var isPresented: Bool
+    @State private var preview: URL?
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(isPresented: $isPresented) {
+                FolderBrowser { picked in
+                    isPresented = false
+                    preview = picked
+                }
+                .ignoresSafeArea()
+            }
+            .quickLookPreview($preview)
     }
 }
 

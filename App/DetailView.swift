@@ -9,6 +9,7 @@ struct DetailView: View {
     let model: AppModel
     @State private var preview: URL?
     @State private var confirmingKeep = false
+    @State private var showsFolder = false
     @AppStorage("removeChoice") private var removeChoice = RemoveChoice.ask
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var size
@@ -26,6 +27,7 @@ struct DetailView: View {
         // A pushed screen has its own bottom bar; Harbour hides the tabs under it.
         .toolbar(.hidden, for: .tabBar)
         .quickLookPreview($preview)
+        .ferryFolder(isPresented: $showsFolder)
         .onChange(of: model.pendingRemoval?.ids) { _, removing in
             if removing?.contains(id) == true { dismiss() }
         }
@@ -165,10 +167,11 @@ struct DetailView: View {
     @ViewBuilder private func details(_ record: DownloadRecord) -> some View {
         if record.state == .completed {
             LabeledContent("Saved in") {
-                Link(destination: .ferryFolderInFiles) {
-                    Label("Ferry", systemImage: "arrow.up.forward")
+                Button { showsFolder = true } label: {
+                    Label("Ferry", systemImage: "folder")
                         .labelStyle(TrailingIcon())
                 }
+                .accessibilityHint("Shows Ferry's folder")
             }
             // A file kept anyway finished when the owner chose, not when its bytes arrived.
             if !record.checksumMismatch, let started = record.startedAt, let finished = record.finishedAt, let total = record.totalBytes {

@@ -53,6 +53,13 @@ final class FerryTourTests: XCTestCase {
             app.buttons["Settings"].firstMatch.tap()
             sleep(2)
             shot("\(mode)-06-settings")
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Ferry uses'")).firstMatch.tap()
+            if app.buttons["Cancel"].waitForExistence(timeout: 10) {
+                sleep(2)
+                shot("\(mode)-06b-folder")
+                app.buttons["Cancel"].tap()
+                sleep(1)
+            }
             app.buttons["About Ferry"].tap()
             sleep(1)
             shot("\(mode)-07-about")

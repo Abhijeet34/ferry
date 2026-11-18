@@ -518,66 +518,62 @@ struct UndoBar: View {
 /// Harbour's storage bar: what Ferry holds, everything else on the device, and what is free,
 /// measured on disk rather than added up from the list, so kept and partial files count.
 /// Tapping Ferry opens its folder in Files.
+/// What Settings says about room: free space leads, since it decides whether a download fits;
+/// Ferry's own size follows and opens its folder. One slim line shows how full the device is,
+/// with Ferry's share at its start. It replaced a copy of iPhone Storage's segmented bar, whose
+/// largest part was everything else on the device (owner, 2026-11-19).
 struct StorageBar: View {
-    private struct Usage { var ferry: Int64; var other: Int64; var free: Int64 }
+    private struct Usage { var ferry: Int64; var total: Int64; var free: Int64 }
     @State private var usage: Usage?
-    @Environment(\.openURL) private var openURL
+    @State private var showsFolder = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            GeometryReader { proxy in
-                let u = usage ?? Usage(ferry: 0, other: 0, free: 1)
-                let total = Double(max(1, u.ferry + u.other + u.free))
-                let gap: CGFloat = 2
-                HStack(spacing: gap) {
-                    // Flat segments, rounded only by the bar's own ends; a Capsule here drew a blob.
-                    // At least 8 pt, so a small Ferry share still reads past the bar's 6 pt corner.
-                    Rectangle().fill(Palette.ink).frame(width: max(8, proxy.size.width * Double(u.ferry) / total))
-                    Rectangle().fill(Palette.mist).frame(width: proxy.size.width * Double(u.other) / total)
-                    Rectangle().fill(Palette.fill)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(usage.map { Format.bytes($0.free) } ?? "–")
+                        .font(.legible(.title2, weight: .semibold))
+                        .foregroundStyle(Palette.ink)
+                    Text("free on this \(UIDevice.current.localizedModel)")
+                        .font(.legible(.footnote))
+                        .foregroundStyle(Palette.slate)
                 }
-                .clipShape(Capsule())
-            }
-            .frame(height: 12)
-            .accessibilityHidden(true)
-            if let usage {
-                // Two lines, as Harbour sets it: Ferry and everything else, then what is free.
-                VStack(alignment: .leading, spacing: 0) {
-                    HStack(spacing: 14) {
-                        ferryKey(usage)
-                        key(Palette.mist, "Everything else \(Format.bytes(usage.other))")
+                .accessibilityElement(children: .combine)
+                Spacer()
+                Button { showsFolder = true } label: {
+                    VStack(alignment: .trailing, spacing: 2) {
+                        Text(usage.map { Format.bytes($0.ferry) } ?? "–")
+                            .font(.legible(.title2, weight: .semibold))
+                            .foregroundStyle(Palette.ink)
+                        Label("in Ferry", systemImage: "folder")
+                            .labelStyle(TrailingIcon())
+                            .font(.legible(.footnote))
+                            .foregroundStyle(Palette.slate)
                     }
-                    key(Palette.fill, "Free \(Format.bytes(usage.free))", outlined: true)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Ferry uses \(usage.map { Format.bytes($0.ferry) } ?? "nothing yet")")
+                .accessibilityHint("Shows Ferry's folder")
+            }
+            .monospacedDigit()
+            GeometryReader { proxy in
+                let u = usage ?? Usage(ferry: 0, total: 1, free: 1)
+                let total = Double(max(1, u.total))
+                let used = proxy.size.width * Double(max(0, u.total - u.free)) / total
+                let ferry = min(used, max(4, proxy.size.width * Double(u.ferry) / total))
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Palette.fill)
+                    Capsule().fill(Palette.mist).frame(width: used)
+                    Capsule().fill(Palette.signal).frame(width: ferry)
                 }
             }
+            .frame(height: 4)
+            .accessibilityHidden(true)
         }
-        .padding(.horizontal, 4)
+        .padding(.vertical, 4)
         .task { usage = await Self.measure() }
-    }
-
-    private func ferryKey(_ usage: Usage) -> some View {
-        Button {
-            openURL(.ferryFolderInFiles)
-        } label: {
-            key(Palette.ink, "Ferry \(Format.bytes(usage.ferry))", link: true)
-                .frame(minHeight: 44)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Ferry \(Format.bytes(usage.ferry))")
-        .accessibilityHint("Opens Ferry's folder in Files")
-    }
-
-    private func key(_ color: Color, _ words: String, outlined: Bool = false, link: Bool = false) -> some View {
-        HStack(spacing: 6) {
-            RoundedRectangle(cornerRadius: 2).fill(color)
-                .overlay { if outlined { RoundedRectangle(cornerRadius: 2).strokeBorder(Palette.mist, lineWidth: 1) } }
-                .frame(width: 9, height: 9)
-            Text(words)
-            if link { Image(systemName: "arrow.up.forward.square").imageScale(.small) }
-        }
-        .font(.legible(.footnote))
-        .foregroundStyle(Palette.slate)
-        .contentShape(Rectangle())
+        .ferryFolder(isPresented: $showsFolder)
     }
 
     private nonisolated static func folderSize(_ folder: URL, keys: Set<URLResourceKey>) -> Int64 {
@@ -601,7 +597,7 @@ struct StorageBar: View {
             let volume = try? URL.documentsDirectory.resourceValues(forKeys: [.volumeTotalCapacityKey, .volumeAvailableCapacityForImportantUsageKey])
             let total = Int64(volume?.volumeTotalCapacity ?? 0)
             let free = volume?.volumeAvailableCapacityForImportantUsage ?? 0
-            return Usage(ferry: ferry, other: max(0, total - free - ferry), free: free)
+            return Usage(ferry: ferry, total: total, free: free)
         }.value
     }
 }
