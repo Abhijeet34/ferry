@@ -416,7 +416,9 @@ struct FerryMark {
 
     func draw(in context: GraphicsContext) {
         var sky = context
-        sky.clip(to: Path(CGRect(x: 0, y: 0, width: 1024, height: 628)))
+        // The sun ends at the deck, which is exactly as wide there; ending it at the waterline
+        // left slivers beside the hull (owner, 2026-11-19).
+        sky.clip(to: Path(CGRect(x: 0, y: 0, width: 1024, height: 584)))
         sky.fill(Path(ellipseIn: CGRect(x: 240, y: 328, width: 544, height: 544)), with: .color(Palette.signal))
         for (bar, opacity) in reflection {
             context.fill(bar, with: .color(Palette.signal.opacity(opacity)))
@@ -439,11 +441,12 @@ struct FerryMark {
         path.addRoundedRect(in: CGRect(x: 326, y: 506, width: 388, height: 92), cornerSize: CGSize(width: 24, height: 24))
         path.addRoundedRect(in: CGRect(x: 398, y: 442, width: 230, height: 78), cornerSize: CGSize(width: 22, height: 22))
         path.addRoundedRect(in: CGRect(x: 566, y: 378, width: 52, height: 80), cornerSize: CGSize(width: 14, height: 14))
-        return path
+        // On the sun's centre line, x 512; the hull was drawn 8 to the right of it.
+        return path.applying(CGAffineTransform(translationX: -8, y: 0))
     }()
 
-    private let windows = [(358.0, 40.0), (420, 40), (482, 40), (544, 40), (606, 40), (664, 24)]
-        .map { CGRect(x: $0.0, y: 538, width: $0.1, height: 30) }
+    /// Six equal windows spaced evenly across the cabin.
+    private let windows = (0..<6).map { CGRect(x: 350 + 57 * Double($0), y: 538, width: 40, height: 30) }
 
     /// Each band narrower and fainter, ending in the point.
     private let reflection: [(Path, Double)] = {
