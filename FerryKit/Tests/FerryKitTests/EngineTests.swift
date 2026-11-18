@@ -534,8 +534,11 @@ struct EngineTests {
         #expect(try store.download(second)?.state == .queued)
 
         await engine.setNetworkAvailable(true)
-        #expect(try await waitFor(.seconds(15)) { try store.download(first)?.state == .completed })
-        #expect(try store.download(second)?.state != .completed)
+        #expect(try await waitFor(.seconds(15)) { try store.download(second)?.state == .completed })
+        // Order, not timing: the second is 1 MiB on loopback and can finish within one poll.
+        let firstDone = try #require(try store.download(first)?.finishedAt)
+        let secondDone = try #require(try store.download(second)?.finishedAt)
+        #expect(firstDone <= secondDone)
     }
 
     @Test func onlyFailuresThatMayPassAreRetried() {
