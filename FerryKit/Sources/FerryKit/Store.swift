@@ -291,15 +291,18 @@ public final class Store: Sendable {
         try writer.read { db in try Self.unfinishedRequest.fetchAll(db) }
     }
 
-    /// Saved and expected bytes across every web download that has not failed, summed in SQLite:
-    /// the background task's progress reads this each second, and loading 20,000 rows to add
-    /// them up held the main thread about 200 ms on the iPhone 13 (measured 2026-11-18).
-    public func webByteTotals() throws -> (received: Int64, total: Int64) {
+    /// Bytes received and expected across this run of the queue, for the background task's
+    /// progress: web downloads not yet finished or failed, plus those finished since `since`.
+    /// History before it is left out, or thousands of old files held the bar near full. Unfinished
+    /// rows read through the state index; finished ones through the Finished index from `since`.
+    public func webByteTotals(finishedSince since: Date) throws -> (received: Int64, total: Int64) {
         try writer.read { db in
             let row = try Row.fetchOne(db, sql: """
                 SELECT COALESCE(SUM(receivedBytes), 0) AS received, COALESCE(SUM(totalBytes), 0) AS total
-                FROM download WHERE kind = ? AND state != ?
-                """, arguments: [DownloadRecord.Kind.http.rawValue, DownloadRecord.State.failed.rawValue])
+                FROM download WHERE kind = ? AND (state IN (?, ?, ?) OR (state = ? AND finishedAt >= ?))
+                """, arguments: [DownloadRecord.Kind.http.rawValue, DownloadRecord.State.queued.rawValue,
+                                 DownloadRecord.State.active.rawValue, DownloadRecord.State.paused.rawValue,
+                                 DownloadRecord.State.completed.rawValue, since])
             return (row?["received"] ?? 0, row?["total"] ?? 0)
         }
     }

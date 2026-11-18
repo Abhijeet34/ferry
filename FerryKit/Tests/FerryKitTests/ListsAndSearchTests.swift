@@ -225,25 +225,27 @@ struct ListsAndSearchTests {
         #expect(plan.contains("USING INDEX") && !plan.contains("SCAN download"), "the query scans the table: \(plan)")
     }
 
-    /// The background task's progress is the sum over every web download that has not failed;
-    /// the SQL sum must equal adding the rows up one by one, unknown lengths and failures included.
-    @Test func webByteTotalsMatchAddingTheRowsUp() throws {
+    /// The background task's progress covers this run of the queue: web downloads still to come
+    /// and those finished since the task began, never the history before it. Counting history made
+    /// the bar sit near full with thousands of old files. Failures are left out.
+    @Test func webByteTotalsCoverOnlyThisRunOfTheQueue() throws {
         let store = try Store.inMemory()
-        let rows: [(DownloadRecord.State, Int64, Int64?)] = [
-            (.completed, 100, 100), (.active, 40, 90), (.queued, 0, nil), (.failed, 70, 500), (.paused, 5, 10),
+        let began = Date(timeIntervalSince1970: 1_000_000)
+        let rows: [(DownloadRecord.State, Int64, Int64?, Date?)] = [
+            (.completed, 100, 100, began.addingTimeInterval(60)),
+            (.completed, 9_000, 9_000, began.addingTimeInterval(-86_400)),
+            (.active, 40, 90, nil), (.queued, 0, nil, nil), (.failed, 70, 500, nil), (.paused, 5, 10, nil),
         ]
-        for (index, (state, received, total)) in rows.enumerated() {
+        for (index, (state, received, total, finished)) in rows.enumerated() {
             let id = try #require(try store.add(url: "https://example.com/\(index).bin").id)
             try store.update(id) {
                 $0.state = state
                 $0.receivedBytes = received
                 $0.totalBytes = total
+                $0.finishedAt = finished
             }
         }
-        let expected = try store.downloads().filter { $0.kind == .http && $0.state != .failed }
-        let sums = try store.webByteTotals()
-        #expect(sums.received == expected.reduce(0) { $0 + $1.receivedBytes })
-        #expect(sums.total == expected.reduce(0) { $0 + ($1.totalBytes ?? 0) })
+        let sums = try store.webByteTotals(finishedSince: began)
         #expect(sums.received == 145 && sums.total == 200)
     }
 }

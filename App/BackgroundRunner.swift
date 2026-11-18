@@ -23,6 +23,12 @@ final class BackgroundRunner {
     private var task: BGContinuedProcessingTask?
     /// True from submit until the task finishes, so a second scene activation cannot submit twice.
     private var requested = false
+    /// True while start() runs the queue; a task iOS hands over after it went idle ends at once.
+    private var working = false
+    /// When this run of the queue began: the task's progress counts what finished since then.
+    private var runBegan = Date()
+    /// The subtitle on iOS's progress banner, so it is set only when it changes.
+    private var shownSubtitle = ""
     private var handedOff = false
     private var handlingSessionEvents = false
     private var measurementEnded = false
@@ -85,9 +91,14 @@ final class BackgroundRunner {
                 await handoff.idle()
             }
             handedOff = false
+            working = true
+            if task == nil { runBegan = Date() }
             await engine.start()
-            submitContinuedTask()
+            // iOS shows the request as a "Downloading" banner, so ask only when something will
+            // download: opening Ferry with nothing queued showed it anyway (owner, 2026-11-18).
+            if hasWork { submitContinuedTask() }
             await engine.idle()
+            working = false
             if !handedOff { finishTask(success: true) }
         }
     }
@@ -216,9 +227,22 @@ final class BackgroundRunner {
         }
     }
 
+    /// A web download waiting its turn or running; paused and failed ones wait on the owner.
+    private var hasWork: Bool {
+        ((try? store.unfinished()) ?? []).contains { $0.kind == .http && ($0.state == .queued || $0.state == .active) }
+    }
+
     private func attach(_ task: BGContinuedProcessingTask) {
         self.task = task
+        shownSubtitle = ""
         updateSuspension()
+        // iOS can hand the task over after the queue already went idle, and start() has then
+        // finished; nothing else would end it, and the banner stayed (owner, 2026-11-18).
+        guard working else {
+            note("continued-running-idle")
+            finishTask(success: true)
+            return
+        }
         task.progress.totalUnitCount = 1
         task.expirationHandler = { [weak self] in
             Task { @MainActor in self?.expire() }
@@ -290,7 +314,7 @@ final class BackgroundRunner {
             // Across the whole queue: the store has every download's saved bytes, including
             // what a hand-off moved, and the engine's live count is fresher for the running one.
             let interval = signposter.beginInterval("sample")
-            let sums = (try? store.webByteTotals()) ?? (received: 0, total: 0)
+            let sums = (try? store.webByteTotals(finishedSince: runBegan)) ?? (received: 0, total: 0)
             var bytes = sums.received
             let total = sums.total
             // The running download's live count is ahead of its last saved checkpoint.
@@ -305,6 +329,12 @@ final class BackgroundRunner {
                 let completed = max(task.progress.completedUnitCount, bytes / mib)
                 task.progress.totalUnitCount = max(task.progress.totalUnitCount, total / mib, completed + 1)
                 task.progress.completedUnitCount = completed
+                // Which file, and how many after it, rather than a fixed "Downloading".
+                let subtitle = bannerSubtitle(running: progress?.downloadID)
+                if subtitle != shownSubtitle {
+                    shownSubtitle = subtitle
+                    task.updateTitle("Ferry", subtitle: subtitle)
+                }
             }
             queueBytes = bytes
             signposter.endInterval("sample", interval)
@@ -315,6 +345,15 @@ final class BackgroundRunner {
             }
             try? await Task.sleep(for: .seconds(1))
         }
+    }
+
+    private func bannerSubtitle(running id: Int64?) -> String {
+        let waiting = ((try? store.unfinished()) ?? []).filter { $0.kind == .http && ($0.state == .queued || $0.state == .active) }
+        guard let id, let current = waiting.first(where: { $0.id == id }) else {
+            return waiting.isEmpty ? "Finishing" : "Starting"
+        }
+        let more = waiting.count - 1
+        return more > 0 ? "\(current.displayName) · \(more) more" : current.displayName
     }
 
     private var appState = "active"
