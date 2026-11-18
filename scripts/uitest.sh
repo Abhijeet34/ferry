@@ -8,6 +8,8 @@ device=${1:-"iPhone Duo"}
 shift || true
 if [[ $device =~ ^[0-9A-F-]{36}$ ]]; then destination="platform=iOS Simulator,id=$device"; else destination="platform=iOS Simulator,name=$device"; fi
 out=${UITEST_OUT:-$(mktemp -d)}
+# One build cache for every run: a cache per run left about 700 MB behind each time.
+derived=${UITEST_DERIVED:-${TMPDIR:-/tmp}/ferry-uitest-derived}
 port=8765
 mkdir -p "$out"
 
@@ -18,7 +20,7 @@ for _ in $(seq 50); do curl -fsI "http://127.0.0.1:$port/small/ready?mb=0.001" >
 
 status=0
 xcodebuild test -project Ferry.xcodeproj -scheme Ferry -destination "$destination" \
-  -derivedDataPath "$out/dd" -resultBundlePath "$out/result.xcresult" "$@" >"$out/xcodebuild.log" 2>&1 || status=$?
+  -derivedDataPath "$derived" -resultBundlePath "$out/result.xcresult" "$@" >"$out/xcodebuild.log" 2>&1 || status=$?
 grep -E "Test (Case|Suite).*(passed|failed)|error:|\*\* TEST" "$out/xcodebuild.log" | tail -40
 mkdir -p "$out/shots"
 xcrun xcresulttool export attachments --path "$out/result.xcresult" --output-path "$out/shots" >/dev/null 2>&1 || echo "no attachments exported"
