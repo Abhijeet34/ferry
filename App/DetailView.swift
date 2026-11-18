@@ -235,8 +235,11 @@ struct TrailingIcon: LabelStyle {
 /// Finished, newest first, by day; older pages load along the index as the list nears its end.
 struct FinishedView: View {
     let model: AppModel
-    /// Rows on screen now; the newest of them names the month in the header.
-    @State private var visible: Set<Int64> = []
+    /// Rows on screen now. Not view state: rows cross the bar many times a second while
+    /// scrolling, and only a change of month needs Finished drawn again.
+    @State private var visible = VisibleRows()
+    /// The month of the newest row on screen, which is the topmost one in this newest-first list.
+    @State private var shownMonth: Date?
     @State private var months: [(month: Date, count: Int)] = []
     @State private var selecting = false
     @State private var picks: Set<Int64?> = []
@@ -250,7 +253,7 @@ struct FinishedView: View {
             list
                 .environment(\.downloadPicks, selecting ? $picks : nil)
                 .safeAreaInset(edge: .top, spacing: 0) {
-                    if months.count > 1, let month = topMonth {
+                    if months.count > 1, let month = shownMonth ?? model.finished.first.flatMap(Self.month) {
                         monthMenu(current: month, proxy: proxy)
                             .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { barBottom = $0 }
                     }
@@ -314,11 +317,16 @@ struct FinishedView: View {
         selecting = false
     }
 
-    /// The month of the newest row on screen, which is the topmost one in this newest-first list.
-    private var topMonth: Date? {
-        let shown = model.finished.filter { visible.contains($0.id ?? -1) }
-        let date = shown.compactMap(\.finishedAt).max() ?? model.finished.first?.finishedAt
-        return date.flatMap { Calendar.current.dateInterval(of: .month, for: $0)?.start }
+    private static func month(of record: DownloadRecord) -> Date? {
+        record.finishedAt.flatMap { Calendar.current.dateInterval(of: .month, for: $0)?.start }
+    }
+
+    private func rowShown(_ record: DownloadRecord, _ shown: Bool) {
+        guard let id = record.id else { return }
+        if shown { visible.dates[id] = record.finishedAt } else { visible.dates.removeValue(forKey: id) }
+        let newest = visible.dates.values.compactMap { $0 }.max()
+        let month = newest.flatMap { Calendar.current.dateInterval(of: .month, for: $0)?.start }
+        if month != shownMonth { shownMonth = month }
     }
 
     /// Names where the list is; its system menu jumps to any month, loading older rows first.
@@ -366,15 +374,12 @@ struct FinishedView: View {
                             // onScrollVisibilityChange does not fire for List rows, and onAppear also fires
                             // for rows scrolled under the month bar, so a row counts once its bottom clears it.
                             .onGeometryChange(for: Bool.self) { $0.frame(in: .global).maxY > barBottom } action: { shown in
-                                guard let id = record.id else { return }
-                                if shown { visible.insert(id) } else { visible.remove(id) }
+                                rowShown(record, shown)
                             }
                             .onAppear {
                                 if record.id == model.finished.last?.id { model.loadMoreFinished() }
                             }
-                            .onDisappear {
-                                if let id = record.id { visible.remove(id) }
-                            }
+                            .onDisappear { rowShown(record, false) }
                     }
                 } header: {
                     SectionHeader(title: day.title, count: Summary.count(day.rows))
@@ -393,6 +398,8 @@ struct FinishedView: View {
     }
 
     private var days: [(title: String, rows: [DownloadRecord])] {
+        let interval = signposter.beginInterval("days")
+        defer { signposter.endInterval("days", interval) }
         let calendar = Calendar.current
         var groups: [(title: String, rows: [DownloadRecord])] = []
         for record in model.finished {
@@ -405,4 +412,10 @@ struct FinishedView: View {
         }
         return groups
     }
+}
+
+/// Which finished rows are on screen and when each finished; a reference, so a change to it
+/// does not draw Finished again.
+final class VisibleRows {
+    var dates: [Int64: Date?] = [:]
 }
