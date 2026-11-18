@@ -16,6 +16,7 @@ final class RangeServer: @unchecked Sendable {
         var etagAfterFirstRequest: String?
         /// Sent verbatim as the `Content-Disposition` header.
         var contentDisposition: String?
+        var contentType = "application/octet-stream"
         /// False omits `Content-Length`, so the body ends when the connection closes.
         var sendsLength = true
         /// Requests beyond this many open bodies get `overLimitStatus` and no body, as servers
@@ -190,7 +191,7 @@ final class RangeServer: @unchecked Sendable {
         let length = size == 0 ? 0 : end - start + 1
         var header = partial ? "HTTP/1.1 206 Partial Content\r\n" : "HTTP/1.1 200 OK\r\n"
         if options.sendsLength { header += "Content-Length: \(length)\r\n" }
-        header += "ETag: \(etag)\r\nConnection: close\r\nContent-Type: application/octet-stream\r\n"
+        header += "ETag: \(etag)\r\nConnection: close\r\nContent-Type: \(options.contentType)\r\n"
         if let disposition = options.contentDisposition { header += "Content-Disposition: \(disposition)\r\n" }
         if options.supportsRanges { header += "Accept-Ranges: bytes\r\n" }
         if partial { header += "Content-Range: bytes \(start)-\(end)/\(size)\r\n" }

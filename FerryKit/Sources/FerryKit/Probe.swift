@@ -8,6 +8,8 @@ public struct ProbeResult: Sendable, Equatable {
     public var validator: String?
     /// Already sanitized: from `Content-Disposition`, else the final URL after redirects.
     public var fileName: String = FileName.fallback
+    /// The server answered with a page for people to read, not a file to save.
+    public var isWebPage = false
 }
 
 public enum DownloadError: Error, Equatable {
@@ -40,13 +42,17 @@ public enum Probe {
             contentDisposition: http.value(forHTTPHeaderField: "Content-Disposition"),
             url: http.url ?? url
         )
+        // A page says so in its type; `attachment` means the server wants even a page saved.
+        let mime = http.mimeType?.lowercased() ?? ""
+        let attachment = http.value(forHTTPHeaderField: "Content-Disposition")?.lowercased().hasPrefix("attachment") ?? false
+        let isWebPage = (mime == "text/html" || mime == "application/xhtml+xml") && !attachment
         switch http.statusCode {
         case 206:
             let total = http.value(forHTTPHeaderField: "Content-Range").flatMap(parseTotal)
-            return ProbeResult(length: total, acceptsRanges: total != nil, validator: validator, fileName: fileName)
+            return ProbeResult(length: total, acceptsRanges: total != nil, validator: validator, fileName: fileName, isWebPage: isWebPage)
         case 200:
             let length = http.expectedContentLength >= 0 ? http.expectedContentLength : nil
-            return ProbeResult(length: length, acceptsRanges: false, validator: validator, fileName: fileName)
+            return ProbeResult(length: length, acceptsRanges: false, validator: validator, fileName: fileName, isWebPage: isWebPage)
         default:
             throw DownloadError.httpStatus(http.statusCode)
         }

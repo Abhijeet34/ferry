@@ -18,7 +18,7 @@ struct SegmentedDownloadTests {
         let (server, url, dir, _) = try await serve(size: 3 * Self.mib + 7)
         defer { server.stop(); try? FileManager.default.removeItem(at: dir) }
         let result = try await Probe.run(url, session: URLSession(configuration: .ephemeral))
-        #expect(result == ProbeResult(length: Int64(3 * Self.mib + 7), acceptsRanges: true, validator: "\"v1\"", fileName: "file.bin"))
+        #expect(result == ProbeResult(length: Int64(3 * Self.mib + 7), acceptsRanges: true, validator: "\"v1\"", fileName: "file.bin", isWebPage: false))
     }
 
     @Test func probeDetectsServerWithoutRanges() async throws {
@@ -40,6 +40,24 @@ struct SegmentedDownloadTests {
         let stats = try await SegmentedDownload(url: url, destination: output, connections: connections).run()
         #expect(stats.bytes == Int64(64 * Self.mib + 12_345))
         #expect(try Fixtures.sha256(output) == expected)
+    }
+
+    /// A sharing link answers with a page for people (a viewer, a sign-in) under a name that
+    /// looks like a file; the type says it is a page, unless the server asks for it to be saved.
+    @Test(arguments: [
+        ("text/html; charset=utf-8", nil, true),
+        ("application/xhtml+xml", nil, true),
+        ("text/html", "attachment; filename=\"report.html\"", false),
+        ("application/octet-stream", nil, false),
+    ] as [(String, String?, Bool)])
+    func probeTellsAWebPageFromAFile(type: String, disposition: String?, isPage: Bool) async throws {
+        var options = RangeServer.Options()
+        options.contentType = type
+        options.contentDisposition = disposition
+        let (server, url, dir, _) = try await serve(size: 1024, options)
+        defer { server.stop(); try? FileManager.default.removeItem(at: dir) }
+        let result = try await Probe.run(url, session: URLSession(configuration: .ephemeral))
+        #expect(result.isWebPage == isPage)
     }
 
     @Test func probeNamesTheFileFromContentDispositionSanitized() async throws {
