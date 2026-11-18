@@ -27,6 +27,11 @@ final class FerryTourTests: XCTestCase {
             XCTAssertTrue(app.staticTexts["ubuntu-26.04-desktop-arm64.iso"].waitForExistence(timeout: 20))
             sleep(3)
             shot("\(mode)-01-queue")
+            // Pause then resume from the row, for the recording of rows moving between sections.
+            app.buttons["Pause"].firstMatch.tap()
+            sleep(2)
+            app.buttons["Resume"].firstMatch.tap()
+            sleep(2)
             app.staticTexts["ubuntu-26.04-desktop-arm64.iso"].tap()
             sleep(2)
             shot("\(mode)-02-detail-downloading")

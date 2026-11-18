@@ -64,6 +64,11 @@ struct DetailView: View {
         .scrollContentBackground(.hidden)
         .safeAreaInset(edge: .bottom) { actions(record) }
         .toolbar {
+            if record.state != .completed, let url = URL(string: record.url) {
+                ToolbarItem(placement: .topBarTrailing) {
+                    ShareLink(item: url) { Label("Share link", systemImage: "square.and.arrow.up") }
+                }
+            }
             if record.state == .failed, Fault(record.lastError).checksum {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu("More", systemImage: "ellipsis") {
