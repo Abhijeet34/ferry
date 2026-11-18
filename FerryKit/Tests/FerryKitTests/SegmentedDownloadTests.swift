@@ -183,6 +183,24 @@ struct SegmentedDownloadTests {
         #expect(stats.retries == 0)
     }
 
+    /// One reset halves the connections; a calm spell after it earns them back.
+    @Test func connectionsGrowBackAfterACalmSpell() async throws {
+        var options = RangeServer.Options()
+        options.bytesPerSecond = 4 * Self.mib
+        options.dropAfterBytes = Self.mib / 2
+        options.drops = 1
+        let (server, url, dir, expected) = try await serve(size: 24 * Self.mib, options)
+        defer { server.stop(); try? FileManager.default.removeItem(at: dir) }
+        let output = dir.appendingPathComponent("out.bin")
+        let stats = try await SegmentedDownload(
+            url: url, destination: output, connections: 4, minSplit: Int64(Self.mib),
+            retryBaseDelay: .milliseconds(10), regrowAfter: .milliseconds(300)
+        ).run()
+        #expect(try Fixtures.sha256(output) == expected)
+        #expect(stats.retries >= 1, "the reset never happened")
+        #expect(stats.connectionLimit == 4, "the limit stayed at \(stats.connectionLimit) after the calm spell")
+    }
+
     @Test func progressIsMonotonicAndEndsAtTheFileSize() async throws {
         let (server, url, dir, _) = try await serve(size: 10 * Self.mib + 3)
         defer { server.stop(); try? FileManager.default.removeItem(at: dir) }

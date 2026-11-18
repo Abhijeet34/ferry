@@ -115,6 +115,11 @@ public final class SegmentedDownload: NSObject, URLSessionDataDelegate, @uncheck
     private var limit = 1
     private var pending: [Segment] = [] // ranges waiting for a slot or a retry delay
     private var failuresInARow = 0
+    /// After a back-off, one more connection is tried each time this long passes with no
+    /// refusal, up to `connections`, so one bad moment does not cost the whole download
+    /// (spec: grow back while the server keeps up).
+    private let regrowAfter: Duration
+    private var calmSince: ContinuousClock.Instant?
     private var retries = 0
     private let progressHandler: (@Sendable (Int64) -> Void)?
     private let checkingHandler: (@Sendable (Int64) -> Void)?
@@ -146,6 +151,7 @@ public final class SegmentedDownload: NSObject, URLSessionDataDelegate, @uncheck
         userAgent: String? = nil,
         maxRetries: Int = 8,
         retryBaseDelay: Duration = .milliseconds(500),
+        regrowAfter: Duration = .seconds(30),
         sha256: String? = nil,
         progress: (@Sendable (_ bytesReceived: Int64) -> Void)? = nil,
         checking: (@Sendable (_ bytesHashed: Int64) -> Void)? = nil,
@@ -162,6 +168,7 @@ public final class SegmentedDownload: NSObject, URLSessionDataDelegate, @uncheck
         self.userAgent = userAgent
         self.maxRetries = maxRetries
         self.retryBaseDelay = retryBaseDelay
+        self.regrowAfter = regrowAfter
         self.expectedSHA256 = sha256?.lowercased()
         self.progressHandler = progress
         self.checkingHandler = checking
@@ -468,7 +475,10 @@ public final class SegmentedDownload: NSObject, URLSessionDataDelegate, @uncheck
         segment.task = nil
         // Bytes that arrived before the failure came from a 206 at the right offset; keep them.
         guard flush(segment) else { return }
-        if backOff { limit = max(1, limit / 2) }
+        if backOff {
+            limit = max(1, limit / 2)
+            calmSince = clock.now
+        }
         retries += 1
         let exponent = min(failuresInARow - 1, 6)
         let backoff = retryBaseDelay * (1 << exponent)
@@ -480,8 +490,15 @@ public final class SegmentedDownload: NSObject, URLSessionDataDelegate, @uncheck
 
     /// Starts waiting ranges while there are free slots, and wakes itself for the next one whose
     /// retry delay has not passed yet.
+    private func regrow() {
+        guard limit < connections, let since = calmSince, clock.now - since >= regrowAfter else { return }
+        limit += 1
+        calmSince = limit < connections ? clock.now : nil
+    }
+
     private func fillSlots() {
         guard continuation != nil else { return }
+        regrow()
         let now = clock.now
         var activeCount = segments.values.filter { !$0.done }.count
         while activeCount < limit, let index = pending.firstIndex(where: { ($0.notBefore ?? now) <= now }) {
@@ -545,6 +562,7 @@ public final class SegmentedDownload: NSObject, URLSessionDataDelegate, @uncheck
     }
 
     private func segmentFinished() {
+        regrow()
         let active = segments.values.filter { !$0.done }
         if !pending.isEmpty {
             fillSlots()
