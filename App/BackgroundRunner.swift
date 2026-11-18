@@ -26,11 +26,22 @@ final class BackgroundRunner {
     private var starting = false
     private var log: MeasurementLog?
 
+    /// Unfinished and unverified files: inside the app, out of Files' reach and out of backups.
+    static let partials: URL = {
+        var url = URL.applicationSupportDirectory.appending(path: "Partial", directoryHint: .isDirectory)
+        // Best effort: if the folder cannot be made here, the engine makes it when a download starts.
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? url.setResourceValues(values)
+        return url
+    }()
+
     init(store: Store, directory: URL) {
         self.store = store
         let latest = self.latest
         let logRelay = LogRelay()
-        engine = DownloadEngine(store: store, directory: directory, onProgress: { progress in
+        engine = DownloadEngine(store: store, directory: directory, partials: Self.partials, onProgress: { progress in
             latest.set(progress)
         }, onEvent: { event in
             logRelay.note(event)
@@ -91,6 +102,14 @@ final class BackgroundRunner {
                 } catch {
                     note("add-failed \(error)")
                 }
+            }
+        }
+        // A link whose checksum cannot match, for the mismatch screens in the UI tests.
+        if let url = defaults.string(forKey: "ferryAddMismatch") {
+            do {
+                try store.add(url: url, sha256: String(repeating: "0", count: 64))
+            } catch {
+                note("add-failed \(error)")
             }
         }
         if defaults.bool(forKey: "ferryLog") {

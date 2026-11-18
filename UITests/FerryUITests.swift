@@ -178,4 +178,29 @@ final class FerryUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Pause"].waitForExistence(timeout: 5))
         shot("detail-largest-text")
     }
+
+    func testAChecksumMismatchOffersDownloadAgainAndKeepAnywayBehindAConfirmation() {
+        app.launchArguments = ["-ferryReset", "YES", "-ferryAddMismatch", "\(server)/small/Disk-Image.dmg?mb=3", "-removeChoice", "ask"]
+        app.launch()
+        let row = app.staticTexts["Disk-Image.dmg"]
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        XCTAssertTrue(app.staticTexts["Does not match its checksum"].waitForExistence(timeout: 10))
+        tab("Finished")
+        XCTAssertFalse(app.staticTexts["Disk-Image.dmg"].waitForExistence(timeout: 2), "an unverified file reached Finished")
+        tab("Queue")
+        row.tap()
+        XCTAssertTrue(app.staticTexts["This file does not match its checksum"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Download again"].exists)
+        XCTAssertFalse(app.buttons["Retry"].exists)
+        shot("detail-mismatch")
+        app.buttons["More"].tap()
+        app.buttons["Keep anyway…"].tap()
+        let keep = app.buttons["Keep anyway"]
+        XCTAssertTrue(keep.waitForExistence(timeout: 5))
+        shot("keep-anyway-confirmation")
+        keep.tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'does not match its checksum'")).firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Open"].exists)
+        shot("detail-kept-unverified")
+    }
 }
