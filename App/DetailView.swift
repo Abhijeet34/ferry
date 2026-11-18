@@ -240,6 +240,8 @@ struct FinishedView: View {
     @State private var selecting = false
     @State private var picks: Set<Int64?> = []
     @State private var confirmingRemove = false
+    /// The month bar's bottom edge on screen; a row above it is drawn but covered.
+    @State private var barBottom: CGFloat = 0
     @AppStorage("removeChoice") private var removeChoice = RemoveChoice.ask
 
     var body: some View {
@@ -249,6 +251,7 @@ struct FinishedView: View {
                 .safeAreaInset(edge: .top, spacing: 0) {
                     if months.count > 1, let month = topMonth {
                         monthMenu(current: month, proxy: proxy)
+                            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { barBottom = $0 }
                     }
                 }
         }
@@ -346,7 +349,9 @@ struct FinishedView: View {
         // The rows just loaded are laid out on the next pass; scroll once they exist.
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(50))
-            // A List scrolls by its ForEach identity, which is the record's optional id.
+            // A List scrolls by its ForEach identity, which is the record's optional id. It scrolls
+            // only to rows and treats a fractional anchor as the centre (both measured 2026-11-18),
+            // so the day's header sits just above, under the month bar.
             proxy.scrollTo(Optional(target), anchor: .top)
         }
     }
@@ -357,10 +362,13 @@ struct FinishedView: View {
                 Section {
                     ForEach(day.rows) { record in
                         DownloadRow(record: record, model: model)
-                            // A List row appears and disappears as it scrolls; onScrollVisibilityChange
-                            // does not fire for List rows.
+                            // onScrollVisibilityChange does not fire for List rows, and onAppear also fires
+                            // for rows scrolled under the month bar, so a row counts once its bottom clears it.
+                            .onGeometryChange(for: Bool.self) { $0.frame(in: .global).maxY > barBottom } action: { shown in
+                                guard let id = record.id else { return }
+                                if shown { visible.insert(id) } else { visible.remove(id) }
+                            }
                             .onAppear {
-                                if let id = record.id { visible.insert(id) }
                                 if record.id == model.finished.last?.id { model.loadMoreFinished() }
                             }
                             .onDisappear {
