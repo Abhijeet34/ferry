@@ -35,4 +35,5 @@ class H(http.server.BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError): pass
     def do_HEAD(self): self.head(False)
     def do_GET(self): self.head(True)
-http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+# A second argument binds another address, the Mac's LAN one when the tests run on a phone.
+http.server.ThreadingHTTPServer((sys.argv[2] if len(sys.argv) > 2 else "127.0.0.1", int(sys.argv[1])), H).serve_forever()
