@@ -81,7 +81,11 @@ struct DetailView: View {
                     .font(.legible(.subheadline))
                     .foregroundStyle(Palette.fault)
             } else {
-                Label("Arrived \(record.finishedAt.map(Format.clock) ?? "")\(record.sha256 != nil ? " · checksum matches" : "")", systemImage: "checkmark.circle.fill")
+                let arrived = "Arrived \(record.finishedAt.map(Format.clock) ?? "")\(record.sha256 != nil ? " · checksum matches" : "")"
+                // One element that reads its words; VoiceOver otherwise reads the check as "Selected".
+                Label(arrived, systemImage: "checkmark.circle.fill")
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(arrived)
                     .font(.legible(.subheadline))
                     .foregroundStyle(Palette.ok)
             }
