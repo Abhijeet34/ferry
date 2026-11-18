@@ -81,7 +81,9 @@ final class BackgroundRunner {
         if defaults.bool(forKey: "ferryReset") {
             reset()
         }
-        if let url = defaults.string(forKey: "ferryAdd") {
+        // One link, or a list such as -ferryAdd '("a", "b")' to seed every state in one launch.
+        let urls = defaults.stringArray(forKey: "ferryAdd") ?? defaults.string(forKey: "ferryAdd").map { [$0] } ?? []
+        for url in urls {
             // Several copies make a queue long enough for a 10-minute window.
             for _ in 0..<max(1, defaults.integer(forKey: "ferryAddCount")) {
                 do {

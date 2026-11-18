@@ -1,0 +1,33 @@
+# UI-test server for scripts/uitest.sh: /missing/* is 404, /big/<name>?mb=N streams N MB throttled, /small/<name>?mb=N fast; Range supported.
+import http.server, re, time, sys
+from urllib.parse import urlparse, parse_qs
+RATE = 3_000_000
+class H(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    def log_message(self, *a): pass
+    def head(self, send_body):
+        u = urlparse(self.path)
+        if u.path.startswith("/missing"):
+            self.send_response(404); self.send_header("Content-Length", "0"); self.end_headers(); return
+        size = int(float(parse_qs(u.query).get("mb", ["1"])[0]) * 1_000_000)
+        slow = u.path.startswith("/big")
+        start, end = 0, size - 1
+        m = re.match(r"bytes=(\d+)-(\d*)", self.headers.get("Range", ""))
+        if m:
+            start = int(m.group(1)); end = int(m.group(2)) if m.group(2) else size - 1
+            self.send_response(206); self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        else:
+            self.send_response(200)
+        self.send_header("Accept-Ranges", "bytes"); self.send_header("ETag", '"v1"')
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(end - start + 1)); self.end_headers()
+        if not send_body: return
+        left = end - start + 1; chunk = b"\0" * 65536
+        try:
+            while left > 0:
+                n = min(left, len(chunk)); self.wfile.write(chunk[:n]); left -= n
+                if slow: time.sleep(n / RATE)
+        except (BrokenPipeError, ConnectionResetError): pass
+    def do_HEAD(self): self.head(False)
+    def do_GET(self): self.head(True)
+http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()

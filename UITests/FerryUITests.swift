@@ -1,0 +1,181 @@
+import XCTest
+
+/// Drives every Phase 3a screen against scripts/test-server.py, which scripts/uitest.sh starts.
+/// One launch seeds two finished files, one 404, one running and four waiting downloads.
+@MainActor
+final class FerryUITests: XCTestCase {
+    private let server = "http://127.0.0.1:8765"
+    private var app: XCUIApplication!
+
+    override func setUp() async throws {
+        continueAfterFailure = false
+        app = XCUIApplication()
+        let links = [
+            "/small/Field-Notes-2026.pdf?mb=4",
+            "/small/IMG_4410.HEIC?mb=6",
+            "/missing/linux-6.18.tar.xz",
+            "/big/ubuntu-26.04-desktop-arm64.iso?mb=6200",
+            "/big/Xcode_27.1.xip?mb=3100",
+            "/big/Blender-5.2-macos.dmg?mb=420",
+            "/big/Archive-Photos-2025.zip?mb=900",
+            "/big/SF-Symbols-8.dmg?mb=210",
+        ].map { "\"\(server)\($0)\"" }
+        app.launchArguments = ["-ferryReset", "YES", "-ferryAdd", "(\(links.joined(separator: ",")))", "-removeChoice", "ask"]
+    }
+
+    private func launch(_ extra: [String] = []) {
+        app.launchArguments += extra
+        app.launch()
+        XCTAssertTrue(app.staticTexts["linux-6.18.tar.xz"].waitForExistence(timeout: 20), "the 404 never reached Needs attention")
+        XCTAssertTrue(reveal(app.staticTexts["ubuntu-26.04-desktop-arm64.iso"]), "the running download never appeared")
+    }
+
+    /// Lists build rows lazily, so at large text a row below the fold exists only once scrolled to.
+    private func reveal(_ element: XCUIElement) -> Bool {
+        for _ in 0..<6 {
+            if element.waitForExistence(timeout: 3), element.isHittable { return true }
+            app.swipeUp()
+        }
+        return element.exists
+    }
+
+    private func shot(_ name: String) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    private func tab(_ name: String) {
+        app.buttons[name].firstMatch.tap()
+    }
+
+    func testQueueShowsEveryState() {
+        launch()
+        XCTAssertTrue(app.staticTexts["Needs attention"].exists)
+        XCTAssertTrue(app.staticTexts["No longer on the server"].exists)
+        XCTAssertTrue(app.staticTexts["Downloading"].exists)
+        XCTAssertTrue(app.staticTexts["Up next"].exists)
+        shot("queue")
+        app.buttons["Show all 4"].tap()
+        XCTAssertTrue(app.staticTexts["SF-Symbols-8.dmg"].waitForExistence(timeout: 5))
+        shot("queue-show-all")
+    }
+
+    func testFailedDetailSaysWhatHappenedAndOffersRetry() {
+        launch()
+        app.staticTexts["linux-6.18.tar.xz"].tap()
+        XCTAssertTrue(app.staticTexts["This file is no longer on the server"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Retry"].exists)
+        XCTAssertTrue(app.buttons["Remove"].exists)
+        shot("detail-failed")
+    }
+
+    func testPauseThenResumeTheRunningDownload() {
+        launch()
+        app.staticTexts["ubuntu-26.04-desktop-arm64.iso"].tap()
+        let pause = app.buttons["Pause"]
+        XCTAssertTrue(pause.waitForExistence(timeout: 5))
+        shot("detail-downloading")
+        pause.tap()
+        let resume = app.buttons["Resume"]
+        XCTAssertTrue(resume.waitForExistence(timeout: 10), "Pause did not stop the download")
+        shot("detail-paused")
+        resume.tap()
+        XCTAssertTrue(app.buttons["Pause"].waitForExistence(timeout: 10), "Resume did not restart the download")
+    }
+
+    func testFinishedFileLeadsWithOpenAndShare() {
+        launch()
+        tab("Finished")
+        let row = app.staticTexts["Field-Notes-2026.pdf"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Today"].exists)
+        shot("finished")
+        row.tap()
+        XCTAssertTrue(app.buttons["Open"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Share"].exists)
+        shot("detail-finished")
+    }
+
+    func testSearchListsFiltersThenFindsByName() {
+        launch()
+        tab("Search")
+        XCTAssertTrue(app.buttons["Needs attention"].waitForExistence(timeout: 5) || app.staticTexts["Needs attention"].exists)
+        shot("search-filters")
+        let field = app.searchFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("blender")
+        XCTAssertTrue(app.staticTexts["Blender-5.2-macos.dmg"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["Xcode_27.1.xip"].exists)
+        shot("search-results")
+    }
+
+    func testRemoveFinishedFileThenUndo() {
+        launch()
+        tab("Finished")
+        let row = app.staticTexts["IMG_4410.HEIC"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.swipeLeft()
+        app.buttons["Remove"].firstMatch.tap()
+        let keep = app.buttons["Remove from list, keep file"]
+        XCTAssertTrue(keep.waitForExistence(timeout: 5))
+        shot("remove-confirmation")
+        keep.tap()
+        let undo = app.buttons["Undo"]
+        XCTAssertTrue(undo.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.cells.staticTexts["IMG_4410.HEIC"].exists, "the row stayed after Remove")
+        shot("undo")
+        undo.tap()
+        XCTAssertTrue(app.staticTexts["IMG_4410.HEIC"].waitForExistence(timeout: 5), "Undo did not bring the row back")
+    }
+
+    func testAddChecksTheLinkThenDownloads() {
+        launch()
+        app.buttons["Add"].firstMatch.tap()
+        let field = app.textFields["Link"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("\(server)/small/Report-Q3.pdf?mb=1")
+        let download = app.buttons["Download 1 MB"]
+        XCTAssertTrue(download.waitForExistence(timeout: 10), "the link check never finished")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Report-Q3.pdf'")).firstMatch.exists)
+        shot("add-ready")
+        download.tap()
+        // Downloads run one at a time in order, so the new link waits at the end of Up next.
+        XCTAssertTrue(app.buttons["Show all 5"].waitForExistence(timeout: 5), "the link was not queued")
+        app.buttons["Show all 5"].tap()
+        XCTAssertTrue(app.staticTexts["Report-Q3.pdf"].waitForExistence(timeout: 5))
+    }
+
+    func testAddRefusesAWebPage404() {
+        launch()
+        app.buttons["Add"].firstMatch.tap()
+        let field = app.textFields["Link"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("\(server)/missing/gone.zip")
+        XCTAssertTrue(app.staticTexts["This file is no longer on the server"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["Download"].isEnabled)
+        shot("add-refused")
+    }
+
+    func testAboutShowsTheBuiltVersion() {
+        launch()
+        app.buttons["Settings"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["When you remove a download"].waitForExistence(timeout: 5) || app.staticTexts["When you remove a download"].exists)
+        shot("settings")
+        app.buttons["About Ferry"].tap()
+        XCTAssertTrue(app.staticTexts["Version 0.1 (1)"].waitForExistence(timeout: 5))
+        shot("about")
+    }
+
+    func testLargestTextKeepsEveryNameReadable() {
+        launch(["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        shot("queue-largest-text")
+        app.staticTexts["ubuntu-26.04-desktop-arm64.iso"].tap()
+        XCTAssertTrue(app.buttons["Pause"].waitForExistence(timeout: 5))
+        shot("detail-largest-text")
+    }
+}
