@@ -314,4 +314,46 @@ final class FerryUITests: XCTestCase {
         XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Save as'")).firstMatch.exists, "Save as is a control")
         XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Size'")).firstMatch.exists, "Size is a control")
     }
+
+    /// Voice Control acts on spoken names ("Tap Settings"), so every control on every screen needs
+    /// one of Ferry's choosing: not empty, not a symbol name, not the symbol's own description.
+    func testEveryControlHasANameVoiceControlCanSay() {
+        launch()
+        func sweep(_ screen: String) {
+            var unnamed: [String] = []
+            // The system back button reports no label on iOS 26 on every pushed screen, Ferry's
+            // own and a plain push in a sheet alike (measured 2026-11-18); it is the system's.
+            for button in app.buttons.allElementsBoundByIndex where button.exists && button.isHittable && button.identifier != "BackButton" {
+                let label = button.label
+                let symbol = #"^[a-z0-9]+(\.[a-z0-9]+)+$|^[a-z]+$"#
+                // An icon-only button gets its symbol's name as identifier and the symbol's own
+                // description as label ("Rectangular Selection"), which says nothing about the action.
+                let iconOnly = button.identifier.range(of: symbol, options: .regularExpression) != nil
+                    && !["Queue", "Finished", "Search"].contains(label)
+                if label.trimmingCharacters(in: .whitespaces).isEmpty || label.range(of: symbol, options: .regularExpression) != nil || iconOnly {
+                    unnamed.append("'\(label)' (\(button.identifier))")
+                }
+            }
+            XCTAssertEqual(unnamed, [], "controls on \(screen) that Voice Control cannot name")
+        }
+        sweep("Queue")
+        app.buttons["Settings"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+        sweep("Settings")
+        app.buttons["About Ferry"].tap()
+        XCTAssertTrue(app.navigationBars["About"].waitForExistence(timeout: 5))
+        sweep("About")
+        app.buttons["BackButton"].firstMatch.tap()
+        app.buttons["Done"].firstMatch.tap()
+        tab("Search")
+        sweep("Search")
+        tab("Queue")
+        app.staticTexts["linux-6.18.tar.xz"].tap()
+        XCTAssertTrue(app.buttons["Retry"].waitForExistence(timeout: 5))
+        sweep("Detail")
+        tab("Finished")
+        XCTAssertTrue(app.staticTexts["IMG_4410.HEIC"].waitForExistence(timeout: 20))
+        sweep("Finished")
+    }
 }
+
