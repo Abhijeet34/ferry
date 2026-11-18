@@ -182,6 +182,14 @@ final class BackgroundRunner {
             }
             try? store.remove(id: id)
         }
+        // A file kept by "Remove from list, keep file" has no record left; a test run that starts
+        // from a reset must not meet it, or a new download of the same name becomes "name 2".
+        // Best effort, as above.
+        for folder in [engine.directory, Self.partials] {
+            for item in (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [] {
+                try? FileManager.default.removeItem(at: item)
+            }
+        }
     }
 
     // MARK: - Continued processing
