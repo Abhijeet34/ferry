@@ -17,15 +17,18 @@ enum Palette {
     /// the selected fill, where #EC5100 was 2.9, under the 3:1 a graphic needs.
     static let signal = dynamic(0xE04B00, 0xFF7C37, high: (0xB33D00, 0xFF9A63))
     static let fault = dynamic(0xC2272D, 0xF97770, high: (0x99161B, 0xFFA19C))
-    /// Green is text ("Arrived", "Link works"): light is 5.0:1 on the ground, where #14874E was 4.2.
-    static let ok = dynamic(0x117A45, 0x63D18F, high: (0x0B6A3B, 0x86E0AA))
+    /// Green is text ("Arrived", "Link works"): light is 4.9:1 on a selected row and 5.6 on the
+    /// ground, where #117A45 fell to 4.3 on the selected fill (measured 2026-11-19).
+    static let ok = dynamic(0x0E713E, 0x63D18F, high: (0x0B6A3B, 0x86E0AA))
     static let tint = dynamic(0x111F2E, 0xA2C2E0)
     /// The lit key, Harbour's --pri-b: navy in light, the light key in dark, where the blue tint
     /// read as a link rather than the one main action.
     static let key = dynamic(0x111F2E, 0xE9EEF2)
     static let onKey = dynamic(0xFFFFFF, 0x08111A)
-    /// The tonal key behind a second action such as Remove, Harbour's --fill.
-    static let fill = dynamic(0xE5EAEF, 0x18202A, high: (0xCDD4DB, 0x2A3440))
+    /// The tonal key behind a second action such as Remove, Harbour's --fill. Dark is 1.31:1 on
+    /// a sheet's raised surface and 1.43 on the ground: #18202A was 1.07 there, so a sheet's
+    /// second key had no visible shape (2026-11-19). Red words on it stay 5.1:1.
+    static let fill = dynamic(0xE5EAEF, 0x24303D, high: (0xCDD4DB, 0x2E3A48))
     /// A selected row's fill. Ink reads 13.3:1 (light) and 11.3:1 (dark) on it, slate 4.8 and
     /// 5.4, fault 4.6 and 4.7; the ink tint as a fill hid the row's own name.
     static let selected = dynamic(0xDCE7F2, 0x22354A)
