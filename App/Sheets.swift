@@ -24,10 +24,13 @@ struct SearchView: View {
                             .font(.legible(.subheadline))
                         }
                         .frame(minHeight: 44)
+                        // Harbour's compact rows: the 44-point target is the row, with no inset around it.
+                        .listRowInsets(.vertical, 0)
                     }
                 } header: {
                     Text("Show only").textCase(nil).font(.legible(.subheadline, weight: .semibold))
                 }
+                .card()
             } else {
                 let found = groups
                 let count = found.reduce(0) { $0 + $1.rows.count }
@@ -46,6 +49,7 @@ struct SearchView: View {
                         }
                         .textCase(nil)
                     }
+                    .card()
                 }
                 .environment(\.searchMatch, text.trimmingCharacters(in: .whitespaces))
             }
@@ -119,6 +123,9 @@ struct AddSheet: View {
         case empty, checking, ready(ProbeResult), notAFile, refused(String), torrent
     }
 
+    @State private var showsChecksum = false
+    @FocusState private var checksumFocused: Bool
+
     var body: some View {
         NavigationStack {
             Form {
@@ -142,6 +149,7 @@ struct AddSheet: View {
                 } footer: {
                     status
                 }
+                .card()
                 if case .ready(let result) = probe {
                     Section {
                         LabeledContent("Save as", value: result.fileName)
@@ -151,6 +159,7 @@ struct AddSheet: View {
                             LabeledContent("Free after download", value: free >= length ? Format.bytes(free - length) : "Not enough space")
                         }
                     }
+                    .card()
                     if let existing {
                         Section {
                             // The check's own description is "Selected"; the line is represented by its words.
@@ -159,15 +168,33 @@ struct AddSheet: View {
                                 .accessibilityRepresentation { Text(already) }
                                 .foregroundStyle(Palette.slate)
                         }
+                        .card()
                     }
                     Section {
-                        TextField("SHA-256 (optional)", text: $checksum)
-                            .font(.legible(.footnote).monospaced())
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
+                        // Folded until asked for: Harbour's sheet is the facts and the key, and most
+                        // links have no published checksum.
+                        if showsChecksum || !checksum.isEmpty {
+                            TextField("SHA-256", text: $checksum)
+                                .font(.legible(.footnote).monospaced())
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .focused($checksumFocused)
+                        } else {
+                            Button {
+                                showsChecksum = true
+                                checksumFocused = true
+                            } label: {
+                                Label("Add a checksum", systemImage: "checkmark.shield")
+                                    .font(.legible(.subheadline))
+                                    .foregroundStyle(Palette.slate)
+                            }
+                        }
                     } footer: {
-                        Text("Paste the checksum the site publishes, and Ferry checks the file against it.")
+                        if showsChecksum || !checksum.isEmpty {
+                            Text("Paste the checksum the site publishes, and Ferry checks the file against it.")
+                        }
                     }
+                    .card()
                 }
             }
             .factList()
@@ -307,6 +334,7 @@ struct SettingsSheet: View {
                     .pickerStyle(.menu)
                     .font(.legible(.subheadline))
                 }
+                .card()
                 Section {
                     let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
                     NavigationLink { AboutView() } label: {
@@ -315,6 +343,7 @@ struct SettingsSheet: View {
                     .accessibilityLabel("About Ferry")
                     .accessibilityValue(version)
                 }
+                .card()
             }
             .factList()
             .scrollContentBackground(.hidden)
@@ -383,6 +412,7 @@ struct AboutView: View {
                     .padding(.vertical, 4)
                 }
             }
+            .card()
         }
         .factList()
         .motion(Motion.state, value: showsLicences)
@@ -435,8 +465,9 @@ struct StorageBar: View {
                 let total = Double(max(1, u.ferry + u.other + u.free))
                 let gap: CGFloat = 2
                 HStack(spacing: gap) {
-                    // Under the bar's 6 pt corner radius a thinner segment reads as a pointed sliver.
-                    Capsule().fill(Palette.ink).frame(width: max(12, proxy.size.width * Double(u.ferry) / total))
+                    // Flat segments, rounded only by the bar's own ends; a Capsule here drew a blob.
+                    // At least 8 pt, so a small Ferry share still reads past the bar's 6 pt corner.
+                    Rectangle().fill(Palette.ink).frame(width: max(8, proxy.size.width * Double(u.ferry) / total))
                     Rectangle().fill(Palette.mist).frame(width: proxy.size.width * Double(u.other) / total)
                     Rectangle().fill(Palette.fill)
                 }
@@ -474,7 +505,7 @@ struct StorageBar: View {
     private func key(_ color: Color, _ words: String, outlined: Bool = false, link: Bool = false) -> some View {
         HStack(spacing: 6) {
             RoundedRectangle(cornerRadius: 2).fill(color)
-                .overlay { if outlined { RoundedRectangle(cornerRadius: 2).stroke(Palette.mist, lineWidth: 1) } }
+                .overlay { if outlined { RoundedRectangle(cornerRadius: 2).strokeBorder(Palette.mist, lineWidth: 1) } }
                 .frame(width: 9, height: 9)
             Text(words)
             if link { Image(systemName: "arrow.up.forward.square").imageScale(.small) }

@@ -72,6 +72,9 @@ struct RootView: View {
                             Text(token.title)
                         }
                         .tabViewSearchActivation(.searchTabSelection)
+                        // Names and hosts are lower case far more often than not.
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
                 } else {
                     tabs
                 }
@@ -87,8 +90,10 @@ struct RootView: View {
         .removeConfirmation(model: model)
         // The arrival moment: one success haptic when a download finishes, nothing louder.
         .sensoryFeedback(.success, trigger: model.arrivals)
-        // On the root, so sheets and dialogs take Ferry's ink rather than system blue.
-        .tint(Palette.tint)
+        // On the root, so toolbars, sheets and dialogs take Ferry's ink rather than system blue:
+        // white glyphs in dark, as Harbour draws them. A link that should read as one asks for
+        // Palette.tint itself.
+        .tint(Palette.ink)
         .alert("Something went wrong", isPresented: Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {

@@ -54,6 +54,7 @@ struct DetailView: View {
             } header: {
                 Text("Details").textCase(nil).font(.legible(.subheadline, weight: .semibold))
             }
+            .card()
         }
         .listStyle(.insetGrouped)
         // The name sits right under the back button, as Harbour draws it, not a section's gap below.
@@ -361,10 +362,9 @@ struct FinishedView: View {
                 case .deleteFile: removePicks(deleteFile: true)
                 }
             } label: {
-                RoundKey(systemImage: "trash")
+                RoundKey(systemImage: "trash", color: Palette.fault)
             }
             .roundKeyStyle()
-            .tint(Palette.fault)
             .accessibilityLabel("Remove \(picks.count)")
             .disabled(picks.isEmpty)
         }
@@ -450,6 +450,7 @@ struct FinishedView: View {
                 } header: {
                     SectionHeader(title: day.title, count: Summary.count(day.rows))
                 }
+                .card()
             }
         }
         .listStyle(.insetGrouped)

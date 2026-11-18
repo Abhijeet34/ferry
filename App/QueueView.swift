@@ -133,6 +133,7 @@ struct ShortSection: View {
             } header: {
                 SectionHeader(title: title, count: counted ? Summary.count(rows) : "", color: attention ? Palette.fault : Palette.slate)
             }
+            .card()
         }
     }
 }
@@ -149,6 +150,7 @@ struct SectionList: View {
             } header: {
                 Text(Summary.count(rows)).textCase(nil)
             }
+            .card()
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
@@ -189,6 +191,7 @@ struct DownloadRow: View {
     let model: AppModel
     @AppStorage("removeChoice") private var removeChoice = RemoveChoice.ask
     @Environment(\.dynamicTypeSize) private var size
+    @Environment(\.downloadSelection) private var selection
     @Environment(\.downloadPicks) private var picks
     @Environment(\.searchMatch) private var match
 
@@ -230,6 +233,8 @@ struct DownloadRow: View {
                 NavigationLink(value: record.id ?? -1) { label }
                     // Harbour's rows end in their own control or a size, never a chevron.
                     .navigationLinkIndicatorVisibility(.hidden)
+                    // Set here, so the row beside an open detail keeps its selection fill.
+                    .listRowBackground(selection.wrappedValue == record.id ? Palette.selected : Palette.raised)
             }
         }
         .swipeActions(edge: .trailing) {

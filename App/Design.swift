@@ -69,8 +69,26 @@ private struct LegibleKey: Hashable {
 
 /// Byte, speed and time text, one place for every screen.
 enum Format {
+    /// Harbour's sizes: three significant figures, trailing zeros dropped ("483 MB", "1.05 GB",
+    /// "6.2 GB", "57.4 GB"), decimal units as Files counts them. The system style mixed "570.4 MB"
+    /// with "368.96 GB" on one screen.
     static func bytes(_ count: Int64) -> String {
-        count.formatted(.byteCount(style: .file))
+        guard count >= 1000 else { return count == 1 ? "1 byte" : "\(count) bytes" }
+        let units = ["KB", "MB", "GB", "TB", "PB"]
+        var value = Double(count) / 1000
+        var unit = 0
+        while value >= 1000, unit < units.count - 1 {
+            value /= 1000
+            unit += 1
+        }
+        var places = value < 10 ? 2 : value < 100 ? 1 : 0
+        // 999.7 MB would round up to "1,000 MB"; say "1 GB".
+        if (value * pow(10, Double(places))).rounded() / pow(10, Double(places)) >= 1000, unit < units.count - 1 {
+            value /= 1000
+            unit += 1
+            places = 2
+        }
+        return value.formatted(.number.precision(.fractionLength(0...places))) + " " + units[unit]
     }
 
     /// One decimal under 100 MB/s, whole numbers above; the value itself is never rounded away.
@@ -524,6 +542,12 @@ extension LabeledContentStyle where Self == FactStyle {
 }
 
 extension View {
+    /// Harbour's card surface for a section's rows. Unset, a grouped list's rows take the system
+    /// grey, which in dark is not Ferry's navy (#121A23 in the design, about #1C1C1E unset).
+    func card() -> some View {
+        listRowBackground(Palette.raised)
+    }
+
     /// A list of facts: the fact style, whose 8-point insets make Harbour's 44-point rows only
     /// with the list's minimum row height set to match.
     func factList() -> some View {
@@ -535,14 +559,21 @@ extension View {
 /// selection bar. The caller names it for VoiceOver.
 struct RoundKey: View {
     let systemImage: String
+    var color: Color = Palette.ink
+    @Environment(\.isEnabled) private var enabled
 
     var body: some View {
-        Image(systemName: systemImage).font(.system(size: 17, weight: .medium)).frame(width: 52, height: 52)
+        Image(systemName: systemImage)
+            .font(.system(size: 17, weight: .medium))
+            .foregroundStyle(enabled ? color : Palette.slate)
+            .frame(width: 52, height: 52)
     }
 }
 
 extension View {
+    /// The glass drawn at the key's own 52 points: `.buttonStyle(.glass)` padded it to about 65,
+    /// taller than the lit key beside it.
     func roundKeyStyle() -> some View {
-        buttonStyle(.glass).buttonBorderShape(.circle)
+        buttonStyle(.plain).glassEffect(.regular.interactive(), in: Circle())
     }
 }
