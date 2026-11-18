@@ -195,8 +195,9 @@ struct DetailView: View {
                     EmptyView()
                 }
             }
+            // Remove keeps its own width, so the primary action ("Download again") fits on one line.
             Button(role: .destructive) { askToRemove(record) } label: {
-                Text("Remove").frame(maxWidth: .infinity)
+                Text("Remove").frame(maxWidth: size.isAccessibilitySize || record.state == .completed ? .infinity : nil).padding(.horizontal, 8)
             }
             .buttonStyle(.bordered)
             .controlSize(.large)

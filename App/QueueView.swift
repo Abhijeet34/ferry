@@ -73,13 +73,16 @@ private struct QueueHeader: View {
     }
 
     private func rateLine(_ reading: LiveMeter.Reading, waiting: Int) -> Text {
-        var rest = "\(waiting) up next"
+        // Each part only when it says something: no "0 up next" beside the last download.
+        var parts: [String] = []
+        if waiting > 0 { parts.append("\(waiting) up next") }
         if let seconds = reading.secondsLeft, model.queue.allSatisfy({ $0.totalBytes != nil }) {
-            rest += " · done about \(Format.clock(Date().addingTimeInterval(seconds)))"
+            parts.append("done about \(Format.clock(Date().addingTimeInterval(seconds)))")
         }
+        let rest = parts.joined(separator: " · ")
         guard let speed = reading.bytesPerSecond, speed > 0 else { return Text(rest) }
         let rate = Text(Format.speed(speed)).font(.legible(.subheadline, weight: .semibold)).foregroundStyle(Palette.ink)
-        return Text("\(rate) · \(rest)")
+        return rest.isEmpty ? rate : Text("\(rate) · \(rest)")
     }
 }
 
@@ -200,6 +203,7 @@ struct DownloadRow: View {
                 if !size.isAccessibilitySize { Spacer(minLength: 0) }
                 if record.state == .active, let percent = reading.percent {
                     Text("\(percent)%").font(.legible(.subheadline, weight: .medium)).monospacedDigit().contentTransition(.identity)
+                        .foregroundStyle(Palette.ink)
                 }
                 if record.state == .completed, let total = record.totalBytes {
                     Text(Format.bytes(total)).font(.legible(.subheadline)).foregroundStyle(Palette.slate)
@@ -250,6 +254,9 @@ struct DownloadRow: View {
         switch record.state {
         case .active where model.checking[record.id ?? -1] != nil:
             Text("Checking checksum · \(model.checking[record.id ?? -1] ?? 0)%")
+        case .active where reading.received == 0:
+            // Asking the server for the file; "Zero kB" would read as an empty file.
+            Text("Connecting…")
         case .active:
             let total = reading.total.map { " of \(Format.bytes($0))" } ?? ""
             let left = reading.minutesLeft.map { " · \(Format.minutes($0))" } ?? ""
