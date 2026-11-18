@@ -21,7 +21,7 @@ struct EngineTests {
         return Served(server: server, url: try await server.start(), sha256: try Fixtures.sha256(source))
     }
 
-    private func engine(_ store: Store, in dir: URL, retryDelays: [Duration]? = nil, onProgress: @escaping @Sendable (DownloadEngine.Progress) -> Void = { _ in }, freeSpace: (@Sendable (URL) -> Int64?)? = nil) throws -> DownloadEngine {
+    private func engine(_ store: Store, in dir: URL, retryDelays: [Duration]? = nil, onProgress: @escaping @Sendable (DownloadEngine.Progress) -> Void = { _ in }, freeSpace: (@Sendable (URL) -> Int64?)? = nil, saveTarget: (@Sendable () -> DownloadEngine.SaveTarget)? = nil) throws -> DownloadEngine {
         let downloads = dir.appendingPathComponent("Downloads")
         try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
         var options = DownloadEngine.Options()
@@ -30,6 +30,7 @@ struct EngineTests {
         options.checkpointInterval = .milliseconds(20)
         if let retryDelays { options.retryDelays = retryDelays }
         if let freeSpace { options.freeSpace = freeSpace }
+        if let saveTarget { options.saveTarget = saveTarget }
         return DownloadEngine(store: store, directory: downloads, partials: dir.appendingPathComponent("Partials"), options: options, onProgress: onProgress)
     }
 
@@ -110,6 +111,63 @@ struct EngineTests {
         #expect(failed.lastError?.contains("404") == true)
         #expect(try store.download(goodID)?.state == .completed)
         #expect(try visibleFiles(engine) == ["file.bin"])
+    }
+
+    @Test func aFinishedFileGoesToTheOwnersFolderAndTheRecordKeepsIt() async throws {
+        let dir = try Fixtures.tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let chosen = dir.appendingPathComponent("Chosen")
+        try FileManager.default.createDirectory(at: chosen, withIntermediateDirectories: true)
+        let served = try await serve(size: Self.mib, in: dir)
+        defer { served.server.stop() }
+        let store = try Store.inMemory()
+        let id = try #require(try store.add(url: served.url.absoluteString).id)
+        let bookmark = Data("chosen".utf8)
+        let engine = try engine(store, in: dir, saveTarget: { .folder(chosen, bookmark: bookmark) })
+        await engine.start()
+        await engine.idle()
+        let record = try #require(try store.download(id))
+        #expect(record.state == .completed)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: chosen.path) == ["file.bin"])
+        #expect(try Fixtures.sha256(chosen.appendingPathComponent("file.bin")) == served.sha256)
+        #expect(try visibleFiles(engine).isEmpty)
+        #expect(record.folder == bookmark)
+        #expect(!record.folderMissed)
+    }
+
+    @Test func aFolderThatCannotBeFoundSendsTheFileToFerrysFolderAndSaysSo() async throws {
+        let dir = try Fixtures.tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let served = try await serve(size: Self.mib, in: dir)
+        defer { served.server.stop() }
+        let store = try Store.inMemory()
+        let id = try #require(try store.add(url: served.url.absoluteString).id)
+        let engine = try engine(store, in: dir, saveTarget: { .unavailable })
+        await engine.start()
+        await engine.idle()
+        let record = try #require(try store.download(id))
+        #expect(record.state == .completed)
+        #expect(try visibleFiles(engine) == ["file.bin"])
+        #expect(record.folder == nil)
+        #expect(record.folderMissed)
+    }
+
+    @Test func aFolderThatRefusesTheFileSendsItToFerrysFolderAndSaysSo() async throws {
+        let dir = try Fixtures.tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let served = try await serve(size: Self.mib, in: dir)
+        defer { served.server.stop() }
+        let store = try Store.inMemory()
+        let id = try #require(try store.add(url: served.url.absoluteString).id)
+        // Resolved, but deleted before the file finished, as a folder removed in Files would be.
+        let gone = dir.appendingPathComponent("Gone")
+        let engine = try engine(store, in: dir, saveTarget: { .folder(gone, bookmark: Data("gone".utf8)) })
+        await engine.start()
+        await engine.idle()
+        let record = try #require(try store.download(id))
+        #expect(record.state == .completed)
+        #expect(try Fixtures.sha256(engine.directory.appendingPathComponent("file.bin")) == served.sha256)
+        #expect(record.folderMissed)
     }
 
     @Test func aSecondFileWithTheSameNameIsNumberedNotOverwritten() async throws {

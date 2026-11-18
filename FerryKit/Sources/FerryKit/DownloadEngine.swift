@@ -28,7 +28,20 @@ public actor DownloadEngine {
             try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage
         }
 
+        /// Where a finished file goes, asked each time one finishes so a change applies at once.
+        public var saveTarget: @Sendable () -> SaveTarget = { .ferry }
+
         public init() {}
+    }
+
+    /// Where the owner wants finished files.
+    public enum SaveTarget: Sendable {
+        /// Ferry's own folder, `directory`.
+        case ferry
+        /// A folder the owner picked, resolved from `bookmark`, which the record keeps.
+        case folder(URL, bookmark: Data)
+        /// A folder was picked but cannot be found now, such as a drive that was unplugged.
+        case unavailable
     }
 
     private let store: Store
@@ -101,14 +114,16 @@ public actor DownloadEngine {
               record.lastError?.contains("checksumMismatch") == true else {
             throw DownloadError.checksumNotMismatched
         }
-        let final = try moveToFinalName(partialFile(for: id), preferred: record.fileName ?? FileName.fallback)
+        let placed = try place(partialFile(for: id), preferred: record.fileName ?? FileName.fallback)
         try store.replaceSegments([], for: id)
         try store.update(id) {
             $0.state = .completed
             $0.finishedAt = Date()
-            $0.fileName = final
+            $0.fileName = placed.name
+            $0.folder = placed.folder
+            $0.folderMissed = placed.missed
         }
-        return final
+        return placed.name
     }
 
     private nonisolated func removePartial(_ id: Int64) throws {
@@ -292,12 +307,14 @@ public actor DownloadEngine {
             if stopping { download.cancel() }
             let stats = try await download.run()
             current = nil
-            let final = try moveToFinalName(partialFile(for: id), preferred: fileName ?? FileName.fallback)
+            let placed = try place(partialFile(for: id), preferred: fileName ?? FileName.fallback)
             try store.replaceSegments([], for: id)
             try store.update(id) {
                 $0.state = .completed
                 $0.finishedAt = Date()
-                $0.fileName = final
+                $0.fileName = placed.name
+                $0.folder = placed.folder
+                $0.folderMissed = placed.missed
                 $0.receivedBytes = stats.bytes
                 $0.totalBytes = stats.bytes
                 $0.retryAt = nil
@@ -333,15 +350,36 @@ public actor DownloadEngine {
         }
     }
 
+    /// Moves a finished file into the owner's folder, or into `directory` when there is none or
+    /// it cannot take the file; a finished download is never lost to a missing folder.
+    private func place(_ source: URL, preferred: String) throws -> (name: String, folder: Data?, missed: Bool) {
+        switch options.saveTarget() {
+        case .ferry:
+            return (try moveToFinalName(source, preferred: preferred, in: directory), nil, false)
+        case .unavailable:
+            onEvent("save-folder-unavailable")
+            return (try moveToFinalName(source, preferred: preferred, in: directory), nil, true)
+        case let .folder(url, bookmark):
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            do {
+                return (try moveToFinalName(source, preferred: preferred, in: url), bookmark, false)
+            } catch {
+                onEvent("save-folder-failed \(error)")
+                return (try moveToFinalName(source, preferred: preferred, in: directory), nil, true)
+            }
+        }
+    }
+
     /// Moves a finished file to `preferred`, or `preferred 2.ext`, `preferred 3.ext` and so on
     /// when the name is taken, so a new download never overwrites an older one.
-    private func moveToFinalName(_ source: URL, preferred: String) throws -> String {
+    private func moveToFinalName(_ source: URL, preferred: String, in folder: URL) throws -> String {
         let stem = (preferred as NSString).deletingPathExtension
         let ext = (preferred as NSString).pathExtension
         var attempt = 1
         while true {
             let name = attempt == 1 ? preferred : "\(stem) \(attempt)" + (ext.isEmpty ? "" : ".\(ext)")
-            let target = directory.appending(path: name)
+            let target = folder.appending(path: name)
             do {
                 try FileManager.default.moveItem(at: source, to: target)
                 return name

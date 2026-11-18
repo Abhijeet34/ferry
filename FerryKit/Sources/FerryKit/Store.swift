@@ -36,6 +36,10 @@ public struct DownloadRecord: Codable, Sendable, Equatable, Identifiable, Fetcha
     public var retryAt: Date? = nil
     /// Automatic retries in a row since the download last made progress or the owner acted.
     public var autoRetries: Int = 0
+    /// A bookmark to the owner's folder the file was saved in; nil means Ferry's own folder.
+    public var folder: Data? = nil
+    /// The owner's folder could not be used when the file finished, so it went to Ferry's.
+    public var folderMissed: Bool = false
 
     public mutating func didInsert(_ inserted: InsertionSuccess) {
         id = inserted.rowID
@@ -203,6 +207,12 @@ public final class Store: Sendable {
             try db.alter(table: "download") { t in
                 t.add(column: "retryAt", .datetime)
                 t.add(column: "autoRetries", .integer).notNull().defaults(to: 0)
+            }
+        }
+        migrator.registerMigration("v6") { db in
+            try db.alter(table: "download") { t in
+                t.add(column: "folder", .blob)
+                t.add(column: "folderMissed", .boolean).notNull().defaults(to: false)
             }
         }
         return migrator
