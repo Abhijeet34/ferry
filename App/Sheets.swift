@@ -352,10 +352,19 @@ struct AboutView: View {
                 .listRowBackground(Color.clear)
             }
             Section {
-                NavigationLink { LicencesView() } label: {
-                    LabeledContent("Open-source licences", value: "GRDB")
+                // One short notice: it opens in place rather than on a page of its own.
+                DisclosureGroup {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("GRDB.swift").font(.legible(.subheadline, weight: .medium)).foregroundStyle(Palette.ink)
+                        Text("Copyright (C) 2015-2025 Gwendal Roué. Released under the MIT License.")
+                            .font(.legible(.footnote))
+                            .foregroundStyle(Palette.slate)
+                    }
+                    .padding(.vertical, 4)
+                } label: {
+                    Text("Open-source licences").font(.legible(.subheadline)).foregroundStyle(Palette.slate)
                 }
-                .accessibilityLabel("Open-source licences")
+                .tint(Palette.slate)
             }
         }
         .labeledContentStyle(.fact)
@@ -363,17 +372,6 @@ struct AboutView: View {
         .background(Palette.ground)
         .navigationTitle("About")
         .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
-struct LicencesView: View {
-    var body: some View {
-        List {
-            Section("GRDB.swift") {
-                Text("Copyright (C) 2015-2025 Gwendal Roué. Released under the MIT License.").font(.legible(.footnote))
-            }
-        }
-        .navigationTitle("Licences")
     }
 }
 

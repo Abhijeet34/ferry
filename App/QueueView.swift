@@ -231,13 +231,17 @@ struct DownloadRow: View {
         }
         .swipeActions(edge: .leading) { stateAction }
         .contextMenu {
-            stateAction
-            if let url = URL(string: record.url) {
-                Button("Copy link", systemImage: "doc.on.doc") { UIPasteboard.general.url = url }
-                ShareLink("Share link", item: url)
+            // The list's pale selection tint would otherwise colour these icons at about 1.2:1.
+            Group {
+                stateAction
+                if let url = URL(string: record.url) {
+                    Button("Copy link", systemImage: "doc.on.doc") { UIPasteboard.general.url = url }
+                    ShareLink("Share link", item: url)
+                }
+                Divider()
+                Button("Remove…", systemImage: "trash", role: .destructive) { askToRemove() }
             }
-            Divider()
-            Button("Remove…", systemImage: "trash", role: .destructive) { askToRemove() }
+            .tint(Palette.ink)
         }
     }
 
