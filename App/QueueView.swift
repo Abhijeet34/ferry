@@ -408,7 +408,7 @@ extension View {
         return confirmSheet(
             "Remove \(record?.displayName ?? "this download")?",
             isPresented: shown,
-            message: finished ? "\(size) is in the Ferry folder. A deleted file goes to no bin." : "What has arrived so far is deleted.",
+            message: finished ? "\(size) is in the \(SaveFolder.name(of: record?.folder)) folder. A deleted file goes to no bin." : "What has arrived so far is deleted.",
             footnote: finished ? "Change what Remove does in Settings." : nil,
             choices: finished
                 ? [ConfirmChoice(title: "Remove download and file", role: .destructive) { model.remove(id, deleteFile: true) },

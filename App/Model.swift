@@ -180,7 +180,8 @@ final class AppModel {
 
     func fileURL(for record: DownloadRecord) -> URL? {
         guard record.state == .completed, let name = record.fileName else { return nil }
-        return URL.documentsDirectory.appending(path: name)
+        guard let bookmark = record.folder else { return URL.documentsDirectory.appending(path: name) }
+        return SaveFolder.open(bookmark)?.appending(path: name)
     }
 
     /// One beat: sample the running download, then re-read, so values change together.

@@ -20,7 +20,7 @@ final class FerryUITests: XCTestCase {
             "/big/Archive-Photos-2025.zip?mb=900",
             "/big/SF-Symbols-8.dmg?mb=210",
         ].map { "\"\(server)\($0)\"" }
-        app.launchArguments = ["-ferryReset", "YES", "-ferryAdd", "(\(links.joined(separator: ",")))", "-removeChoice", "ask"]
+        app.launchArguments = ["-ferryReset", "YES", "-ferryAdd", "(\(links.joined(separator: ",")))", "-removeChoice", "ask", "-saveFolderAsked", "YES"]
     }
 
     private func launch(_ extra: [String] = []) {
@@ -143,6 +143,28 @@ final class FerryUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["IMG_4410.HEIC"].waitForExistence(timeout: 5), "Undo did not bring the row back")
     }
 
+    /// On first launch Ferry asks once where downloads go, and the answer outlives a relaunch.
+    func testTheFolderQuestionIsAskedOnceOnFirstLaunch() {
+        app.launchArguments = ["-ferryReset", "YES", "-removeChoice", "ask"]
+        app.launch()
+        let ferrys = app.buttons["Use Ferry's folder"]
+        XCTAssertTrue(app.staticTexts["Where should downloads go?"].waitForExistence(timeout: 10), "the first launch did not ask")
+        XCTAssertTrue(app.buttons["Choose a folder…"].exists)
+        shot("first-run-folder")
+        ferrys.tap()
+        XCTAssertTrue(ferrys.waitForNonExistence(timeout: 5), "the question stayed after an answer")
+
+        app.terminate()
+        app.launchArguments = ["-removeChoice", "ask"]
+        app.launch()
+        XCTAssertTrue(app.buttons["Settings"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.staticTexts["Where should downloads go?"].waitForExistence(timeout: 3), "the question came back after a relaunch")
+        app.buttons["Settings"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Save to"].waitForExistence(timeout: 5), "Settings has no Save to row")
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Ferry'")).firstMatch.exists, "Save to does not name Ferry's folder")
+        shot("settings-save-to")
+    }
+
     /// A link from another app lands in the Add sheet, checked and waiting for Download, and is
     /// not queued until the owner says so.
     func testALinkFromAnotherAppOpensInAdd() {
@@ -245,7 +267,7 @@ final class FerryUITests: XCTestCase {
     }
 
     func testAChecksumMismatchOffersDownloadAgainAndKeepAnywayBehindAConfirmation() {
-        app.launchArguments = ["-ferryReset", "YES", "-ferryAddMismatch", "\(server)/small/Disk-Image.dmg?mb=3", "-removeChoice", "ask"]
+        app.launchArguments = ["-ferryReset", "YES", "-ferryAddMismatch", "\(server)/small/Disk-Image.dmg?mb=3", "-removeChoice", "ask", "-saveFolderAsked", "YES"]
         app.launch()
         let row = app.staticTexts["Disk-Image.dmg"]
         XCTAssertTrue(row.waitForExistence(timeout: 20))
@@ -272,7 +294,7 @@ final class FerryUITests: XCTestCase {
     func testAServerThatIsDownWaitsInUpNextInsteadOfFailing() {
         // Nothing listens on this port, so every connection is refused, as with a server that is down.
         let down = "http://127.0.0.1:8799"
-        app.launchArguments = ["-ferryReset", "YES", "-ferryAdd", "(\"\(down)/a/Backup-1.zip\",\"\(down)/a/Backup-2.zip\")", "-removeChoice", "ask"]
+        app.launchArguments = ["-ferryReset", "YES", "-ferryAdd", "(\"\(down)/a/Backup-1.zip\",\"\(down)/a/Backup-2.zip\")", "-removeChoice", "ask", "-saveFolderAsked", "YES"]
         app.launch()
         XCTAssertTrue(app.staticTexts["Backup-1.zip"].waitForExistence(timeout: 20))
         let waiting = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Server not answering'")).firstMatch
@@ -284,7 +306,7 @@ final class FerryUITests: XCTestCase {
 
     func testAFileTooBigForTheDiskStopsAndSaysHowMuchRoomItNeeds() {
         // The disk reports 1 MB free, so the 420 MB file stops before any of it is fetched.
-        app.launchArguments = ["-ferryReset", "YES", "-ferryFreeSpace", "1000000", "-ferryAdd", "(\"\(server)/big/Blender-5.2-macos.dmg?mb=420\")", "-removeChoice", "ask"]
+        app.launchArguments = ["-ferryReset", "YES", "-ferryFreeSpace", "1000000", "-ferryAdd", "(\"\(server)/big/Blender-5.2-macos.dmg?mb=420\")", "-removeChoice", "ask", "-saveFolderAsked", "YES"]
         app.launch()
         XCTAssertTrue(app.staticTexts["Needs attention"].waitForExistence(timeout: 20), "a file too big for the disk did not stop")
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Needs ' AND label ENDSWITH ' more space'")).firstMatch.exists)
@@ -298,7 +320,7 @@ final class FerryUITests: XCTestCase {
 
     func testTheMonthHeaderJumpsToAnOlderMonth() {
         // 400 downloads, one every 5 hours, reach back about 83 days, across three or four months.
-        app.launchArguments = ["-ferryReset", "YES", "-ferrySeedFinished", "400", "-removeChoice", "ask"]
+        app.launchArguments = ["-ferryReset", "YES", "-ferrySeedFinished", "400", "-removeChoice", "ask", "-saveFolderAsked", "YES"]
         app.launch()
         tab("Finished")
         XCTAssertTrue(app.staticTexts["Archive-00000.zip"].waitForExistence(timeout: 20))
@@ -323,7 +345,7 @@ final class FerryUITests: XCTestCase {
     }
 
     func testSelectRemovesSeveralAndOneUndoBringsThemBack() {
-        app.launchArguments = ["-ferryReset", "YES", "-ferrySeedFinished", "5", "-removeChoice", "ask"]
+        app.launchArguments = ["-ferryReset", "YES", "-ferrySeedFinished", "5", "-removeChoice", "ask", "-saveFolderAsked", "YES"]
         app.launch()
         tab("Finished")
         XCTAssertTrue(app.staticTexts["Archive-00000.zip"].waitForExistence(timeout: 20))
@@ -446,7 +468,7 @@ final class FerryUITests: XCTestCase {
     /// PLAN.md Phase 3a item 2: rows scrolled under the tab bar stay behind the system scroll-edge
     /// effect, so the tab names stay readable; the screenshot is the check.
     func testRowsScrolledUnderTheTabBarLeaveItsNamesReadable() {
-        app.launchArguments = ["-ferryReset", "YES", "-ferrySeedFinished", "60", "-removeChoice", "ask"]
+        app.launchArguments = ["-ferryReset", "YES", "-ferrySeedFinished", "60", "-removeChoice", "ask", "-saveFolderAsked", "YES"]
         app.launch()
         tab("Finished")
         XCTAssertTrue(app.staticTexts["Archive-00000.zip"].waitForExistence(timeout: 20))
@@ -458,7 +480,7 @@ final class FerryUITests: XCTestCase {
     /// A finished file's "Arrived" check is decoration: its symbol describes itself as "Selected",
     /// which VoiceOver would read as a selection state.
     func testTheArrivedCheckIsNotReadAsSelected() {
-        app.launchArguments = ["-ferryReset", "YES", "-ferrySeedFinished", "3", "-removeChoice", "ask"]
+        app.launchArguments = ["-ferryReset", "YES", "-ferrySeedFinished", "3", "-removeChoice", "ask", "-saveFolderAsked", "YES"]
         app.launch()
         tab("Finished")
         XCTAssertTrue(app.staticTexts["Archive-00001.zip"].waitForExistence(timeout: 20))

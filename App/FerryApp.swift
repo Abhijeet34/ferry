@@ -53,6 +53,7 @@ struct RootView: View {
     @State private var searchTokens: [FilterToken] = []
     /// A link another app sent; the Add sheet checks it and the owner decides.
     @State private var incoming: String?
+    @AppStorage(SaveFolder.askedKey) private var askedSaveFolder = false
 
     /// With fewer than two downloads there is nothing to search, so no search button.
     private var canSearch: Bool { model.queue.count + model.finished.count >= 2 }
@@ -96,9 +97,16 @@ struct RootView: View {
             guard let link = Self.link(from: url) else { return }
             settings = false
             incoming = link
-            adding = true
+            if askedSaveFolder { adding = true }
         }
         .sheet(isPresented: $settings) { SettingsSheet(model: model) }
+        // Asked once, on first launch; a link that arrived meanwhile opens once it is answered.
+        .sheet(isPresented: Binding(get: { !askedSaveFolder && model.failure == nil }, set: { _ in })) {
+            SaveFolderQuestion {
+                askedSaveFolder = true
+                if incoming != nil { adding = true }
+            }
+        }
         .removeConfirmation(model: model)
         // The arrival moment: one success haptic when a download finishes, nothing louder.
         .sensoryFeedback(.success, trigger: model.arrivals)

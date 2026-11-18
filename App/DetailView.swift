@@ -14,6 +14,11 @@ struct DetailView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var size
 
+    /// The folder this download's file was saved in, for Saved in.
+    private var savedFolder: URL {
+        model.download(id)?.folder.flatMap(SaveFolder.open) ?? .documentsDirectory
+    }
+
     var body: some View {
         Group {
             if let record = model.download(id) {
@@ -27,7 +32,7 @@ struct DetailView: View {
         // A pushed screen has its own bottom bar; Harbour hides the tabs under it.
         .toolbar(.hidden, for: .tabBar)
         .quickLookPreview($preview)
-        .ferryFolder(isPresented: $showsFolder)
+        .ferryFolder(savedFolder, isPresented: $showsFolder)
         .onChange(of: model.pendingRemoval?.ids) { _, removing in
             if removing?.contains(id) == true { dismiss() }
         }
@@ -169,10 +174,15 @@ struct DetailView: View {
         if record.state == .completed {
             LabeledContent("Saved in") {
                 Button { showsFolder = true } label: {
-                    Label("Ferry", systemImage: "folder")
+                    Label(SaveFolder.name(of: record.folder), systemImage: "folder")
                         .labelStyle(TrailingIcon())
                 }
-                .accessibilityHint("Shows Ferry's folder")
+                .accessibilityHint("Shows the folder")
+            }
+            if record.folderMissed {
+                Text("Your folder could not be reached when this finished, so it is in Ferry's folder.")
+                    .font(.legible(.footnote))
+                    .foregroundStyle(Palette.slate)
             }
             // A file kept anyway finished when the owner chose, not when its bytes arrived.
             if !record.checksumMismatch, let started = record.startedAt, let finished = record.finishedAt, let total = record.totalBytes {

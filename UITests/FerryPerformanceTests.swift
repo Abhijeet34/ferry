@@ -9,7 +9,7 @@ final class FerryPerformanceTests: XCTestCase {
     func testScrollingTwentyThousandFinishedDownloads() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["FERRY_PERF"] == "1", "device measurement; set FERRY_PERF=1")
         let app = XCUIApplication()
-        app.launchArguments = ["-ferryReset", "YES", "-ferrySeedFinished", "20000", "-removeChoice", "ask"]
+        app.launchArguments = ["-ferryReset", "YES", "-ferrySeedFinished", "20000", "-removeChoice", "ask", "-saveFolderAsked", "YES"]
         app.launch()
         app.buttons["Finished"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts["Archive-00000.zip"].waitForExistence(timeout: 60))
@@ -30,7 +30,7 @@ final class FerryPerformanceTests: XCTestCase {
     func testSearchAndFirstPageOverTwentyThousand() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["FERRY_PERF"] == "1", "device measurement; set FERRY_PERF=1")
         let app = XCUIApplication()
-        app.launchArguments = ["-ferryReset", "YES", "-ferrySeedFinished", "20000", "-removeChoice", "ask"]
+        app.launchArguments = ["-ferryReset", "YES", "-ferrySeedFinished", "20000", "-removeChoice", "ask", "-saveFolderAsked", "YES"]
         app.launch()
         XCTAssertTrue(app.buttons["Finished"].firstMatch.waitForExistence(timeout: 60))
         let metrics = ["search", "firstPage"].map { XCTOSSignpostMetric(subsystem: "com.halderworks.ferry", category: "perf", name: $0) }

@@ -385,6 +385,10 @@ struct SettingsSheet: View {
                         .listRowBackground(Color.clear)
                         .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
                 }
+                Section("Downloads") {
+                    SaveFolderRow()
+                }
+                .card()
                 Section("Removing") {
                     Picker("When you remove a download", selection: $removeChoice) {
                         ForEach(RemoveChoice.allCases) { Text($0.title).tag($0) }

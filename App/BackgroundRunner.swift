@@ -53,6 +53,7 @@ final class BackgroundRunner {
         let latest = self.latest
         let logRelay = LogRelay()
         var options = DownloadEngine.Options()
+        options.saveTarget = { SaveFolder.target() }
         // `-ferryFreeSpace N` pretends the disk has N bytes free, for the space-wait UI test.
         if let free = UserDefaults.standard.object(forKey: "ferryFreeSpace") as? Int64 ?? (UserDefaults.standard.string(forKey: "ferryFreeSpace")).flatMap(Int64.init) {
             options.freeSpace = { _ in free }
@@ -184,6 +185,10 @@ final class BackgroundRunner {
     }
 
     private func reset() {
+        // As a fresh install: the first-run folder question comes back. Files already saved in
+        // an owner's folder are theirs and stay.
+        UserDefaults.standard.removeObject(forKey: SaveFolder.bookmarkKey)
+        UserDefaults.standard.removeObject(forKey: SaveFolder.askedKey)
         for record in (try? store.downloads()) ?? [] {
             guard let id = record.id else { continue }
             // Best effort: a file that is already gone is the state we want.

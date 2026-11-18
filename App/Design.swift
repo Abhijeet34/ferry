@@ -499,26 +499,32 @@ struct FolderBrowser: UIViewControllerRepresentable {
         init(open: @escaping (URL) -> Void) { self.open = open }
 
         func documentPicker(_ picker: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            if let first = urls.first { open(first) }
+            // Held while Ferry runs: Quick Look reads the file after this returns, and a file in
+            // a folder outside Ferry is readable only with its access started.
+            if let first = urls.first {
+                _ = first.startAccessingSecurityScopedResource()
+                open(first)
+            }
         }
     }
 }
 
 extension View {
-    /// Shows Ferry's folder while `isPresented`, and previews the file picked there.
-    func ferryFolder(isPresented: Binding<Bool>) -> some View {
-        modifier(FerryFolderSheet(isPresented: isPresented))
+    /// Shows `folder`, Ferry's own by default, while `isPresented`, and previews the file picked there.
+    func ferryFolder(_ folder: URL = .documentsDirectory, isPresented: Binding<Bool>) -> some View {
+        modifier(FerryFolderSheet(folder: folder, isPresented: isPresented))
     }
 }
 
 private struct FerryFolderSheet: ViewModifier {
+    let folder: URL
     @Binding var isPresented: Bool
     @State private var preview: URL?
 
     func body(content: Content) -> some View {
         content
             .sheet(isPresented: $isPresented) {
-                FolderBrowser { picked in
+                FolderBrowser(folder: folder) { picked in
                     isPresented = false
                     preview = picked
                 }
