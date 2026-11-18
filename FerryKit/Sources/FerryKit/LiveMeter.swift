@@ -29,6 +29,7 @@ public struct LiveMeter: Sendable {
 
     public static let speedWindow: Double = 2
     public static let estimateWindow: Double = 30
+    public static let resumeGap: Double = 5
 
     private var samples: [(time: Double, bytes: Int64)] = []
     private var total: Int64?
@@ -42,6 +43,9 @@ public struct LiveMeter: Sendable {
         if let total { self.total = total }
         // A restart from zero (the server's file changed) makes earlier samples meaningless.
         if let last = samples.last, received < last.bytes { samples.removeAll() }
+        // Readings come every second while a download runs; a longer silence means it was not
+        // running (no network, paused), and that idle stretch is not its pace.
+        if let last = samples.last, time - last.time > Self.resumeGap { samples.removeAll() }
         samples.append((time, received))
         samples.removeAll { time - $0.time > Self.estimateWindow }
     }
