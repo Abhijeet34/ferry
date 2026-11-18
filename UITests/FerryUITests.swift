@@ -143,6 +143,22 @@ final class FerryUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["IMG_4410.HEIC"].waitForExistence(timeout: 5), "Undo did not bring the row back")
     }
 
+    /// A link from another app lands in the Add sheet, checked and waiting for Download, and is
+    /// not queued until the owner says so.
+    func testALinkFromAnotherAppOpensInAdd() {
+        launch()
+        var parts = URLComponents(string: "ferry://add")!
+        parts.queryItems = [URLQueryItem(name: "url", value: "\(server)/small/From-Elsewhere.pdf?mb=1")]
+        app.open(parts.url!)
+        XCTAssertTrue(app.buttons["Download 1 MB"].waitForExistence(timeout: 10), "a ferry:// link did not open in Add")
+        XCTAssertTrue(app.buttons["Show all 4"].exists, "the link was queued before the owner chose")
+        app.buttons["Download 1 MB"].tap()
+        XCTAssertTrue(app.buttons["Show all 5"].waitForExistence(timeout: 5), "the link was not queued")
+
+        app.open(URL(string: "magnet:?xt=urn:btih:dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c&dn=Field-Guide")!)
+        XCTAssertTrue(app.staticTexts["Torrents and magnet links arrive with the torrent engine."].waitForExistence(timeout: 10), "a magnet link did not open in Add")
+    }
+
     func testAddChecksTheLinkThenDownloads() {
         launch()
         app.buttons["Add"].firstMatch.tap()

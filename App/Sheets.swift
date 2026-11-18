@@ -112,6 +112,8 @@ struct FilterToken: Identifiable, Hashable {
 /// New download: paste or type a link, see what the server says, then download.
 struct AddSheet: View {
     let model: AppModel
+    /// A link sent from another app, which takes the place of the clipboard.
+    var incoming: String?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @State private var link = ""
@@ -279,8 +281,11 @@ struct AddSheet: View {
                 }
             }
             .onChange(of: link) { _, new in check(new) }
+            .onChange(of: incoming) { _, new in if let new { link = new } }
             .onAppear {
-                if link.isEmpty, UIPasteboard.general.hasURLs, let urls = UIPasteboard.general.urls {
+                if let incoming {
+                    link = incoming
+                } else if link.isEmpty, UIPasteboard.general.hasURLs, let urls = UIPasteboard.general.urls {
                     link = urls.map(\.absoluteString).joined(separator: " ")
                 }
             }

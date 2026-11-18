@@ -51,6 +51,8 @@ struct RootView: View {
     @State private var tab = AppTab.queue
     @State private var searchText = ""
     @State private var searchTokens: [FilterToken] = []
+    /// A link another app sent; the Add sheet checks it and the owner decides.
+    @State private var incoming: String?
 
     /// With fewer than two downloads there is nothing to search, so no search button.
     private var canSearch: Bool { model.queue.count + model.finished.count >= 2 }
@@ -85,7 +87,17 @@ struct RootView: View {
         }
         .motion(Motion.state, value: model.pendingRemoval?.ids)
         // Harbour's floating sheet: half height over the queue, full height when the keyboard needs it.
-        .sheet(isPresented: $adding) { AddSheet(model: model).presentationDetents([.medium, .large]) }
+        .sheet(isPresented: $adding, onDismiss: { incoming = nil }) {
+            AddSheet(model: model, incoming: incoming).presentationDetents([.medium, .large])
+        }
+        // Nothing is queued without the owner: the link lands in the Add sheet, which checks it
+        // and offers Download, and Store.add stays the only gate (AGENTS.md).
+        .onOpenURL { url in
+            guard let link = Self.link(from: url) else { return }
+            settings = false
+            incoming = link
+            adding = true
+        }
         .sheet(isPresented: $settings) { SettingsSheet(model: model) }
         .removeConfirmation(model: model)
         // The arrival moment: one success haptic when a download finishes, nothing louder.
@@ -98,6 +110,18 @@ struct RootView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(model.notice ?? "")
+        }
+    }
+
+    /// The link inside an opened URL: a magnet as it is, or `ferry://add?url=<link>` from a
+    /// Shortcut or bookmarklet. Anything else is not a download.
+    static func link(from url: URL) -> String? {
+        switch url.scheme?.lowercased() {
+        case "magnet": return url.absoluteString
+        case "ferry":
+            guard url.host() == "add" else { return nil }
+            return URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "url" }?.value
+        default: return nil
         }
     }
 
