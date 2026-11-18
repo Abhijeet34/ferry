@@ -39,8 +39,8 @@ final class FerryUITests: XCTestCase {
         return element.exists
     }
 
-    private func shot(_ name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
+    private func shot(_ name: String, of other: XCUIApplication? = nil) {
+        let attachment = XCTAttachment(screenshot: (other ?? app).screenshot())
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
@@ -141,6 +141,34 @@ final class FerryUITests: XCTestCase {
         shot("undo")
         undo.tap()
         XCTAssertTrue(app.staticTexts["IMG_4410.HEIC"].waitForExistence(timeout: 5), "Undo did not bring the row back")
+    }
+
+    /// Share → Ferry from a browser: press and hold a download link in Safari, Share, Ferry. The
+    /// extension checks the link and Download queues it (Harbour frame 53). Ferry leaves its own
+    /// extension out of its own share sheet, so Safari it is.
+    func testSharingALinkFromSafariChecksItAndQueuesIt() {
+        launch()
+        let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
+        safari.open(URL(string: "\(server)/page")!)
+        let link = safari.links["Shared-Report.pdf"]
+        XCTAssertTrue(link.waitForExistence(timeout: 20), "Safari did not show the page")
+        link.press(forDuration: 1.5)
+        safari.buttons["Share…"].firstMatch.tap()
+        let ferry = safari.cells["Ferry"].firstMatch
+        XCTAssertTrue(ferry.waitForExistence(timeout: 10), "Ferry is not in Safari's share sheet")
+        ferry.tap()
+        let download = safari.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Download'")).firstMatch
+        XCTAssertTrue(download.waitForExistence(timeout: 15), "the shared link was not checked")
+        XCTAssertTrue(safari.staticTexts["Shared-Report.pdf"].exists, "the file's name is not shown")
+        XCTAssertTrue(download.label.contains("1 MB"), "Download does not say the size")
+        shot("share-ready", of: safari)
+        download.tap()
+        XCTAssertTrue(safari.staticTexts["In Ferry's queue"].waitForExistence(timeout: 5), "Download did not queue the link")
+        shot("share-added", of: safari)
+        safari.buttons["Done"].firstMatch.tap()
+
+        app.activate()
+        XCTAssertTrue(app.buttons["Show all 5"].waitForExistence(timeout: 10), "Ferry did not find the shared link in its queue")
     }
 
     /// On first launch Ferry asks once where downloads go, and the answer outlives a relaunch.

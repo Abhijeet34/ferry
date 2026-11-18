@@ -8,17 +8,25 @@
 
 /* Begin PBXBuildFile section */
 		A10000000000000000000001 /* FerryKit in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000002 /* FerryKit */; };
+		A100000000000000000000BA /* FerryKit in Frameworks */ = {isa = PBXBuildFile; productRef = A100000000000000000000B9 /* FerryKit */; };
+		A100000000000000000000BB /* Design.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100000000000000000000BC /* Design.swift */; };
+		A100000000000000000000BD /* Fault.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100000000000000000000BE /* Fault.swift */; };
+		A100000000000000000000BF /* FerryShare.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = A100000000000000000000B0 /* FerryShare.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		A10000000000000000000010 /* Ferry.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Ferry.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A10000000000000000000011 /* Ferry.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Config/Ferry.entitlements; sourceTree = "<group>"; };
 		A10000000000000000000012 /* FerryUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = FerryUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		A100000000000000000000B0 /* FerryShare.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = FerryShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		A100000000000000000000BC /* Design.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/Design.swift; sourceTree = "<group>"; };
+		A100000000000000000000BE /* Fault.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = App/Fault.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		A10000000000000000000020 /* App */ = {isa = PBXFileSystemSynchronizedRootGroup; path = App; sourceTree = "<group>"; };
 		A10000000000000000000021 /* UITests */ = {isa = PBXFileSystemSynchronizedRootGroup; path = UITests; sourceTree = "<group>"; };
+		A100000000000000000000B1 /* Share */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Share; sourceTree = "<group>"; };
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXContainerItemProxy section */
@@ -29,7 +37,28 @@
 			remoteGlobalIDString = A10000000000000000000050;
 			remoteInfo = Ferry;
 		};
+		A100000000000000000000C1 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A10000000000000000000060 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A100000000000000000000B2;
+			remoteInfo = FerryShare;
+		};
 /* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		A100000000000000000000C0 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				A100000000000000000000BF /* FerryShare.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFrameworksBuildPhase section */
 		A10000000000000000000030 /* Frameworks */ = {
@@ -47,6 +76,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A100000000000000000000B4 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A100000000000000000000BA /* FerryKit in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -55,7 +92,10 @@
 			children = (
 				A10000000000000000000020 /* App */,
 				A10000000000000000000021 /* UITests */,
+				A100000000000000000000B1 /* Share */,
 				A10000000000000000000011 /* Ferry.entitlements */,
+				A100000000000000000000BC /* Design.swift */,
+				A100000000000000000000BE /* Fault.swift */,
 				A10000000000000000000041 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -65,6 +105,7 @@
 			children = (
 				A10000000000000000000010 /* Ferry.app */,
 				A10000000000000000000012 /* FerryUITests.xctest */,
+				A100000000000000000000B0 /* FerryShare.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -79,10 +120,12 @@
 				A10000000000000000000051 /* Sources */,
 				A10000000000000000000030 /* Frameworks */,
 				A10000000000000000000052 /* Resources */,
+				A100000000000000000000C0 /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				A100000000000000000000C2 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				A10000000000000000000020 /* App */,
@@ -115,6 +158,29 @@
 			productName = FerryUITests;
 			productReference = A10000000000000000000012 /* FerryUITests.xctest */;
 			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+		A100000000000000000000B2 /* FerryShare */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A100000000000000000000B6 /* Build configuration list for PBXNativeTarget "FerryShare" */;
+			buildPhases = (
+				A100000000000000000000B3 /* Sources */,
+				A100000000000000000000B4 /* Frameworks */,
+				A100000000000000000000B5 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				A100000000000000000000B1 /* Share */,
+			);
+			name = FerryShare;
+			packageProductDependencies = (
+				A100000000000000000000B9 /* FerryKit */,
+			);
+			productName = FerryShare;
+			productReference = A100000000000000000000B0 /* FerryShare.appex */;
+			productType = "com.apple.product-type.app-extension";
 		};
 /* End PBXNativeTarget section */
 
@@ -150,6 +216,7 @@
 			targets = (
 				A10000000000000000000050 /* App */,
 				A10000000000000000000053 /* FerryUITests */,
+				A100000000000000000000B2 /* FerryShare */,
 			);
 		};
 /* End PBXProject section */
@@ -163,6 +230,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		A10000000000000000000056 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A100000000000000000000B5 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -186,6 +260,15 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A100000000000000000000B3 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A100000000000000000000BB /* Design.swift in Sources */,
+				A100000000000000000000BD /* Fault.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -193,6 +276,11 @@
 			isa = PBXTargetDependency;
 			target = A10000000000000000000050 /* App */;
 			targetProxy = A10000000000000000000090 /* PBXContainerItemProxy */;
+		};
+		A100000000000000000000C2 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A100000000000000000000B2 /* FerryShare */;
+			targetProxy = A100000000000000000000C1 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -315,6 +403,46 @@
 			};
 			name = Release;
 		};
+		A100000000000000000000B7 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Config/FerryShare.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = J594KWCLH9;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Config/ShareInfo.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Ferry;
+				MARKETING_VERSION = 0.1;
+				PRODUCT_BUNDLE_IDENTIFIER = com.halderworks.ferry.share;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		A100000000000000000000B8 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Config/FerryShare.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = J594KWCLH9;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Config/ShareInfo.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = Ferry;
+				MARKETING_VERSION = 0.1;
+				PRODUCT_BUNDLE_IDENTIFIER = com.halderworks.ferry.share;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -345,6 +473,15 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
+		A100000000000000000000B6 /* Build configuration list for PBXNativeTarget "FerryShare" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A100000000000000000000B7 /* Debug */,
+				A100000000000000000000B8 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
@@ -356,6 +493,10 @@
 
 /* Begin XCSwiftPackageProductDependency section */
 		A10000000000000000000002 /* FerryKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = FerryKit;
+		};
+		A100000000000000000000B9 /* FerryKit */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = FerryKit;
 		};
