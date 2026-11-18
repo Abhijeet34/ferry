@@ -12,11 +12,14 @@ struct QueueView: View {
 
     var body: some View {
         List {
-            Section {
-                QueueHeader(model: model)
+            // Only while something is moving or waiting; a queue of faults has no progress to show.
+            if model.queue.contains(where: { $0.state == .active || $0.state == .queued }) {
+                Section {
+                    QueueHeader(model: model)
+                }
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
             }
-            .listRowBackground(Color.clear)
-            .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
 
             ShortSection(title: "Needs attention", rows: attention, model: model, attention: true)
             ShortSection(title: "Downloading", rows: downloading, model: model, limit: .max)
