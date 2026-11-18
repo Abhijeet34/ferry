@@ -5,6 +5,7 @@ struct QueueView: View {
     let model: AppModel
     @Binding var adding: Bool
     @Binding var settings: Bool
+    var showFinished: () -> Void = {}
 
     private var attention: [DownloadRecord] { model.queue.filter { $0.state == .failed } }
     private var downloading: [DownloadRecord] { model.queue.filter { $0.state == .active } }
@@ -21,23 +22,18 @@ struct QueueView: View {
                 .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
             }
 
-            if !model.online && model.queue.contains(where: { $0.state == .queued || $0.state == .active }) {
-                Section {
-                    Label("No connection. Downloads wait for it and start on their own.", systemImage: "wifi.slash")
-                        .font(.legible(.subheadline))
-                        .foregroundStyle(Palette.slate)
-                }
-                .listRowBackground(Color.clear)
-            }
             ShortSection(title: "Needs attention", rows: attention, model: model, attention: true)
             ShortSection(title: "Downloading", rows: downloading, model: model, limit: .max)
-            ShortSection(title: "Up next", rows: upNext, model: model)
+            ShortSection(title: "Up next", rows: upNext, model: model, counted: true)
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .background(Palette.ground)
         .overlay {
-            if model.queue.isEmpty { FirstRun(adding: $adding) }
+            if model.queue.isEmpty {
+                let today = model.finished.filter { $0.finishedAt.map(Calendar.current.isDateInToday) ?? false }
+                if today.isEmpty { FirstRun(adding: $adding) } else { AllDone(today: today, showFinished: showFinished) }
+            }
         }
         .navigationTitle("Queue")
         .toolbar {
@@ -77,7 +73,7 @@ private struct QueueHeader: View {
         var parts: [String] = []
         if waiting > 0 { parts.append("\(waiting) up next") }
         if let seconds = reading.secondsLeft, model.queue.allSatisfy({ $0.totalBytes != nil }) {
-            parts.append("done about \(Format.clock(Date().addingTimeInterval(seconds)))")
+            parts.append("queue finishes about \(Format.clock(Date().addingTimeInterval(seconds)))")
         }
         let rest = parts.joined(separator: " · ")
         guard let speed = reading.bytesPerSecond, speed > 0 else { return Text(rest) }
@@ -112,6 +108,8 @@ struct ShortSection: View {
     let model: AppModel
     var attention = false
     var limit = 3
+    /// Harbour counts only the section that waits: "Up next 4 files, 4.9 GB".
+    var counted = false
 
     var body: some View {
         if !rows.isEmpty {
@@ -121,13 +119,16 @@ struct ShortSection: View {
                     DownloadRow(record: record, model: model)
                 }
                 if rows.count > limit {
-                    NavigationLink("Show all \(rows.count)") {
+                    NavigationLink {
                         SectionList(title: title, rows: rows, model: model)
+                    } label: {
+                        Text("Show all \(rows.count)")
+                            .font(.legible(.subheadline, weight: .medium))
+                            .foregroundStyle(Palette.tint)
                     }
-                    .font(.legible(.body))
                 }
             } header: {
-                SectionHeader(title: title, count: Summary.count(rows), color: attention ? Palette.fault : Palette.slate)
+                SectionHeader(title: title, count: counted ? Summary.count(rows) : "", color: attention ? Palette.fault : Palette.slate)
             }
         }
     }
@@ -150,13 +151,19 @@ struct SectionList: View {
         .scrollContentBackground(.hidden)
         .background(Palette.ground)
         .navigationTitle(title)
-        .toolbar {
+        // The one action that applies to the whole section, as Harbour's wide tonal key.
+        .safeAreaInset(edge: .bottom) {
             if rows.allSatisfy({ $0.state == .failed }) {
-                ToolbarItem(placement: .bottomBar) {
-                    Button("Retry all \(rows.count)") { rows.compactMap(\.id).forEach(model.retry) }
+                Button { rows.compactMap(\.id).forEach(model.retry) } label: {
+                    Text("Retry all \(rows.count)").frame(maxWidth: .infinity)
                 }
+                .buttonStyle(.tonal)
+                .padding(.horizontal, 20)
+                .padding(.bottom, 8)
+                .bottomBarBacking()
             }
         }
+        .toolbar(.hidden, for: .tabBar)
     }
 }
 
@@ -176,14 +183,45 @@ struct DownloadRow: View {
     @AppStorage("removeChoice") private var removeChoice = RemoveChoice.ask
     @Environment(\.dynamicTypeSize) private var size
     @Environment(\.downloadPicks) private var picks
+    @Environment(\.searchMatch) private var match
+
+    /// In search results the match is in ink and the rest of the name in slate, so the eye lands
+    /// on why the row is there; elsewhere the whole name is ink.
+    private func highlighted(_ name: String) -> AttributedString {
+        var text = AttributedString(name)
+        guard !match.isEmpty, let range = text.range(of: match, options: [.caseInsensitive, .diacriticInsensitive]) else { return text }
+        text.foregroundColor = Palette.slate
+        text[range].foregroundColor = Palette.ink
+        text[range].font = .legible(.body, weight: .semibold)
+        return text
+    }
 
     var body: some View {
         // While picking, a tap ticks the row; a link's chevron would promise a detail it does not open.
         Group {
-            if picks != nil {
-                label
+            if let picks {
+                // The row draws its own tick: List's edit mode would also bring the TabView's search
+                // field onto Finished (iOS 27.2, measured 2026-11-18).
+                let picked = picks.wrappedValue.contains(record.id)
+                Button {
+                    if picked { picks.wrappedValue.remove(record.id) } else { picks.wrappedValue.insert(record.id) }
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: picked ? "checkmark.circle.fill" : "circle")
+                            .font(.system(size: 22))
+                            .foregroundStyle(picked ? Palette.ink : Palette.mist)
+                            .accessibilityHidden(true)
+                        label
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(picked ? .isSelected : [])
+                .listRowBackground(picked ? Palette.selected : Palette.raised)
             } else {
                 NavigationLink(value: record.id ?? -1) { label }
+                    // Harbour's rows end in their own control or a size, never a chevron.
+                    .navigationLinkIndicatorVisibility(.hidden)
             }
         }
         .swipeActions(edge: .trailing) {
@@ -209,7 +247,7 @@ struct DownloadRow: View {
         let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 10))
         return layout {
             VStack(alignment: .leading, spacing: 3) {
-                Text(record.displayName)
+                Text(highlighted(record.displayName))
                     .font(.legible(.body, weight: .medium))
                     .foregroundStyle(Palette.ink)
                     // At accessibility sizes a one-line name keeps only a few letters.
@@ -222,8 +260,9 @@ struct DownloadRow: View {
                     .monospacedDigit()
                     .contentTransition(.identity)
                     .labelStyle(TightLabel())
-                if record.state == .active, let total = reading.total, total > 0 {
-                    FerryLine(fraction: Double(reading.received) / Double(total), speed: reading.bytesPerSecond)
+                // A paused download keeps its line, grey and still, so its place on the way shows.
+                if record.state == .active || record.state == .paused, let total = reading.total, total > 0 {
+                    FerryLine(fraction: Double(reading.received) / Double(total), speed: record.state == .active ? reading.bytesPerSecond : nil)
                 }
             }
             if !size.isAccessibilitySize { Spacer(minLength: 0) }
@@ -234,8 +273,36 @@ struct DownloadRow: View {
             if record.state == .completed, let total = record.totalBytes {
                 Text(Format.bytes(total)).font(.legible(.subheadline)).foregroundStyle(Palette.slate)
             }
+            if picks == nil { rowButton }
         }
         .frame(minHeight: 44)
+    }
+
+    /// Harbour's row control: an icon with a 44-point target that acts in place, while the rest
+    /// of the row opens the detail. A queued row waits its turn and has none.
+    @ViewBuilder private var rowButton: some View {
+        if let id = record.id {
+            let action: (String, String, () -> Void)? = switch record.state {
+            case .active: ("Pause", "pause.fill", { model.pause(id) })
+            case .paused: ("Resume", "play.fill", { model.resume(id) })
+            case .failed where Fault(record.lastError).checksum: ("Download again", "arrow.clockwise", { model.downloadAgain(id) })
+            case .failed: ("Retry", "arrow.clockwise", { model.retry(id) })
+            case .queued, .completed: nil
+            }
+            if let (title, icon, run) = action {
+                Button(action: run) {
+                    Image(systemName: icon)
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(Palette.ink)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(title)
+                .accessibilityIdentifier("row \(title)")
+                .padding(.trailing, -6)
+            }
+        }
     }
 
     @ViewBuilder private var stateAction: some View {
@@ -262,27 +329,37 @@ struct DownloadRow: View {
 
     @ViewBuilder private func meta(_ reading: LiveMeter.Reading) -> some View {
         switch record.state {
+        case .active where !model.online:
+            Label(model.waitReason(for: record) ?? "", systemImage: "wifi.slash")
         case .active where model.checking[record.id ?? -1] != nil:
             Text("Checking checksum · \(model.checking[record.id ?? -1] ?? 0)%")
         case .active where reading.received == 0:
             // Asking the server for the file; "Zero kB" would read as an empty file.
-            Text("Connecting…")
+            Label(record.host.map { "Connecting to \($0)" } ?? "Connecting…", systemImage: "circle.dotted")
         case .active:
             let total = reading.total.map { " of \(Format.bytes($0))" } ?? ""
             let left = reading.minutesLeft.map { " · \(Format.minutes($0))" } ?? ""
             Text("\(Format.bytes(reading.received))\(total)\(left)")
         case .queued:
             if let reason = model.waitReason(for: record) {
-                Text(reason)
+                // Each wait wears the glyph of what it waits for, as Harbour's rows do.
+                Label(reason, systemImage: model.online ? "arrow.clockwise" : "wifi.slash")
             } else {
-                Text(record.totalBytes.map { "Waiting · \(Format.bytes($0))" } ?? "Waiting")
+                let next = model.queue.first { $0.state == .queued }?.id == record.id
+                let word = next ? "Starts next" : "Waiting"
+                Text(record.totalBytes.map { "\(word) · \(Format.bytes($0))" } ?? word)
             }
         case .paused:
             Label(record.totalBytes.map { "Paused · \(Format.bytes(record.receivedBytes)) of \(Format.bytes($0))" } ?? "Paused", systemImage: "pause.fill")
         case .failed:
             Label(Fault(record.lastError).short, systemImage: "exclamationmark.triangle")
         case .completed:
-            Text([record.finishedAt.map(Format.clock), record.host].compactMap { $0 }.joined(separator: " · "))
+            let time = record.finishedAt.map(Format.clock) ?? ""
+            if record.sha256 != nil, !Fault(record.lastError).checksum {
+                Text("\(time) · \(Image(systemName: "checkmark")) checksum matches")
+            } else {
+                Text([time, record.host.map { "from \($0)" }].compactMap { $0 }.joined(separator: " · "))
+            }
         }
     }
 }
@@ -312,7 +389,12 @@ extension View {
                 Button("Remove download", role: .destructive) { model.remove(record.id ?? -1, deleteFile: true) }
             }
         } message: { record in
-            Text(record.state == .completed ? "A deleted file goes to no bin. Change what Remove does in Settings." : "What has arrived so far is deleted.")
+            if record.state == .completed {
+                let size = record.totalBytes.map { "The \(Format.bytes($0)) file" } ?? "The file"
+                Text("\(size) is in the Ferry folder, and a deleted file goes to no bin. Change what Remove does in Settings.")
+            } else {
+                Text("What has arrived so far is deleted.")
+            }
         }
     }
 }
@@ -344,7 +426,7 @@ struct Fault {
             self.init("The server refused the download", "Server refused · \(code)", "Retry, or get a fresh link where you found this one.", true)
         case nil where raw.contains("checksumMismatch"):
             self.init(Self.checksumHeadline, "Does not match its checksum",
-                      "It may be damaged or changed on the way. Download it again.", false)
+                      "It may be damaged or changed on the way. Ferry keeps it out of the Ferry folder so nothing opens it by mistake.", false)
         case nil where raw.contains("notEnoughSpace"):
             let needed = raw.firstMatch(of: /notEnoughSpace\(needed: (\d+)\)/).flatMap { Int64($0.1) }
             let amount = needed.map(Format.bytes) ?? "some space"
@@ -366,6 +448,17 @@ struct Fault {
         return "\(status) · \(HTTPURLResponse.localizedString(forStatusCode: status))"
     }
 
+    /// The two hashes of a checksum mismatch, from the engine's error text.
+    static func hashes(_ raw: String?) -> (expected: String, actual: String)? {
+        guard let match = raw?.firstMatch(of: /checksumMismatch\(expected: "([0-9a-fA-F]+)", actual: "([0-9a-fA-F]+)"\)/) else { return nil }
+        return (String(match.1), String(match.2))
+    }
+
+    /// "8f3c…a91e": the ends of a hash, which is how people compare them.
+    static func short(_ hash: String) -> String {
+        hash.count > 10 ? "\(hash.prefix(4))…\(hash.suffix(4))" : hash
+    }
+
     private init(_ headline: String, _ short: String, _ detail: String, _ paste: Bool) {
         self.headline = headline
         self.short = short
@@ -380,9 +473,8 @@ private struct FirstRun: View {
 
     var body: some View {
         VStack(spacing: 10) {
-            Image(systemName: "arrow.down.to.line")
-                .font(.system(size: 44, weight: .semibold))
-                .foregroundStyle(Palette.signal)
+            Mark()
+                .frame(height: 48)
                 .accessibilityHidden(true)
             Text("Nothing downloading yet").font(.legible(.title3, weight: .semibold)).foregroundStyle(Palette.ink)
             Text("Copy a link and paste it here, or share one to Ferry from your browser.")
@@ -391,6 +483,46 @@ private struct FirstRun: View {
                 .multilineTextAlignment(.center)
             Button("Paste link", systemImage: "doc.on.clipboard") { adding = true }
                 .buttonStyle(.primary)
+                .fixedSize()
+                .padding(.top, 10)
+            // hasURLs asks without reading, so no paste prompt appears until Paste link.
+            if UIPasteboard.general.hasURLs {
+                Text("A link is on your clipboard. You see its size before it starts.")
+                    .font(.legible(.footnote))
+                    .foregroundStyle(Palette.slate)
+                    .multilineTextAlignment(.center)
+                    .padding(.top, 6)
+            }
+        }
+        .padding(.horizontal, 40)
+        .offset(y: -40)
+    }
+}
+
+/// When the last download lands: what today achieved, in facts, then out of the way.
+private struct AllDone: View {
+    let today: [DownloadRecord]
+    let showFinished: () -> Void
+
+    var body: some View {
+        let bytes = today.reduce(Int64(0)) { $0 + ($1.totalBytes ?? 0) }
+        let checked = today.filter { $0.sha256 != nil }
+        // Only claim every checksum matched when each file had one and none was kept anyway.
+        let allMatch = checked.count == today.count && !checked.contains { Fault($0.lastError).checksum }
+        VStack(spacing: 10) {
+            Mark()
+                .frame(height: 48)
+                .accessibilityHidden(true)
+            Text(today.count == 1 ? "It finished" : "All \(today.count) finished")
+                .font(.legible(.title3, weight: .semibold))
+                .foregroundStyle(Palette.ink)
+            Text("\(Format.bytes(bytes)) arrived today\(allMatch ? ", every checksum matching" : "").")
+                .font(.legible(.subheadline))
+                .foregroundStyle(Palette.slate)
+                .multilineTextAlignment(.center)
+            Button("Show in Finished", action: showFinished)
+                .buttonStyle(.tonal)
+                .fixedSize()
                 .padding(.top, 10)
         }
         .padding(.horizontal, 40)

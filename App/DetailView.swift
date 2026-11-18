@@ -23,6 +23,8 @@ struct DetailView: View {
         }
         .background(Palette.ground)
         .navigationBarTitleDisplayMode(.inline)
+        // A pushed screen has its own bottom bar; Harbour hides the tabs under it.
+        .toolbar(.hidden, for: .tabBar)
         .quickLookPreview($preview)
         .onChange(of: model.pendingRemoval?.ids) { _, removing in
             if removing?.contains(id) == true { dismiss() }
@@ -54,6 +56,10 @@ struct DetailView: View {
             }
         }
         .listStyle(.insetGrouped)
+        // The name sits right under the back button, as Harbour draws it, not a section's gap below.
+        .contentMargins(.top, 0, for: .scrollContent)
+        .listSectionSpacing(.compact)
+        .labeledContentStyle(.fact)
         .scrollContentBackground(.hidden)
         .safeAreaInset(edge: .bottom) { actions(record) }
         .toolbar {
@@ -86,6 +92,7 @@ struct DetailView: View {
                 // List row accessibilityHidden on the icon is dropped (measured 2026-11-18), so the
                 // whole line is represented by its words alone.
                 Label(arrived, systemImage: "checkmark.circle.fill")
+                    .labelStyle(TightLabel())
                     .accessibilityRepresentation { Text(arrived) }
                     .font(.legible(.subheadline))
                     .foregroundStyle(Palette.ok)
@@ -94,16 +101,17 @@ struct DetailView: View {
                 HStack(spacing: 10) {
                     Button { preview = url } label: { Text("Open").frame(maxWidth: .infinity) }
                         .buttonStyle(.primary)
-                    ShareLink(item: url) { Image(systemName: "square.and.arrow.up").frame(width: 30, height: 30) }
-                        .buttonStyle(.bordered)
-                        .controlSize(.large)
+                    ShareLink(item: url) { Image(systemName: "square.and.arrow.up").font(.system(size: 17, weight: .medium)).frame(width: 52, height: 52) }
+                        .buttonStyle(.glass)
+                        .buttonBorderShape(.circle)
                         .accessibilityLabel("Share")
                 }
                 .padding(.top, 10)
             }
         case .failed:
             let fault = Fault(record.lastError)
-            FaultText(headline: fault.headline, detail: fault.detail)
+            FaultText(headline: fault.headline, detail: fault.detail,
+                      action: fault.pasteNewLink ? ("Paste a new link", { model.pasteNewLink(id) }) : nil)
                 .padding(.top, 10)
         case .active where model.checking[id] != nil:
             // Bytes are all here; the file stays private until the hash matches.
@@ -139,6 +147,8 @@ struct DetailView: View {
     private func progressLine(_ record: DownloadRecord, _ reading: LiveMeter.Reading) -> String {
         let of = reading.total.map { " of \(Format.bytes($0))" } ?? ""
         switch record.state {
+        case .active where !model.online:
+            return "\(Format.bytes(reading.received))\(of) · \(model.waitReason(for: record) ?? "")"
         case .active:
             let speed = reading.bytesPerSecond.map { " at \(Format.speed($0))" } ?? ""
             return "\(Format.bytes(reading.received))\(of)\(speed)"
@@ -150,7 +160,7 @@ struct DetailView: View {
     @ViewBuilder private func details(_ record: DownloadRecord) -> some View {
         if record.state == .completed {
             LabeledContent("Saved in") {
-                Link(destination: URL(string: "shareddocuments://\(URL.documentsDirectory.path(percentEncoded: true))")!) {
+                Link(destination: .ferryFolderInFiles) {
                     Label("Ferry", systemImage: "arrow.up.forward")
                         .labelStyle(TrailingIcon())
                 }
@@ -165,15 +175,43 @@ struct DetailView: View {
             if let reply = record.serverReply ?? Fault.reply(record.lastError) {
                 LabeledContent("From the server", value: reply)
             }
-            LabeledContent("Tried", value: record.attempts == 1 ? "once" : "\(record.attempts) times")
+            if let hashes = Fault.hashes(record.lastError) {
+                // Short forms, as Harbour shows them: enough to compare by eye with the site's.
+                LabeledContent("Expected") { Text(Fault.short(hashes.expected)).monospaced() }
+                    .accessibilityValue(hashes.expected)
+                LabeledContent("Got") { Text(Fault.short(hashes.actual)).monospaced() }
+                    .accessibilityValue(hashes.actual)
+            }
         }
-        LabeledContent("Link") {
-            Text(record.url).lineLimit(1).truncationMode(.middle)
+        let running = [.active, .queued, .paused].contains(record.state)
+        if running {
+            // Harbour's downloading facts: how it is fetched and whether a drop costs anything.
+            if record.state == .active, model.online, let open = model.openRanges(id), open > 0 {
+                LabeledContent("Connections", value: "\(open)")
+            }
+            if let host = record.host { LabeledContent("From", value: host) }
+            if model.openRanges(id) != nil {
+                LabeledContent("Resumes after a drop") {
+                    Label("Yes", systemImage: "checkmark").labelStyle(TightLabel()).foregroundStyle(Palette.ok)
+                }
+            }
+        } else {
+            LabeledContent("Link") {
+                Text(record.url.replacing(/^https?:\/\//, with: "")).lineLimit(1).truncationMode(.middle)
+            }
         }
-        if let sha = record.sha256 {
+        if let sha = record.sha256, record.state != .failed {
             LabeledContent("SHA-256") { Text(sha).lineLimit(1).truncationMode(.middle).monospaced() }
         }
-        LabeledContent("Added", value: record.createdAt.formatted(.relative(presentation: .named)))
+        let mismatch = Fault(record.lastError).checksum
+        if record.state == .failed, !mismatch {
+            let last = record.updatedAt
+            LabeledContent("Tried", value: record.attempts == 1 ? "once, at \(Format.clock(last))" : "\(record.attempts) times, last at \(Format.clock(last))")
+        }
+        // A mismatch's facts are the two hashes and the link; when it was added does not help.
+        if record.state != .completed, !(record.state == .failed && mismatch) {
+            LabeledContent("Added", value: Format.day(record.createdAt))
+        }
     }
 
     private func actions(_ record: DownloadRecord) -> some View {
@@ -196,12 +234,11 @@ struct DetailView: View {
                     EmptyView()
                 }
             }
-            // Remove keeps its own width, so the primary action ("Download again") fits on one line.
+            // Words only, at equal widths, as every bottom bar in Harbour.
             Button(role: .destructive) { askToRemove(record) } label: {
-                Text("Remove").frame(maxWidth: size.isAccessibilitySize || record.state == .completed ? .infinity : nil).padding(.horizontal, 8)
+                Text("Remove").frame(maxWidth: .infinity)
             }
-            .buttonStyle(.bordered)
-            .controlSize(.large)
+            .buttonStyle(.tonal)
         }
         .padding(.horizontal, 20)
         .padding(.bottom, 8)
@@ -235,6 +272,7 @@ struct TrailingIcon: LabelStyle {
 /// Finished, newest first, by day; older pages load along the index as the list nears its end.
 struct FinishedView: View {
     let model: AppModel
+    @Binding var settings: Bool
     /// Rows on screen now. Not view state: rows cross the bar many times a second while
     /// scrolling, and only a change of month needs Finished drawn again.
     @State private var visible = VisibleRows()
@@ -261,6 +299,14 @@ struct FinishedView: View {
         }
         .task(id: model.finished.count) { months = model.finishedMonths() }
         .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                if selecting {
+                    let all = Set(model.finished.map(\.id))
+                    Button(picks == all ? "Select none" : "Select all") { picks = picks == all ? [] : all }
+                } else {
+                    Button("Settings", systemImage: "gearshape") { settings = true }
+                }
+            }
             if !model.finished.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(selecting ? "Done" : "Select") {
@@ -270,6 +316,8 @@ struct FinishedView: View {
                 }
             }
         }
+        // While picking, the tab bar gives way to Share and Remove for the selection.
+        .toolbar(selecting ? .hidden : .automatic, for: .tabBar)
         .safeAreaInset(edge: .bottom) {
             if selecting { selectionBar }
         }
@@ -285,14 +333,23 @@ struct FinishedView: View {
         model.finished.filter { picks.contains($0.id) }
     }
 
-    /// Share and Remove for what is picked; both name how many, and wait for at least one.
+    /// Share and Remove for what is picked, as round glass keys, with its size between them.
     private var selectionBar: some View {
-        let urls = pickedRecords.compactMap(model.fileURL)
+        let picked = pickedRecords
+        let urls = picked.compactMap(model.fileURL)
+        let bytes = picked.reduce(Int64(0)) { $0 + ($1.totalBytes ?? 0) }
+        let summary = picked.isEmpty ? "Select files" : "\(picked.count) \(picked.count == 1 ? "file" : "files"), \(Format.bytes(bytes))"
         return HStack(spacing: 10) {
-            ShareLink(items: urls) { Text("Share \(urls.count)").frame(maxWidth: .infinity) }
-                .buttonStyle(.bordered)
-                .controlSize(.large)
+            ShareLink(items: urls) { Image(systemName: "square.and.arrow.up").font(.system(size: 17, weight: .medium)).frame(width: 52, height: 52) }
+                .buttonStyle(.glass)
+                .buttonBorderShape(.circle)
+                .accessibilityLabel("Share \(urls.count)")
                 .disabled(urls.isEmpty)
+            Text(summary)
+                .font(.legible(.subheadline))
+                .foregroundStyle(Palette.slate)
+                .monospacedDigit()
+                .frame(maxWidth: .infinity)
             Button(role: .destructive) {
                 switch removeChoice {
                 case .ask: confirmingRemove = true
@@ -300,10 +357,12 @@ struct FinishedView: View {
                 case .deleteFile: removePicks(deleteFile: true)
                 }
             } label: {
-                Text("Remove \(picks.count)").frame(maxWidth: .infinity)
+                Image(systemName: "trash").font(.system(size: 17, weight: .medium)).frame(width: 52, height: 52)
             }
-            .buttonStyle(.bordered)
-            .controlSize(.large)
+            .buttonStyle(.glass)
+            .buttonBorderShape(.circle)
+            .tint(Palette.fault)
+            .accessibilityLabel("Remove \(picks.count)")
             .disabled(picks.isEmpty)
         }
         .padding(.horizontal, 20)

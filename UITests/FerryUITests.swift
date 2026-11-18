@@ -46,6 +46,18 @@ final class FerryUITests: XCTestCase {
         add(attachment)
     }
 
+    /// While searching, iOS folds the other tabs away; the ✕ beside the field closes search and
+    /// returns to the tab it was opened from, as Harbour draws it.
+    private func closeSearch() {
+        let field = app.searchFields.firstMatch
+        guard field.exists else { return }
+        let close = app.buttons.allElementsBoundByIndex.first {
+            $0.isHittable && $0.frame.minX >= field.frame.maxX - 1 && abs($0.frame.midY - field.frame.midY) < 22
+        }
+        XCTAssertNotNil(close, "no close button beside the search field")
+        close?.tap()
+    }
+
     private func tab(_ name: String) {
         app.buttons[name].firstMatch.tap()
     }
@@ -266,12 +278,14 @@ final class FerryUITests: XCTestCase {
         let remove = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Remove '")).firstMatch
         XCTAssertTrue(remove.waitForExistence(timeout: 5))
         XCTAssertFalse(remove.isEnabled, "Remove works with nothing picked")
-        // A picked row ticks in place; as a link it would show a chevron to a detail it does not open.
-        let asLink = NSPredicate(format: "label BEGINSWITH 'Archive-00001.zip'")
-        XCTAssertEqual(app.buttons.matching(asLink).count, 0, "a row is still a link while picking")
+        XCTAssertFalse(app.searchFields.firstMatch.exists, "a search field appeared on Finished while picking")
+        // A picked row ticks in place and says it is selected; it does not open its detail.
         app.staticTexts["Archive-00001.zip"].tap()
         app.staticTexts["Archive-00002.zip"].tap()
         XCTAssertTrue(app.buttons["Remove 2"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Select all"].exists, "picking a row left Finished")
+        let picked = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Archive-00001.zip'")).firstMatch
+        XCTAssertTrue(picked.isSelected, "a picked row does not say it is selected")
         shot("finished-select")
         app.buttons["Remove 2"].tap()
         let keep = app.buttons["Remove from list, keep files"]
@@ -306,6 +320,7 @@ final class FerryUITests: XCTestCase {
         row.tap()
         XCTAssertTrue(app.links.matching(NSPredicate(format: "label BEGINSWITH 'Saved in'")).firstMatch.waitForExistence(timeout: 5), "Saved in does not leave Ferry as a link")
         XCTAssertFalse(app.buttons["Took"].exists, "a fixed value is a control")
+        app.buttons["BackButton"].firstMatch.tap()
 
         tab("Queue")
         app.buttons["Add"].firstMatch.tap()
@@ -324,9 +339,14 @@ final class FerryUITests: XCTestCase {
         launch()
         func sweep(_ screen: String) {
             var unnamed: [String] = []
+            // Search keeps the keyboard up, as Harbour draws it; its keys and the dictation and emoji
+            // buttons under it are the system's, and so is the 44-point suggestion bar above it (three
+            // unlabelled buttons spanning the width), so everything from that bar down is skipped.
+            let keyboard = app.keyboards.firstMatch
+            let keyboardTop = keyboard.exists ? keyboard.frame.minY - 44 : .greatestFiniteMagnitude
             // The system back button reports no label on iOS 26 on every pushed screen, Ferry's
             // own and a plain push in a sheet alike (measured 2026-11-18); it is the system's.
-            for button in app.buttons.allElementsBoundByIndex where button.exists && button.isHittable && button.identifier != "BackButton" {
+            for button in app.buttons.allElementsBoundByIndex where button.exists && button.isHittable && button.identifier != "BackButton" && button.frame.minY < keyboardTop - 1 {
                 let label = button.label
                 let symbol = #"^[a-z0-9]+(\.[a-z0-9]+)+$|^[a-z]+$"#
                 // An icon-only button gets its symbol's name as identifier and the symbol's own
@@ -334,7 +354,7 @@ final class FerryUITests: XCTestCase {
                 let iconOnly = button.identifier.range(of: symbol, options: .regularExpression) != nil
                     && !["Queue", "Finished", "Search"].contains(label)
                 if label.trimmingCharacters(in: .whitespaces).isEmpty || label.range(of: symbol, options: .regularExpression) != nil || iconOnly {
-                    unnamed.append("'\(label)' (\(button.identifier))")
+                    unnamed.append("'\(label)' (\(button.identifier)) at \(Int(button.frame.minX)),\(Int(button.frame.minY)) \(Int(button.frame.width))x\(Int(button.frame.height))")
                 }
             }
             XCTAssertEqual(unnamed, [], "controls on \(screen) that Voice Control cannot name")
@@ -350,10 +370,13 @@ final class FerryUITests: XCTestCase {
         app.buttons["Done"].firstMatch.tap()
         tab("Search")
         sweep("Search")
+        closeSearch()
         tab("Queue")
         app.staticTexts["linux-6.18.tar.xz"].tap()
         XCTAssertTrue(app.buttons["Retry"].waitForExistence(timeout: 5))
         sweep("Detail")
+        // A pushed screen hides the tab bar, as Harbour draws it; the way out is Back.
+        app.buttons["BackButton"].firstMatch.tap()
         tab("Finished")
         XCTAssertTrue(app.staticTexts["IMG_4410.HEIC"].waitForExistence(timeout: 20))
         sweep("Finished")

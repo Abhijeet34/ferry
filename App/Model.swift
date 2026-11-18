@@ -138,15 +138,28 @@ final class AppModel {
         (try? store?.downloads(matching: filter)) ?? []
     }
 
+    /// Byte ranges of a download still being fetched, from its last checkpoint; nil before the
+    /// server agreed to ranges, which is also when a drop would mean starting over.
+    func openRanges(_ id: Int64) -> Int? {
+        guard let segments = try? store?.segments(for: id), !segments.isEmpty else { return nil }
+        return segments.filter { $0.flushed < $0.end }.count
+    }
+
     func download(_ id: Int64) -> DownloadRecord? {
         queue.first { $0.id == id } ?? finished.first { $0.id == id } ?? (try? store?.download(id))
     }
 
     /// Why a queued download is not moving, or nil when it is simply next in line.
     func waitReason(for record: DownloadRecord) -> String? {
+        // A download the network cut off stays active, so it waits for the route too.
+        if record.state == .active { return online ? nil : "Waiting for a connection" }
         guard record.state == .queued else { return nil }
         if !online { return "Waiting for a connection" }
-        if let retryAt = record.retryAt, retryAt > Date() { return "Server not answering · tries again at \(Format.clock(retryAt))" }
+        if let retryAt = record.retryAt, retryAt > Date() {
+            // Under a minute the wait counts down, a figure that moves; longer, a time to come back to.
+            let seconds = Int(retryAt.timeIntervalSinceNow.rounded(.up))
+            return seconds < 60 ? "Server not answering · trying again in \(seconds) s" : "Server not answering · tries again at \(Format.clock(retryAt))"
+        }
         return nil
     }
 
@@ -224,6 +237,29 @@ final class AppModel {
                 try await runner.engine.downloadAgain(id)
             } catch {
                 notice = "Ferry could not start the download again. \(error.localizedDescription)"
+            }
+            refresh()
+            runner.start()
+        }
+    }
+
+    /// A moved or expired file: the link on the clipboard replaces the old one, and the download
+    /// starts over from it. Reading the clipboard asks the owner first, as iOS does for a tap.
+    func pasteNewLink(_ id: Int64) {
+        guard let runner, let store else { return }
+        guard let link = UIPasteboard.general.url?.absoluteString ?? UIPasteboard.general.string else {
+            notice = "Copy the new link first, then tap Paste a new link."
+            return
+        }
+        Task {
+            do {
+                try store.replaceLink(id, with: link)
+                // Drops whatever the old link left behind, partial file and ranges alike.
+                try await runner.engine.downloadAgain(id)
+            } catch StoreError.unsupportedURL {
+                notice = "That is not a web link. Copy the file's link from your browser, then try again."
+            } catch {
+                notice = "Ferry could not use the new link. \(error.localizedDescription)"
             }
             refresh()
             runner.start()

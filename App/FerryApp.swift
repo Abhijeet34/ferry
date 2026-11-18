@@ -48,30 +48,49 @@ struct RootView: View {
     let model: AppModel
     @State private var adding = false
     @State private var settings = false
+    @State private var tab = AppTab.queue
+    @State private var searchText = ""
+    @State private var searchTokens: [FilterToken] = []
 
     var body: some View {
         Group {
             if let failure = model.failure {
                 ContentUnavailableView("Ferry could not start", systemImage: "exclamationmark.triangle", description: Text(failure))
             } else {
-                TabView {
-                    Tab("Queue", systemImage: "arrow.down.circle") {
-                        stack { QueueView(model: model, adding: $adding, settings: $settings) }
+                TabView(selection: $tab) {
+                    Tab(value: AppTab.queue) {
+                        stack { QueueView(model: model, adding: $adding, settings: $settings, showFinished: { tab = .finished }) }
+                    } label: {
+                        Label { Text("Queue") } icon: { Image(systemName: "arrow.down.circle").environment(\.symbolVariants, .none) }
                     }
-                    Tab("Finished", systemImage: "checkmark.circle") {
-                        stack { FinishedView(model: model) }
+                    // Downloads still to come; a failed one waits on the owner, not on Ferry.
+                    .badge(model.queue.filter { $0.state != .failed }.count)
+                    Tab(value: AppTab.finished) {
+                        stack { FinishedView(model: model, settings: $settings) }
+                    } label: {
+                        Label { Text("Finished") } icon: { Image(systemName: "checkmark.circle").environment(\.symbolVariants, .none) }
                     }
-                    Tab(role: .search) {
-                        stack { SearchView(model: model) }
+                    // With fewer than two downloads there is nothing to search, so no button. Hidden
+                    // rather than left out: an `if` here stops iOS setting the search button apart.
+                    Tab(value: AppTab.search, role: .search) {
+                        stack { SearchView(model: model, text: $searchText, tokens: $searchTokens) }
                     }
+                    .hidden(model.queue.count + model.finished.count < 2)
                 }
+                // On the TabView: on iOS 27 only this sets the search button apart and docks its field
+                // at the bottom, as Harbour draws it (measured on the iPhone 17 simulator, iOS 27.2).
+                .searchable(text: $searchText, tokens: $searchTokens, prompt: "Name or site") { token in
+                    Text(token.title)
+                }
+                .tabViewSearchActivation(.searchTabSelection)
                 .safeAreaInset(edge: .bottom) {
                     UndoBar(model: model).padding(.bottom, 60)
                 }
                 .animation(.default, value: model.pendingRemoval?.ids)
             }
         }
-        .sheet(isPresented: $adding) { AddSheet(model: model) }
+        // Harbour's floating sheet: half height over the queue, full height when the keyboard needs it.
+        .sheet(isPresented: $adding) { AddSheet(model: model).presentationDetents([.medium, .large]) }
         .sheet(isPresented: $settings) { SettingsSheet(model: model) }
         .removeConfirmation(model: model)
         // The arrival moment: one success haptic when a download finishes, nothing louder.
@@ -124,6 +143,8 @@ extension EnvironmentValues {
     @Entry var downloadSelection: Binding<Int64?> = .constant(nil)
     /// Set while a list is in Select mode; rows then toggle in this set instead of opening.
     @Entry var downloadPicks: Binding<Set<Int64?>>? = nil
+    /// The words being searched for, so a row can set the match in ink.
+    @Entry var searchMatch: String = ""
 }
 
 /// A List bound to the tab's selection, so a row opens its detail beside the list when there
@@ -134,13 +155,14 @@ struct SelectableList<Content: View>: View {
     @ViewBuilder let content: Content
 
     var body: some View {
-        if let picks {
-            List(selection: picks) { content }
-                .environment(\.editMode, .constant(.active))
-        } else {
-            // The selection fill takes the tint; ink there would hide the row's ink name.
-            List(selection: selection) { content }
-                .tint(Palette.selected)
-        }
+        // One List whether picking or not: swapping in another List while picking brought the
+        // TabView's search field onto Finished (iOS 27.2, measured 2026-11-18).
+        // The selection fill takes the tint; ink there would hide the row's ink name.
+        List(selection: picks == nil ? selection : .constant(nil)) { content }
+            .tint(Palette.selected)
     }
+}
+
+enum AppTab: Hashable {
+    case queue, finished, search
 }

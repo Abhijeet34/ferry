@@ -5,8 +5,9 @@ import SwiftUI
 /// counts; a chosen filter becomes a token in the field.
 struct SearchView: View {
     let model: AppModel
-    @State private var text = ""
-    @State private var tokens: [FilterToken] = []
+    @Binding var text: String
+    @Binding var tokens: [FilterToken]
+    @Environment(\.horizontalSizeClass) private var width
 
     var body: some View {
         SelectableList {
@@ -14,8 +15,13 @@ struct SearchView: View {
                 Section {
                     ForEach(FilterToken.all.filter { (model.counts[$0.filter] ?? 0) > 0 }) { token in
                         Button { tokens = [token] } label: {
-                            LabeledContent(token.title, value: "\(model.counts[token.filter] ?? 0)")
-                                .foregroundStyle(Palette.ink)
+                            // Harbour's compact filter rows: 15 points, the count in slate.
+                            HStack {
+                                Text(token.title).foregroundStyle(Palette.ink)
+                                Spacer()
+                                Text("\(model.counts[token.filter] ?? 0)").foregroundStyle(Palette.slate).monospacedDigit()
+                            }
+                            .font(.legible(.subheadline))
                         }
                         .frame(minHeight: 44)
                     }
@@ -23,13 +29,25 @@ struct SearchView: View {
                     Text("Show only").textCase(nil).font(.legible(.subheadline, weight: .semibold))
                 }
             } else {
-                ForEach(groups, id: \.title) { group in
+                let found = groups
+                let count = found.reduce(0) { $0 + $1.rows.count }
+                ForEach(found, id: \.title) { group in
                     Section {
                         ForEach(group.rows) { DownloadRow(record: $0, model: model) }
                     } header: {
-                        Text(group.title).textCase(nil).font(.legible(.subheadline, weight: .semibold))
+                        // The count heads the first group, so the results start at the top.
+                        VStack(alignment: .leading, spacing: 14) {
+                            if group.title == found.first?.title {
+                                Text(count == 1 ? "1 result" : "\(count) results")
+                                    .font(.legible(.footnote))
+                                    .foregroundStyle(Palette.slate)
+                            }
+                            Text(group.title).font(.legible(.subheadline, weight: .semibold))
+                        }
+                        .textCase(nil)
                     }
                 }
+                .environment(\.searchMatch, text.trimmingCharacters(in: .whitespaces))
             }
         }
         .listStyle(.insetGrouped)
@@ -41,10 +59,9 @@ struct SearchView: View {
             }
         }
         .navigationTitle("Search")
-        // Pinned under the title: the tab-bar field does not appear with the side tab rail.
-        .searchable(text: $text, tokens: $tokens, placement: .navigationBarDrawer(displayMode: .always), prompt: "Name or site") { token in
-            Text(token.title)
-        }
+        // Harbour's search has no title on iPhone: the filters start at the top, the field at the bottom.
+        .toolbar(width == .compact ? .hidden : .automatic, for: .navigationBar)
+
     }
 
     private var results: [DownloadRecord] {
@@ -92,6 +109,7 @@ struct FilterToken: Identifiable, Hashable {
 struct AddSheet: View {
     let model: AppModel
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
     @State private var link = ""
     @State private var checksum = ""
     @State private var probe: ProbeState = .empty
@@ -105,16 +123,22 @@ struct AddSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("Link", text: $link, axis: .vertical)
-                        .font(.legible(.body))
+                    // One line, as Harbour draws it: the end of a link (its file name) is what tells
+                    // links apart, so the field keeps the end in view.
+                    TextField("Link", text: $link)
+                        .font(.legible(.subheadline))
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                        .lineLimit(1...3)
-                    PasteButton(payloadType: URL.self) { urls in
-                        if let url = urls.first { link = url.absoluteString }
+                        .truncationMode(.head)
+                        .listRowBackground(Palette.fill)
+                    if link.isEmpty {
+                        // Pastes without the system's paste prompt, so it stays while there is nothing in.
+                        PasteButton(payloadType: URL.self) { urls in
+                            if let url = urls.first { link = url.absoluteString }
+                        }
+                        .labelStyle(.titleAndIcon)
                     }
-                    .labelStyle(.titleAndIcon)
                 } footer: {
                     status
                 }
@@ -146,6 +170,7 @@ struct AddSheet: View {
                     }
                 }
             }
+            .labeledContentStyle(.fact)
             .scrollContentBackground(.hidden)
             .background(Palette.ground)
             .navigationTitle("New download")
@@ -156,14 +181,32 @@ struct AddSheet: View {
                 }
             }
             .safeAreaInset(edge: .bottom) {
+                if probe == .notAFile, let page = URL(string: link.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                    // The check failed, so the key becomes what helps: the page, in the owner's browser.
+                    Button("Open in browser", systemImage: "safari") { openURL(page) }
+                        .buttonStyle(.primary)
+                        .padding(.horizontal, 20)
+                        .padding(.bottom, 8)
+                        .bottomBarBacking()
+                } else {
                 Button(action: download) {
-                    Text(downloadTitle).frame(maxWidth: .infinity)
+                    // The cost sits beside the verb, quieter, as Harbour's key: "Download  2.3 GB".
+                    Group {
+                        if let cost = downloadCost {
+                            Text("Download  ") + Text(cost).fontWeight(.medium).foregroundStyle(Palette.onKey.opacity(0.62))
+                        } else {
+                            Text("Download")
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
                 }
+                .accessibilityLabel(downloadCost.map { "Download \($0)" } ?? "Download")
                 .buttonStyle(.primary)
                 .disabled(!canDownload)
                 .padding(.horizontal, 20)
                 .padding(.bottom, 8)
                 .bottomBarBacking()
+                }
             }
             .onChange(of: link) { _, new in check(new) }
             .onAppear {
@@ -179,7 +222,12 @@ struct AddSheet: View {
         case .ready(let result):
             Label(result.acceptsRanges ? "Link works · resumes after a drop" : "Link works · starts over if it drops", systemImage: "checkmark")
                 .foregroundStyle(Palette.ok)
-        case .notAFile: Label("This link opens a web page, not a file.", systemImage: "exclamationmark.triangle").foregroundStyle(Palette.fault)
+        case .notAFile:
+            VStack(alignment: .leading, spacing: 4) {
+                Label("This link opens a web page, not a file.", systemImage: "exclamationmark.triangle").foregroundStyle(Palette.fault)
+                Text("The server sent back a page for people to read. Open it in your browser, find the download button, and copy that link instead.")
+                    .foregroundStyle(Palette.slate)
+            }
         case .refused(let why): Label(why, systemImage: "exclamationmark.triangle").foregroundStyle(Palette.fault)
         case .torrent: Label("Torrents and magnet links arrive with the torrent engine.", systemImage: "info.circle").foregroundStyle(Palette.slate)
         }
@@ -198,9 +246,9 @@ struct AddSheet: View {
         return false
     }
 
-    private var downloadTitle: String {
-        if case .ready(let result) = probe, let length = result.length { return "Download \(Format.bytes(length))" }
-        return "Download"
+    private var downloadCost: String? {
+        if case .ready(let result) = probe, let length = result.length { return Format.bytes(length) }
+        return nil
     }
 
     private func check(_ text: String) {
@@ -218,7 +266,7 @@ struct AddSheet: View {
             do {
                 let result = try await Probe.run(url, session: session)
                 guard !Task.isCancelled else { return }
-                probe = result.fileName.lowercased().hasSuffix(".html") || result.fileName.lowercased().hasSuffix(".htm") ? .notAFile : .ready(result)
+                probe = result.isWebPage ? .notAFile : .ready(result)
             } catch {
                 guard !Task.isCancelled else { return }
                 probe = .refused(Fault(String(describing: error)).headline)
@@ -248,21 +296,27 @@ struct SettingsSheet: View {
         NavigationStack {
             Form {
                 Section("Storage") {
-                    LabeledContent("Ferry", value: Format.bytes(model.finished.reduce(0) { $0 + ($1.totalBytes ?? 0) }))
-                    if let free = try? URL.documentsDirectory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage {
-                        LabeledContent("Free", value: Format.bytes(free))
-                    }
+                    StorageBar()
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
                 }
                 Section("Removing") {
                     Picker("When you remove a download", selection: $removeChoice) {
                         ForEach(RemoveChoice.allCases) { Text($0.title).tag($0) }
                     }
                     .pickerStyle(.menu)
+                    .font(.legible(.subheadline))
                 }
                 Section {
-                    NavigationLink("About Ferry") { AboutView() }
+                    let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+                    NavigationLink { AboutView() } label: {
+                        LabeledContent("About Ferry", value: version)
+                    }
+                    .accessibilityLabel("About Ferry")
+                    .accessibilityValue(version)
                 }
             }
+            .labeledContentStyle(.fact)
             .scrollContentBackground(.hidden)
             .background(Palette.ground)
             .navigationTitle("Settings")
@@ -286,7 +340,7 @@ struct AboutView: View {
         Form {
             Section {
                 VStack(spacing: 8) {
-                    Text("ferry").font(.system(size: 44, weight: .bold, design: .rounded)).foregroundStyle(Palette.ink)
+                    Lockup().frame(height: 44)
                     Text(version).font(.legible(.footnote)).foregroundStyle(Palette.slate)
                     Text("Files come straight to your \(UIDevice.current.localizedModel).\nNo account, no tracking.")
                         .font(.legible(.subheadline))
@@ -298,9 +352,13 @@ struct AboutView: View {
                 .listRowBackground(Color.clear)
             }
             Section {
-                NavigationLink("Open-source licences") { LicencesView() }
+                NavigationLink { LicencesView() } label: {
+                    LabeledContent("Open-source licences", value: "GRDB")
+                }
+                .accessibilityLabel("Open-source licences")
             }
         }
+        .labeledContentStyle(.fact)
         .scrollContentBackground(.hidden)
         .background(Palette.ground)
         .navigationTitle("About")
@@ -325,20 +383,112 @@ struct UndoBar: View {
 
     var body: some View {
         if let pending = model.pendingRemoval {
+            // Harbour's ink pill: the one dark object on the screen, so the way back is easy to find.
             HStack {
                 Text(pending.title).lineLimit(1).truncationMode(.middle)
+                    .foregroundStyle(Palette.onKey)
                 Spacer()
                 Button("Undo") { model.undoRemoval() }
                     .fontWeight(.semibold)
+                    .foregroundStyle(Palette.onKey)
                     .frame(minWidth: 44, minHeight: 44)
             }
             .font(.legible(.subheadline))
             .padding(.leading, 18)
             .padding(.trailing, 8)
             .frame(minHeight: 52)
-            .glassEffect(.regular, in: .capsule)
+            .background(Capsule().fill(Palette.key))
             .padding(.horizontal, 16)
             .transition(.move(edge: .bottom).combined(with: .opacity))
         }
+    }
+}
+
+/// Harbour's storage bar: what Ferry holds, everything else on the device, and what is free,
+/// measured on disk rather than added up from the list, so kept and partial files count.
+/// Tapping Ferry opens its folder in Files.
+struct StorageBar: View {
+    private struct Usage { var ferry: Int64; var other: Int64; var free: Int64 }
+    @State private var usage: Usage?
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            GeometryReader { proxy in
+                let u = usage ?? Usage(ferry: 0, other: 0, free: 1)
+                let total = Double(max(1, u.ferry + u.other + u.free))
+                let gap: CGFloat = 2
+                HStack(spacing: gap) {
+                    Capsule().fill(Palette.ink).frame(width: max(4, proxy.size.width * Double(u.ferry) / total))
+                    Rectangle().fill(Palette.mist).frame(width: proxy.size.width * Double(u.other) / total)
+                    Rectangle().fill(Palette.fill)
+                }
+                .clipShape(Capsule())
+            }
+            .frame(height: 12)
+            .accessibilityHidden(true)
+            if let usage {
+                // Two lines, as Harbour sets it: Ferry and everything else, then what is free.
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(spacing: 14) {
+                        ferryKey(usage)
+                        key(Palette.mist, "Everything else \(Format.bytes(usage.other))")
+                    }
+                    key(Palette.fill, "Free \(Format.bytes(usage.free))", outlined: true)
+                }
+            }
+        }
+        .padding(.horizontal, 4)
+        .task { usage = await Self.measure() }
+    }
+
+    private func ferryKey(_ usage: Usage) -> some View {
+        Button {
+            openURL(.ferryFolderInFiles)
+        } label: {
+            key(Palette.ink, "Ferry \(Format.bytes(usage.ferry))", link: true)
+                .frame(minHeight: 44)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Ferry \(Format.bytes(usage.ferry))")
+        .accessibilityHint("Opens Ferry's folder in Files")
+    }
+
+    private func key(_ color: Color, _ words: String, outlined: Bool = false, link: Bool = false) -> some View {
+        HStack(spacing: 6) {
+            RoundedRectangle(cornerRadius: 2).fill(color)
+                .overlay { if outlined { RoundedRectangle(cornerRadius: 2).stroke(Palette.mist, lineWidth: 1) } }
+                .frame(width: 9, height: 9)
+            Text(words)
+            if link { Image(systemName: "arrow.up.forward.square").imageScale(.small) }
+        }
+        .font(.legible(.footnote))
+        .foregroundStyle(Palette.slate)
+        .contentShape(Rectangle())
+    }
+
+    private nonisolated static func folderSize(_ folder: URL, keys: Set<URLResourceKey>) -> Int64 {
+        guard let walk = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: Array(keys)) else { return 0 }
+        var bytes: Int64 = 0
+        while let file = walk.nextObject() as? URL {
+            guard let values = try? file.resourceValues(forKeys: keys), values.isRegularFile == true else { continue }
+            bytes += Int64(values.totalFileAllocatedSize ?? 0)
+        }
+        return bytes
+    }
+
+    private static func measure() async -> Usage {
+        let folders = [URL.documentsDirectory, BackgroundRunner.partials]
+        return await Task.detached(priority: .userInitiated) {
+            var ferry: Int64 = 0
+            let keys: Set<URLResourceKey> = [.totalFileAllocatedSizeKey, .isRegularFileKey]
+            for folder in folders {
+                ferry += folderSize(folder, keys: keys)
+            }
+            let volume = try? URL.documentsDirectory.resourceValues(forKeys: [.volumeTotalCapacityKey, .volumeAvailableCapacityForImportantUsageKey])
+            let total = Int64(volume?.volumeTotalCapacity ?? 0)
+            let free = volume?.volumeAvailableCapacityForImportantUsage ?? 0
+            return Usage(ferry: ferry, other: max(0, total - free - ferry), free: free)
+        }.value
     }
 }

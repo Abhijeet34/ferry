@@ -21,6 +21,12 @@ enum Palette {
     static let tint = dynamic(0x111F2E, 0xA2C2E0)
     /// Text on a tint fill: 16.7:1 light, 9.9:1 dark. White on the dark tint was 1.8:1.
     static let onTint = dynamic(0xFFFFFF, 0x0B1620)
+    /// The lit key, Harbour's --pri-b: navy in light, the light key in dark, where the blue tint
+    /// read as a link rather than the one main action.
+    static let key = dynamic(0x111F2E, 0xE9EEF2)
+    static let onKey = dynamic(0xFFFFFF, 0x08111A)
+    /// The tonal key behind a second action such as Remove, Harbour's --fill.
+    static let fill = dynamic(0xE5EAEF, 0x18202A, high: (0xCDD4DB, 0x2A3440))
     /// A selected row's fill. Ink reads 13.3:1 (light) and 11.3:1 (dark) on it, slate 4.8 and
     /// 5.4, fault 4.6 and 4.7; the ink tint as a fill hid the row's own name.
     static let selected = dynamic(0xDCE7F2, 0x22354A)
@@ -80,6 +86,13 @@ enum Format {
     /// Follows the phone's 12- or 24-hour setting.
     static func clock(_ date: Date) -> String {
         date.formatted(date: .omitted, time: .shortened)
+    }
+
+    /// "today 08:41", "yesterday 21:05", else the date and time: a moment, not an age that ticks.
+    static func day(_ date: Date, calendar: Calendar = .current) -> String {
+        if calendar.isDateInToday(date) { return "today \(clock(date))" }
+        if calendar.isDateInYesterday(date) { return "yesterday \(clock(date))" }
+        return date.formatted(date: .abbreviated, time: .shortened)
     }
 
     /// How long something took, never rounded up past what happened.
@@ -267,6 +280,7 @@ struct FaultText: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Label(headline, systemImage: "exclamationmark.triangle")
+                .labelStyle(TightLabel())
                 .font(.legible(.headline, weight: .semibold))
                 .foregroundStyle(Palette.fault)
             Text(detail)
@@ -275,7 +289,7 @@ struct FaultText: View {
             if let action {
                 Button(action.title, action: action.run)
                     .font(.legible(.subheadline, weight: .semibold))
-                    .foregroundStyle(Palette.tint)
+                    .foregroundStyle(Palette.ink)
                     .frame(minHeight: 44)
             }
         }
@@ -304,33 +318,41 @@ struct TightLabel: LabelStyle {
     }
 }
 
-/// The one filled button: ink capsule, words in the colour made for it, plain when disabled.
-struct PrimaryButtonStyle: ButtonStyle {
+/// Harbour's two keys for bottom bars: the lit key for the main action, and the tonal key for a
+/// second one, its words coloured by consequence (red for Remove). Both are 52 points high and
+/// press to 0.97 over 120 ms.
+struct KeyButtonStyle: ButtonStyle {
+    var lit: Bool
+
     func makeBody(configuration: Configuration) -> some View {
-        PrimaryLabel(configuration: configuration)
+        KeyLabel(configuration: configuration, lit: lit)
     }
 
-    private struct PrimaryLabel: View {
+    private struct KeyLabel: View {
         let configuration: Configuration
+        let lit: Bool
         @Environment(\.isEnabled) private var enabled
 
         var body: some View {
+            let destructive = configuration.role == .destructive
             configuration.label
-                .font(.legible(.body, weight: .semibold))
-                .foregroundStyle(enabled ? Palette.onTint : Palette.slate)
+                .font(.legible(.body, weight: lit ? .semibold : .medium))
+                .foregroundStyle(!enabled ? Palette.slate : lit ? Palette.onKey : destructive ? Palette.fault : Palette.ink)
                 .multilineTextAlignment(.center)
-                .padding(.horizontal, 20)
+                .padding(.horizontal, 16)
                 .padding(.vertical, 12)
-                .frame(minHeight: 50)
-                .background(Capsule().fill(enabled ? Palette.tint : Palette.rule))
+                .frame(minHeight: 52)
+                .background(Capsule().fill(!enabled ? Palette.rule : lit ? Palette.key : Palette.fill))
                 .contentShape(Capsule())
-                .opacity(configuration.isPressed ? 0.8 : 1)
+                .scaleEffect(configuration.isPressed ? 0.97 : 1)
+                .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
         }
     }
 }
 
-extension ButtonStyle where Self == PrimaryButtonStyle {
-    static var primary: PrimaryButtonStyle { PrimaryButtonStyle() }
+extension ButtonStyle where Self == KeyButtonStyle {
+    static var primary: KeyButtonStyle { KeyButtonStyle(lit: true) }
+    static var tonal: KeyButtonStyle { KeyButtonStyle(lit: false) }
 }
 
 extension View {
@@ -342,4 +364,119 @@ extension View {
                     .ignoresSafeArea()
             }
     }
+}
+
+/// Harbour's lockup: the icon's arrow, hull and wave with the word built on the mark's own
+/// baseline, from the design's 2060 by 800 drawing. Only the arrow is signal orange.
+struct Lockup: View {
+    var body: some View {
+        Canvas { context, size in
+            let k = size.height / 800
+            context.translateBy(x: -150 * k, y: -150 * k)
+            context.scaleBy(x: k, y: k)
+            FerryMark().draw(in: context)
+            let word = context.resolve(Text("ferry").font(.system(size: 575, weight: .bold, design: .rounded)).tracking(-14).foregroundStyle(Palette.ink))
+            let baseline = word.firstBaseline(in: CGSize(width: 2000, height: 800))
+            context.draw(word, at: CGPoint(x: 960, y: 796 - baseline), anchor: .topLeading)
+        }
+        .aspectRatio(2060.0 / 800, contentMode: .fit)
+        .accessibilityElement()
+        .accessibilityLabel("Ferry")
+        .accessibilityAddTraits(.isImage)
+    }
+}
+
+/// The app icon's mark in its 1024-point drawing space.
+struct FerryMark {
+    /// Only the arrow is signal orange; hull and wave are ink.
+    func draw(in context: GraphicsContext) {
+        context.fill(arrow, with: .color(Palette.signal))
+        context.stroke(arrowHead, with: .color(Palette.signal), style: StrokeStyle(lineWidth: 36, lineJoin: .round))
+        context.fill(arrowHead, with: .color(Palette.signal))
+        context.fill(hull, with: .color(Palette.ink))
+        context.stroke(wave, with: .color(Palette.ink), style: StrokeStyle(lineWidth: 48, lineCap: .round))
+    }
+
+    let arrow = Path(roundedRect: CGRect(x: 468, y: 170, width: 88, height: 250), cornerRadius: 44)
+    let arrowHead: Path = {
+        var path = Path()
+        path.move(to: CGPoint(x: 352, y: 400))
+        path.addLine(to: CGPoint(x: 672, y: 400))
+        path.addLine(to: CGPoint(x: 512, y: 568))
+        path.closeSubpath()
+        return path
+    }()
+    let hull: Path = {
+        var path = Path()
+        path.move(to: CGPoint(x: 204, y: 600))
+        path.addLine(to: CGPoint(x: 820, y: 600))
+        path.addLine(to: CGPoint(x: 726, y: 772))
+        path.addQuadCurve(to: CGPoint(x: 686, y: 796), control: CGPoint(x: 712, y: 796))
+        path.addLine(to: CGPoint(x: 338, y: 796))
+        path.addQuadCurve(to: CGPoint(x: 298, y: 772), control: CGPoint(x: 312, y: 796))
+        path.closeSubpath()
+        return path
+    }()
+    /// Six crests, each a quadratic out and back over 116 points, as the icon's `q58-44 116 0t116 0`.
+    let wave: Path = {
+        var path = Path()
+        path.move(to: CGPoint(x: 190, y: 880))
+        for i in 0..<6 {
+            let x = 190 + CGFloat(i) * 116
+            path.addQuadCurve(to: CGPoint(x: x + 116, y: 880), control: CGPoint(x: x + 58, y: i.isMultiple(of: 2) ? 836 : 924))
+        }
+        return path
+    }()
+}
+
+/// The icon's mark on its own, without the tile: the first-run picture.
+struct Mark: View {
+    var body: some View {
+        Canvas { context, size in
+            // The mark spans 166 to 858 across and 152 to 904 down in the icon's drawing.
+            let k = size.height / 752
+            context.translateBy(x: -166 * k, y: -152 * k)
+            context.scaleBy(x: k, y: k)
+            FerryMark().draw(in: context)
+        }
+        .aspectRatio(692.0 / 752, contentMode: .fit)
+    }
+}
+
+extension URL {
+    /// Ferry's folder in the Files app, through Files' shareddocuments scheme; it needs
+    /// UIFileSharingEnabled and LSSupportsOpeningDocumentsInPlace, which make the folder visible.
+    static var ferryFolderInFiles: URL {
+        URL(string: "shareddocuments://" + URL.documentsDirectory.path(percentEncoded: true)) ?? .documentsDirectory
+    }
+}
+
+/// Harbour's fact row (`.kv`): the label in slate, the value in ink at medium weight, both at
+/// 15 points on one line, the value cut in the middle so a link keeps its host and its name.
+struct FactStyle: LabeledContentStyle {
+    @Environment(\.dynamicTypeSize) private var size
+
+    func makeBody(configuration: Configuration) -> some View {
+        // At accessibility sizes the value moves under the label rather than shrinking to dots.
+        let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2)) : AnyLayout(HStackLayout(spacing: 12))
+        layout {
+            configuration.label
+                .foregroundStyle(Palette.slate)
+                .layoutPriority(1)
+            if !size.isAccessibilitySize { Spacer(minLength: 0) }
+            configuration.content
+                .font(.legible(.subheadline, weight: .medium))
+                .foregroundStyle(Palette.ink)
+                .lineLimit(size.isAccessibilitySize ? 3 : 1)
+                .truncationMode(.middle)
+                .multilineTextAlignment(size.isAccessibilitySize ? .leading : .trailing)
+        }
+        .font(.legible(.subheadline))
+        .monospacedDigit()
+        .frame(minHeight: 28)
+    }
+}
+
+extension LabeledContentStyle where Self == FactStyle {
+    static var fact: FactStyle { FactStyle() }
 }
