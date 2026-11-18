@@ -74,6 +74,10 @@ final class AppModel {
         }
     }
 
+    /// Which downloads are in the queue and in what state, and nothing that ticks: the queue
+    /// animates when this changes, never on a speed or byte count.
+    var queueShape: [String] { queue.map { "\($0.id ?? 0):\($0.state.rawValue)" } }
+
     // MARK: - Reading
 
     /// Re-reads the store. Finished is read again as deep as it is loaded, so a row removed

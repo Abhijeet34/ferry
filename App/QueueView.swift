@@ -27,6 +27,8 @@ struct QueueView: View {
             ShortSection(title: "Up next", rows: upNext, model: model, counted: true)
         }
         .listStyle(.insetGrouped)
+        // A download changing state moves to its new section rather than blinking there.
+        .motion(Motion.state, value: model.queueShape)
         .scrollContentBackground(.hidden)
         .background(Palette.ground)
         .overlay {
@@ -297,6 +299,7 @@ struct DownloadRow: View {
                 Button(action: run) {
                     Image(systemName: icon)
                         .font(.system(size: 17, weight: .semibold))
+                        .contentTransition(.symbolEffect(.replace))
                         .foregroundStyle(Palette.ink)
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())

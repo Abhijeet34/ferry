@@ -86,7 +86,7 @@ struct RootView: View {
                 .safeAreaInset(edge: .bottom) {
                     UndoBar(model: model).padding(.bottom, 60)
                 }
-                .animation(.default, value: model.pendingRemoval?.ids)
+                .motion(Motion.state, value: model.pendingRemoval?.ids)
             }
         }
         // Harbour's floating sheet: half height over the queue, full height when the keyboard needs it.

@@ -345,7 +345,7 @@ struct KeyButtonStyle: ButtonStyle {
                 .background(Capsule().fill(!enabled ? Palette.rule : lit ? Palette.key : Palette.fill))
                 .contentShape(Capsule())
                 .scaleEffect(configuration.isPressed ? 0.97 : 1)
-                .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+                .motion(Motion.press, value: configuration.isPressed)
         }
     }
 }
@@ -453,6 +453,32 @@ extension URL {
 
 /// Harbour's fact row (`.kv`): the label in slate, the value in ink at medium weight, both at
 /// 15 points on one line, the value cut in the middle so a link keeps its host and its name.
+/// Ferry's motion. Only state changes move; live numbers swap in place (PLAN goal 4), and
+/// Reduce Motion turns every one of these off.
+enum Motion {
+    /// A key under the finger.
+    static let press = Animation.easeOut(duration: 0.12)
+    /// Something the owner or a download changed: a row moving section, a sheet part opening.
+    static let state = Animation.snappy(duration: 0.3)
+}
+
+extension View {
+    /// `animation(_:value:)` that stands still under Reduce Motion.
+    func motion<V: Equatable>(_ animation: Animation, value: V) -> some View {
+        modifier(MotionModifier(animation: animation, value: value))
+    }
+}
+
+private struct MotionModifier<V: Equatable>: ViewModifier {
+    let animation: Animation
+    let value: V
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content.animation(reduceMotion ? nil : animation, value: value)
+    }
+}
+
 struct FactStyle: LabeledContentStyle {
     @Environment(\.dynamicTypeSize) private var size
 
