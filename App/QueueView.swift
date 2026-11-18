@@ -21,6 +21,14 @@ struct QueueView: View {
                 .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
             }
 
+            if !model.online && model.queue.contains(where: { $0.state == .queued || $0.state == .active }) {
+                Section {
+                    Label("No connection. Downloads wait for it and start on their own.", systemImage: "wifi.slash")
+                        .font(.legible(.subheadline))
+                        .foregroundStyle(Palette.slate)
+                }
+                .listRowBackground(Color.clear)
+            }
             ShortSection(title: "Needs attention", rows: attention, model: model, attention: true)
             ShortSection(title: "Downloading", rows: downloading, model: model, limit: .max)
             ShortSection(title: "Up next", rows: upNext, model: model)
@@ -247,7 +255,11 @@ struct DownloadRow: View {
             let left = reading.minutesLeft.map { " · \(Format.minutes($0))" } ?? ""
             Text("\(Format.bytes(reading.received))\(total)\(left)")
         case .queued:
-            Text(record.totalBytes.map { "Waiting · \(Format.bytes($0))" } ?? "Waiting")
+            if let reason = model.waitReason(for: record) {
+                Text(reason)
+            } else {
+                Text(record.totalBytes.map { "Waiting · \(Format.bytes($0))" } ?? "Waiting")
+            }
         case .paused:
             Label(record.totalBytes.map { "Paused · \(Format.bytes(record.receivedBytes)) of \(Format.bytes($0))" } ?? "Paused", systemImage: "pause.fill")
         case .failed:

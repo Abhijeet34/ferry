@@ -1,6 +1,7 @@
 import BackgroundTasks
 import FerryKit
 import Foundation
+import Network
 import Synchronization
 import UIKit
 
@@ -15,6 +16,9 @@ final class BackgroundRunner {
     let engine: DownloadEngine
     let handoff: RangeHandoff
     private let latest = LatestProgress()
+    private let path = NWPathMonitor()
+    /// Whether the device has a route; the engine holds the queue while it has none.
+    private(set) var online = true
     private var task: BGContinuedProcessingTask?
     /// True from submit until the task finishes, so a second scene activation cannot submit twice.
     private var requested = false
@@ -52,6 +56,7 @@ final class BackgroundRunner {
         }
         logRelay.runner = self
         observeAppState()
+        observeNetwork()
         Task { await sample() }
     }
 
@@ -276,6 +281,19 @@ final class BackgroundRunner {
     private var sampleCount = 0
     /// The last queue-wide byte count, so event rows and sample rows count the same thing.
     private var queueBytes: Int64 = 0
+
+    private func observeNetwork() {
+        path.pathUpdateHandler = { [weak self] update in
+            let available = update.status == .satisfied
+            Task { @MainActor in
+                guard let self, self.online != available else { return }
+                self.online = available
+                self.note("network \(available ? "up" : "down")")
+                await self.engine.setNetworkAvailable(available)
+            }
+        }
+        path.start(queue: DispatchQueue(label: "com.halderworks.ferry.path"))
+    }
 
     private func observeAppState() {
         let center = NotificationCenter.default

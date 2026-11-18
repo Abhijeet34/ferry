@@ -138,7 +138,7 @@ struct DetailView: View {
             let speed = reading.bytesPerSecond.map { " at \(Format.speed($0))" } ?? ""
             return "\(Format.bytes(reading.received))\(of)\(speed)"
         case .paused: return "\(Format.bytes(reading.received))\(of) · paused"
-        default: return "\(Format.bytes(reading.received))\(of) · waiting its turn"
+        default: return "\(Format.bytes(reading.received))\(of) · \(model.waitReason(for: record) ?? "waiting its turn")"
         }
     }
 
