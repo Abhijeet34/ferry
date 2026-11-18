@@ -8,6 +8,7 @@ struct DetailView: View {
     let id: Int64
     let model: AppModel
     @State private var preview: URL?
+    @State private var confirmingKeep = false
     @AppStorage("removeChoice") private var removeChoice = RemoveChoice.ask
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var size
@@ -55,14 +56,35 @@ struct DetailView: View {
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .safeAreaInset(edge: .bottom) { actions(record) }
+        .toolbar {
+            if record.state == .failed, Fault(record.lastError).checksum {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu("More", systemImage: "ellipsis") {
+                        Button("Keep anyway…", systemImage: "exclamationmark.triangle") { confirmingKeep = true }
+                    }
+                }
+            }
+        }
+        .confirmationDialog("Keep a file that does not match?", isPresented: $confirmingKeep, titleVisibility: .visible) {
+            Button("Keep anyway", role: .destructive) { model.keepAnyway(id) }
+        } message: {
+            Text("Ferry cannot tell whether it was damaged or changed. It moves to the Ferry folder and stays marked as not matching.")
+        }
     }
 
     @ViewBuilder private func head(_ record: DownloadRecord, _ reading: LiveMeter.Reading) -> some View {
         switch record.state {
         case .completed:
-            Label("Arrived \(record.finishedAt.map(Format.clock) ?? "")\(record.sha256 != nil ? " · checksum matches" : "")", systemImage: "checkmark.circle.fill")
-                .font(.legible(.subheadline))
-                .foregroundStyle(Palette.ok)
+            if Fault(record.lastError).checksum {
+                // Kept anyway: never shown as verified.
+                Label("Kept \(record.finishedAt.map(Format.clock) ?? "") · does not match its checksum", systemImage: "exclamationmark.triangle")
+                    .font(.legible(.subheadline))
+                    .foregroundStyle(Palette.fault)
+            } else {
+                Label("Arrived \(record.finishedAt.map(Format.clock) ?? "")\(record.sha256 != nil ? " · checksum matches" : "")", systemImage: "checkmark.circle.fill")
+                    .font(.legible(.subheadline))
+                    .foregroundStyle(Palette.ok)
+            }
             if let url = model.fileURL(for: record) {
                 HStack(spacing: 10) {
                     Button { preview = url } label: { Text("Open").frame(maxWidth: .infinity) }
@@ -78,6 +100,18 @@ struct DetailView: View {
             let fault = Fault(record.lastError)
             FaultText(headline: fault.headline, detail: fault.detail)
                 .padding(.top, 10)
+        case .active where model.checking[id] != nil:
+            // Bytes are all here; the file stays private until the hash matches.
+            Label("Checking checksum · \(model.checking[id] ?? 0)%", systemImage: "checkmark.shield")
+                .font(.legible(.headline, weight: .semibold))
+                .foregroundStyle(Palette.ink)
+                .monospacedDigit()
+                .contentTransition(.identity)
+                .padding(.top, 14)
+            FerryLine(fraction: Double(model.checking[id] ?? 0) / 100, color: Palette.ok)
+            Text("The file opens once it matches. Until then it stays inside Ferry.")
+                .font(.legible(.subheadline))
+                .foregroundStyle(Palette.slate)
         case .active, .queued, .paused:
             Figure(value: reading.percent.map(String.init) ?? "–", unit: "%")
                 .padding(.top, 14)
@@ -116,13 +150,16 @@ struct DetailView: View {
                         .labelStyle(TrailingIcon())
                 }
             }
-            if let started = record.startedAt, let finished = record.finishedAt, let total = record.totalBytes {
+            // A file kept anyway finished when the owner chose, not when its bytes arrived.
+            if !Fault(record.lastError).checksum, let started = record.startedAt, let finished = record.finishedAt, let total = record.totalBytes {
                 let seconds = max(0.1, finished.timeIntervalSince(started))
                 LabeledContent("Took", value: "\(Format.duration(seconds)) at \(Format.speed(Double(total) / seconds))")
             }
         }
         if record.state == .failed {
-            LabeledContent("From the server", value: record.serverReply ?? Fault.reply(record.lastError))
+            if let reply = record.serverReply ?? Fault.reply(record.lastError) {
+                LabeledContent("From the server", value: reply)
+            }
             LabeledContent("Tried", value: record.attempts == 1 ? "once" : "\(record.attempts) times")
         }
         LabeledContent("Link") {
@@ -140,10 +177,14 @@ struct DetailView: View {
         return layout {
             if let id = record.id {
                 switch record.state {
+                case .active where model.checking[id] != nil:
+                    primary("Stop") { model.pause(id) }
                 case .active, .queued:
                     primary("Pause") { model.pause(id) }
                 case .paused:
                     primary("Resume") { model.resume(id) }
+                case .failed where Fault(record.lastError).checksum:
+                    primary("Download again") { model.downloadAgain(id) }
                 case .failed:
                     primary("Retry") { model.retry(id) }
                 case .completed:

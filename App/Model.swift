@@ -17,6 +17,8 @@ final class AppModel {
     private(set) var counts: [Store.Filter: Int] = [:]
     /// The latest reading for each download that is moving, keyed by id.
     private(set) var readings: [Int64: LiveMeter.Reading] = [:]
+    /// Whole percent of the finished file hashed, for a download being checked against its SHA-256.
+    private(set) var checking: [Int64: Int] = [:]
     /// The whole queue as one reading, for the line under the Queue title.
     private(set) var queueReading = LiveMeter.Reading(received: 0, total: nil)
     private(set) var failure: String?
@@ -119,7 +121,13 @@ final class AppModel {
     /// One beat: sample the running download, then re-read, so values change together.
     private func tick() {
         let now = (clock.now - started) / .seconds(1)
-        if let live = runner?.liveProgress() {
+        let live = runner?.liveProgress()
+        if let live, let checked = live.checkedBytes, let total = live.totalBytes, total > 0 {
+            checking = [live.downloadID: Int(checked * 100 / total)]
+        } else {
+            checking = [:]
+        }
+        if let live, live.checkedBytes == nil {
             var meter = meters[live.downloadID] ?? LiveMeter()
             meter.record(received: live.receivedBytes, total: live.totalBytes, at: now)
             meters[live.downloadID] = meter
@@ -153,6 +161,33 @@ final class AppModel {
 
     func resume(_ id: Int64) {
         change(id, stopping: false) { $0.state = .queued }
+    }
+
+    /// After a checksum mismatch: delete the unverified file and fetch every byte again.
+    func downloadAgain(_ id: Int64) {
+        guard let runner else { return }
+        Task {
+            do {
+                try await runner.engine.downloadAgain(id)
+            } catch {
+                notice = "Ferry could not start the download again. \(error.localizedDescription)"
+            }
+            refresh()
+            runner.start()
+        }
+    }
+
+    /// The owner keeps a file that does not match its checksum; it stays marked as not matching.
+    func keepAnyway(_ id: Int64) {
+        guard let runner else { return }
+        Task {
+            do {
+                try await runner.engine.keepUnverified(id)
+            } catch {
+                notice = "Ferry could not keep the file. \(error.localizedDescription)"
+            }
+            refresh()
+        }
     }
 
     func retry(_ id: Int64) {

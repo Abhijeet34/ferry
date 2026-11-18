@@ -62,15 +62,13 @@ private struct QueueHeader: View {
     }
 
     private func rateLine(_ reading: LiveMeter.Reading, waiting: Int) -> Text {
-        var line = Text("")
-        if let speed = reading.bytesPerSecond, speed > 0 {
-            line = Text(Format.speed(speed)).font(.legible(.subheadline, weight: .semibold)).foregroundStyle(Palette.ink) + Text(" · ")
-        }
-        line = line + Text("\(waiting) up next")
+        var rest = "\(waiting) up next"
         if let seconds = reading.secondsLeft, model.queue.allSatisfy({ $0.totalBytes != nil }) {
-            line = line + Text(" · done about \(Format.clock(Date().addingTimeInterval(seconds)))")
+            rest += " · done about \(Format.clock(Date().addingTimeInterval(seconds)))"
         }
-        return line
+        guard let speed = reading.bytesPerSecond, speed > 0 else { return Text(rest) }
+        let rate = Text(Format.speed(speed)).font(.legible(.subheadline, weight: .semibold)).foregroundStyle(Palette.ink)
+        return Text("\(rate) · \(rest)")
     }
 }
 
@@ -220,6 +218,8 @@ struct DownloadRow: View {
             switch record.state {
             case .active, .queued: Button("Pause", systemImage: "pause.fill") { model.pause(id) }
             case .paused: Button("Resume", systemImage: "play.fill") { model.resume(id) }
+            case .failed where Fault(record.lastError).checksum:
+                Button("Download again", systemImage: "arrow.clockwise") { model.downloadAgain(id) }
             case .failed: Button("Retry", systemImage: "arrow.clockwise") { model.retry(id) }
             case .completed: EmptyView()
             }
@@ -237,6 +237,8 @@ struct DownloadRow: View {
 
     @ViewBuilder private func meta(_ reading: LiveMeter.Reading) -> some View {
         switch record.state {
+        case .active where model.checking[record.id ?? -1] != nil:
+            Text("Checking checksum · \(model.checking[record.id ?? -1] ?? 0)%")
         case .active:
             let total = reading.total.map { " of \(Format.bytes($0))" } ?? ""
             let left = reading.minutesLeft.map { " · \(Format.minutes($0))" } ?? ""
@@ -289,6 +291,10 @@ struct Fault {
     let short: String
     let detail: String
     let pasteNewLink: Bool
+    /// A checksum mismatch: retrying would only re-check the same bytes, so the way out is
+    /// Download again, or Keep anyway behind a confirmation.
+    var checksum: Bool { headline == Self.checksumHeadline }
+    static let checksumHeadline = "This file does not match its checksum"
 
     init(_ raw: String?) {
         let raw = raw ?? ""
@@ -305,7 +311,7 @@ struct Fault {
         case let code?:
             self.init("The server refused the download", "Server refused · \(code)", "Retry, or get a fresh link where you found this one.", true)
         case nil where raw.contains("checksumMismatch"):
-            self.init("This file does not match its checksum", "Does not match its checksum",
+            self.init(Self.checksumHeadline, "Does not match its checksum",
                       "It may be damaged or changed on the way. Download it again.", false)
         case nil where raw.contains("io(errno: 28)"):
             self.init("Not enough space", "Not enough space", "Free up space, then retry; what arrived so far is kept.", false)
@@ -317,8 +323,9 @@ struct Fault {
     }
 
     /// What the server said, in words, for the detail's "From the server" row.
-    static func reply(_ raw: String?) -> String {
-        guard let status = raw?.firstMatch(of: /httpStatus\((\d+)\)/).flatMap({ Int($0.1) }) else { return "No reply" }
+    /// Nil when the fault is not the server's answer, such as a checksum mismatch.
+    static func reply(_ raw: String?) -> String? {
+        guard let status = raw?.firstMatch(of: /httpStatus\((\d+)\)/).flatMap({ Int($0.1) }) else { return nil }
         return "\(status) · \(HTTPURLResponse.localizedString(forStatusCode: status))"
     }
 
