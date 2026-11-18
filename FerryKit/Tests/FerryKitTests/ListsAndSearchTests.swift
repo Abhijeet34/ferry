@@ -221,7 +221,8 @@ struct ListsAndSearchTests {
         }
         #expect(try store.unfinished().compactMap(\.id) == [waiting, failed])
         let plan = try store.explainUnfinished()
-        #expect(plan.contains("download_state_finished"), "the query scans the table: \(plan)")
+        // Any state index will do; what matters is that the beat never walks the whole table.
+        #expect(plan.contains("USING INDEX") && !plan.contains("SCAN download"), "the query scans the table: \(plan)")
     }
 
     /// The background task's progress is the sum over every web download that has not failed;

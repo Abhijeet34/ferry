@@ -220,17 +220,7 @@ public final class Store: Sendable {
         if let checksum, checksum.count != 64 || !checksum.allSatisfy(\.isHexDigit) {
             throw StoreError.invalidChecksum(sha256 ?? "")
         }
-        guard let url = URL(string: trimmed), let scheme = url.scheme?.lowercased() else {
-            throw StoreError.unsupportedURL(trimmed)
-        }
-        let kind: DownloadRecord.Kind
-        if scheme == "http" || scheme == "https", let host = url.host(), !host.isEmpty {
-            kind = .http
-        } else if scheme == "magnet" {
-            kind = .torrent
-        } else {
-            throw StoreError.unsupportedURL(trimmed)
-        }
+        let kind = try Self.kind(ofLink: trimmed)
         var record = DownloadRecord(
             id: nil, url: trimmed, kind: kind, state: .queued, fileName: nil, totalBytes: nil,
             receivedBytes: 0, validator: nil, priority: 0, sha256: checksum, lastError: nil, createdAt: now, updatedAt: now,
@@ -240,15 +230,24 @@ public final class Store: Sendable {
         return record
     }
 
+    /// The one rule for what Ferry accepts as a link, shared by every way a link gets in:
+    /// http(s) with a host, or magnet. Widening it is a security change (AGENTS.md).
+    private static func kind(ofLink trimmed: String) throws -> DownloadRecord.Kind {
+        guard let url = URL(string: trimmed), let scheme = url.scheme?.lowercased() else {
+            throw StoreError.unsupportedURL(trimmed)
+        }
+        if scheme == "http" || scheme == "https", let host = url.host(), !host.isEmpty { return .http }
+        if scheme == "magnet" { return .torrent }
+        throw StoreError.unsupportedURL(trimmed)
+    }
+
     /// Points a web download at a new link, for a file that moved or a link that expired. The
     /// link passes the same gate as `add(url:)`, web only, since a magnet is a different download;
     /// it starts over, since nothing fetched from the old link is known to belong to the new one.
     public func replaceLink(_ id: Int64, with string: String, now: Date = Date()) throws {
         let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: trimmed), let scheme = url.scheme?.lowercased(),
-              scheme == "http" || scheme == "https", let host = url.host(), !host.isEmpty else {
-            throw StoreError.unsupportedURL(trimmed)
-        }
+        // A failed web download takes only another web link; a magnet is a new download.
+        guard try Self.kind(ofLink: trimmed) == .http else { throw StoreError.unsupportedURL(trimmed) }
         try writer.write { db in
             try SegmentRecord.filter(Column("downloadID") == id).deleteAll(db)
             guard var record = try DownloadRecord.fetchOne(db, key: id) else { return }
@@ -275,17 +274,19 @@ public final class Store: Sendable {
         }
     }
 
+    /// `unfinished()`'s query, one value so its plan test checks the query that runs.
+    private static var unfinishedRequest: QueryInterfaceRequest<DownloadRecord> {
+        let states = DownloadRecord.State.allCases.filter { $0 != .completed }.map(\.rawValue)
+        return DownloadRecord
+            .filter(states.contains(Column("state")))
+            .order(Column("priority").desc, Column("createdAt"), Column("id"))
+    }
+
     /// Every download not yet finished, in queue order. Read on every beat of the screen, so it
     /// reads through the state index instead of every row: with 20,000 finished downloads the
     /// whole-table read took the main thread about 190 ms a second on the iPhone 13.
     public func unfinished() throws -> [DownloadRecord] {
-        let states = DownloadRecord.State.allCases.filter { $0 != .completed }.map(\.rawValue)
-        return try writer.read { db in
-            try DownloadRecord
-                .filter(states.contains(Column("state")))
-                .order(Column("priority").desc, Column("createdAt"), Column("id"))
-                .fetchAll(db)
-        }
+        try writer.read { db in try Self.unfinishedRequest.fetchAll(db) }
     }
 
     /// Saved and expected bytes across every web download that has not failed, summed in SQLite:
@@ -303,10 +304,8 @@ public final class Store: Sendable {
 
     /// The query plan of `unfinished()`, for the test that keeps it on the index.
     func explainUnfinished() throws -> String {
-        let states = DownloadRecord.State.allCases.filter { $0 != .completed }.map(\.rawValue)
-        return try writer.read { db in
-            let request = DownloadRecord.filter(states.contains(Column("state")))
-            let statement = try request.makePreparedRequest(db).statement
+        try writer.read { db in
+            let statement = try Self.unfinishedRequest.makePreparedRequest(db).statement
             return try Row.fetchAll(db, sql: "EXPLAIN QUERY PLAN " + statement.sql, arguments: statement.arguments)
                 .map { $0["detail"] as String? ?? "" }.joined(separator: "; ")
         }
