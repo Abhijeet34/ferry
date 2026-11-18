@@ -100,6 +100,23 @@ final class AppModel {
         }
     }
 
+    /// Months with finished downloads, newest first, for the Finished month list.
+    func finishedMonths() -> [(month: Date, count: Int)] {
+        (try? store?.finishedMonths()) ?? []
+    }
+
+    /// Loads Finished down to the start of `month`, so a jump can scroll to rows never paged in.
+    func loadFinished(through month: Date) {
+        guard let store, (finished.last?.finishedAt ?? .distantFuture) >= month else { return }
+        do {
+            finished = try store.finished(since: month)
+            finishedComplete = false
+            loadMoreFinished()
+        } catch {
+            notice = "Ferry could not read older downloads. \(error.localizedDescription)"
+        }
+    }
+
     func search(_ text: String) -> [DownloadRecord] {
         (try? store?.search(text)) ?? []
     }

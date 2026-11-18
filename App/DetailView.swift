@@ -229,15 +229,77 @@ struct TrailingIcon: LabelStyle {
 /// Finished, newest first, by day; older pages load along the index as the list nears its end.
 struct FinishedView: View {
     let model: AppModel
+    /// Rows on screen now; the newest of them names the month in the header.
+    @State private var visible: Set<Int64> = []
+    @State private var months: [(month: Date, count: Int)] = []
 
     var body: some View {
+        ScrollViewReader { proxy in
+            list
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    if months.count > 1, let month = topMonth {
+                        monthMenu(current: month, proxy: proxy)
+                    }
+                }
+        }
+        .task(id: model.finished.count) { months = model.finishedMonths() }
+    }
+
+    /// The month of the newest row on screen, which is the topmost one in this newest-first list.
+    private var topMonth: Date? {
+        let shown = model.finished.filter { visible.contains($0.id ?? -1) }
+        let date = shown.compactMap(\.finishedAt).max() ?? model.finished.first?.finishedAt
+        return date.flatMap { Calendar.current.dateInterval(of: .month, for: $0)?.start }
+    }
+
+    /// Names where the list is; its system menu jumps to any month, loading older rows first.
+    private func monthMenu(current: Date, proxy: ScrollViewProxy) -> some View {
+        Menu {
+            ForEach(months, id: \.month) { entry in
+                Button("\(entry.month.formatted(.dateTime.month(.wide).year())) · \(entry.count)") {
+                    jump(to: entry.month, proxy: proxy)
+                }
+            }
+        } label: {
+            Label(current.formatted(.dateTime.month(.wide).year()), systemImage: "chevron.up.chevron.down")
+                .labelStyle(TrailingIcon())
+                .font(.legible(.subheadline, weight: .semibold))
+                .foregroundStyle(Palette.ink)
+                .frame(minHeight: 44)
+        }
+        .accessibilityLabel("Month, \(current.formatted(.dateTime.month(.wide).year()))")
+        .accessibilityHint("Jumps to another month")
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 20)
+        .background(Palette.ground)
+    }
+
+    private func jump(to month: Date, proxy: ScrollViewProxy) {
+        model.loadFinished(through: month)
+        let end = Calendar.current.date(byAdding: .month, value: 1, to: month) ?? month
+        guard let target = model.finished.first(where: { ($0.finishedAt ?? .distantPast) < end })?.id else { return }
+        // The rows just loaded are laid out on the next pass; scroll once they exist.
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(50))
+            // A List scrolls by its ForEach identity, which is the record's optional id.
+            proxy.scrollTo(Optional(target), anchor: .top)
+        }
+    }
+
+    private var list: some View {
         SelectableList {
             ForEach(days, id: \.title) { day in
                 Section {
                     ForEach(day.rows) { record in
                         DownloadRow(record: record, model: model)
+                            // A List row appears and disappears as it scrolls; onScrollVisibilityChange
+                            // does not fire for List rows.
                             .onAppear {
+                                if let id = record.id { visible.insert(id) }
                                 if record.id == model.finished.last?.id { model.loadMoreFinished() }
+                            }
+                            .onDisappear {
+                                if let id = record.id { visible.remove(id) }
                             }
                     }
                 } header: {
