@@ -240,6 +240,34 @@ public final class Store: Sendable {
         return record
     }
 
+    /// Points a web download at a new link, for a file that moved or a link that expired. The
+    /// link passes the same gate as `add(url:)`, web only, since a magnet is a different download;
+    /// it starts over, since nothing fetched from the old link is known to belong to the new one.
+    public func replaceLink(_ id: Int64, with string: String, now: Date = Date()) throws {
+        let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed), let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https", let host = url.host(), !host.isEmpty else {
+            throw StoreError.unsupportedURL(trimmed)
+        }
+        try writer.write { db in
+            try SegmentRecord.filter(Column("downloadID") == id).deleteAll(db)
+            guard var record = try DownloadRecord.fetchOne(db, key: id) else { return }
+            record.url = trimmed
+            record.host = Self.host(of: trimmed)
+            record.state = .queued
+            record.lastError = nil
+            record.serverReply = nil
+            record.receivedBytes = 0
+            record.totalBytes = nil
+            record.fileName = nil
+            record.validator = nil
+            record.retryAt = nil
+            record.autoRetries = 0
+            record.updatedAt = now
+            try record.update(db)
+        }
+    }
+
     /// Highest priority first, then oldest first: the order the scheduler starts them.
     public func downloads() throws -> [DownloadRecord] {
         try writer.read { db in
