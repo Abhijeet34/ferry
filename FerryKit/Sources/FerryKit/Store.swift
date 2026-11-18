@@ -262,6 +262,31 @@ public final class Store: Sendable {
         }
     }
 
+    /// Each month with finished downloads, newest first, with how many finished in it. Reads only
+    /// finish times, which the Finished index covers, so 20,000 rows cost one index walk.
+    public func finishedMonths(calendar: Calendar = .current) throws -> [(month: Date, count: Int)] {
+        let times = try writer.read { db in
+            try Date.fetchAll(db, sql: "SELECT finishedAt FROM download WHERE state = 'completed' AND finishedAt IS NOT NULL ORDER BY finishedAt DESC")
+        }
+        var months: [(month: Date, count: Int)] = []
+        for time in times {
+            guard let month = calendar.dateInterval(of: .month, for: time)?.start else { continue }
+            if months.last?.month == month { months[months.count - 1].count += 1 } else { months.append((month, 1)) }
+        }
+        return months
+    }
+
+    /// Every finished download from `date` to now, newest first, for a jump to an older month.
+    public func finished(since date: Date) throws -> [DownloadRecord] {
+        try writer.read { db in
+            try DownloadRecord
+                .filter(Column("state") == DownloadRecord.State.completed.rawValue)
+                .filter(Column("finishedAt") >= date)
+                .order(Column("finishedAt").desc, Column("id").desc)
+                .fetchAll(db)
+        }
+    }
+
     /// Downloads whose name or host has a word starting with each typed word, best match first.
     /// Empty or punctuation-only text matches nothing rather than everything.
     public func search(_ text: String, limit: Int = 50) throws -> [DownloadRecord] {

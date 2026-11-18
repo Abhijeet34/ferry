@@ -185,4 +185,23 @@ struct ListsAndSearchTests {
         }
         #expect(count == 1)
     }
+
+    @Test func finishedMonthsCountEachMonthNewestFirst() throws {
+        let store = try Store.inMemory()
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        let day: TimeInterval = 86_400
+        // 2027-01-15, then 40 days back (December), then 70 days back (November).
+        let start = Date(timeIntervalSince1970: 1_799_971_200)
+        try seedFinished(store, names: ["nov-a", "nov-b"], start: start.addingTimeInterval(-70 * day))
+        try seedFinished(store, names: ["dec-a"], start: start.addingTimeInterval(-40 * day))
+        try seedFinished(store, names: ["jan-a", "jan-b", "jan-c"], start: start)
+
+        let months = try store.finishedMonths(calendar: calendar)
+        #expect(months.map(\.count) == [3, 1, 2])
+        #expect(months.map { calendar.component(.month, from: $0.month) } == [1, 12, 11])
+
+        let sinceDecember = try store.finished(since: months[1].month)
+        #expect(sinceDecember.compactMap(\.fileName) == ["jan-c", "jan-b", "jan-a", "dec-a"])
+    }
 }
