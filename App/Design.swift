@@ -51,9 +51,11 @@ extension Font {
     /// in, and building a CoreText font each time cost frames on the iPhone 13.
     @MainActor
     static func legible(_ style: UIFont.TextStyle, weight: UIFont.Weight = .regular) -> Font {
-        let key = LegibleKey(style: style, weight: weight, size: UIApplication.shared.preferredContentSizeCategory)
-        if let font = legibleFonts[key] { return font }
+        // The point size already follows the text size setting, and reading it needs no
+        // UIApplication, which the Share extension may not touch.
         let size = UIFont.preferredFont(forTextStyle: style).pointSize
+        let key = LegibleKey(style: style, weight: weight, size: size)
+        if let font = legibleFonts[key] { return font }
         let font = Font(Legibility.font(UIFont.systemFont(ofSize: size, weight: weight)) as UIFont)
         legibleFonts[key] = font
         return font
@@ -65,7 +67,7 @@ extension Font {
 private struct LegibleKey: Hashable {
     var style: UIFont.TextStyle
     var weight: UIFont.Weight
-    var size: UIContentSizeCategory
+    var size: CGFloat
 }
 
 /// Byte, speed and time text, one place for every screen.
