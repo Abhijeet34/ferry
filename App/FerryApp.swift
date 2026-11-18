@@ -60,42 +60,27 @@ struct RootView: View {
             if let failure = model.failure {
                 ContentUnavailableView("Ferry could not start", systemImage: "exclamationmark.triangle", description: Text(failure))
             } else {
-                TabView(selection: $tab) {
-                    Tab(value: AppTab.queue) {
-                        stack { QueueView(model: model, adding: $adding, settings: $settings, showFinished: { tab = .finished }) }
-                    } label: {
-                        Label { Text("Queue") } icon: { Image(systemName: "arrow.down.circle").environment(\.symbolVariants, .none) }
-                    }
-                    // Downloads still to come; a failed one waits on the owner, not on Ferry.
-                    .badge(model.queue.filter { $0.state != .failed }.count)
-                    Tab(value: AppTab.finished) {
-                        stack { FinishedView(model: model, settings: $settings) }
-                    } label: {
-                        Label { Text("Finished") } icon: { Image(systemName: "checkmark.circle").environment(\.symbolVariants, .none) }
-                    }
-                    // With fewer than two downloads there is nothing to search, so no button. Hidden
-                    // rather than left out: an `if` here stops iOS setting the search button apart.
-                    Tab(value: AppTab.search, role: .search) {
-                        stack { SearchView(model: model, text: $searchText, tokens: $searchTokens) }
-                    }
-                    .hidden(!canSearch)
+                // On the TabView: on iOS 27 only this sets the search button apart and docks its
+                // field at the bottom, as Harbour draws it (measured on the iPhone 17 simulator,
+                // iOS 27.2). Only while there is something to search: with the search tab hidden
+                // iOS docks the field on the Queue instead (measured 2026-11-18). The two branches
+                // are two views, so the TabView is rebuilt when search comes or goes, which also
+                // stops the field lingering on the Queue after the tab appears.
+                if canSearch {
+                    tabs
+                        .searchable(text: $searchText, tokens: $searchTokens, prompt: "Name or site") { token in
+                            Text(token.title)
+                        }
+                        .tabViewSearchActivation(.searchTabSelection)
+                } else {
+                    tabs
                 }
-                // On the TabView: on iOS 27 only this sets the search button apart and docks its field
-                // at the bottom, as Harbour draws it (measured on the iPhone 17 simulator, iOS 27.2).
-                .searchable(text: $searchText, tokens: $searchTokens, prompt: "Name or site") { token in
-                    Text(token.title)
-                }
-                .tabViewSearchActivation(.searchTabSelection)
-                // Showing or hiding the search tab leaves its field docked on the Queue until the
-                // TabView next redraws (iOS 27.2, measured 2026-11-18), so it is rebuilt once when
-                // that changes: at the second download, and when the list drops below two.
-                .id(canSearch)
-                .safeAreaInset(edge: .bottom) {
-                    UndoBar(model: model).padding(.bottom, 60)
-                }
-                .motion(Motion.state, value: model.pendingRemoval?.ids)
             }
         }
+        .safeAreaInset(edge: .bottom) {
+            if model.failure == nil { UndoBar(model: model).padding(.bottom, 60) }
+        }
+        .motion(Motion.state, value: model.pendingRemoval?.ids)
         // Harbour's floating sheet: half height over the queue, full height when the keyboard needs it.
         .sheet(isPresented: $adding) { AddSheet(model: model).presentationDetents([.medium, .large]) }
         .sheet(isPresented: $settings) { SettingsSheet(model: model) }
@@ -109,6 +94,39 @@ struct RootView: View {
         } message: {
             Text(model.notice ?? "")
         }
+    }
+
+    private var tabs: some View {
+        TabView(selection: $tab) {
+            Tab(value: AppTab.queue) {
+                stack { QueueView(model: model, adding: $adding, settings: $settings, showFinished: { tab = .finished }) }
+            } label: {
+                Label { Text("Queue") } icon: { Self.outline("arrow.down.circle") }
+            }
+            // Downloads still to come; a failed one waits on the owner, not on Ferry.
+            .badge(model.queue.filter { $0.state != .failed }.count)
+            Tab(value: AppTab.finished) {
+                stack { FinishedView(model: model, settings: $settings) }
+            } label: {
+                Label { Text("Finished") } icon: { Self.outline("checkmark.circle") }
+            }
+            // With fewer than two downloads there is nothing to search, so no button. Hidden
+            // rather than left out: an `if` here stops iOS setting the search button apart.
+            Tab(value: AppTab.search, role: .search) {
+                stack { SearchView(model: model, text: $searchText, tokens: $searchTokens) }
+            }
+            .hidden(!canSearch)
+        }
+    }
+
+    /// Harbour's tab icons are outlines. The tab bar swaps any symbol for its filled form while
+    /// the TabView is not searchable, `symbolVariants` and UIKit symbols alike (iOS 27.2, measured
+    /// 2026-11-18), so the outline goes in as a template bitmap it cannot swap.
+    private static func outline(_ name: String) -> Image {
+        let config = UIImage.SymbolConfiguration(pointSize: 17, weight: .regular, scale: .large)
+        guard let symbol = UIImage(systemName: name, withConfiguration: config) else { return Image(systemName: name) }
+        let bitmap = UIGraphicsImageRenderer(size: symbol.size).image { _ in symbol.draw(at: .zero) }
+        return Image(uiImage: bitmap.withRenderingMode(.alwaysTemplate))
     }
 
     private func stack(@ViewBuilder _ content: () -> some View) -> some View {
