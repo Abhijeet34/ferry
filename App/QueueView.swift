@@ -345,6 +345,11 @@ struct Fault {
         case nil where raw.contains("checksumMismatch"):
             self.init(Self.checksumHeadline, "Does not match its checksum",
                       "It may be damaged or changed on the way. Download it again.", false)
+        case nil where raw.contains("notEnoughSpace"):
+            let needed = raw.firstMatch(of: /notEnoughSpace\(needed: (\d+)\)/).flatMap { Int64($0.1) }
+            let amount = needed.map(Format.bytes) ?? "some space"
+            self.init("Not enough space", "Needs \(amount) more space",
+                      "Free up \(amount) on this \(UIDevice.current.localizedModel), then retry. Nothing was downloaded.", false)
         case nil where raw.contains("io(errno: 28)"):
             self.init("Not enough space", "Not enough space", "Free up space, then retry; what arrived so far is kept.", false)
         case nil where raw.contains("validatorChanged"):
