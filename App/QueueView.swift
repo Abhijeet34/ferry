@@ -251,10 +251,12 @@ struct DownloadRow: View {
                     Button("Copy link", systemImage: "doc.on.doc") { UIPasteboard.general.url = url }
                     ShareLink("Share link", item: url)
                 }
-                Divider()
-                Button("Remove…", systemImage: "trash", role: .destructive) { askToRemove() }
             }
             .tint(Palette.ink)
+            Divider()
+            // Outside the ink: a destructive item draws its icon in the system red with its words.
+            Button("Remove…", systemImage: "trash", role: .destructive) { askToRemove() }
+                .tint(Palette.fault)
         }
     }
 
