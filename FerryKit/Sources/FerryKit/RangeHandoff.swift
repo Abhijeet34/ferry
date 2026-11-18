@@ -48,11 +48,13 @@ public final class RangeHandoff: NSObject, URLSessionDownloadDelegate, @unchecke
     }
 
     /// Hands the download's unfinished ranges to the session in chunks; returns how many.
-    /// Only a ranged download with a validator can be handed off, because each chunk must be
-    /// refused rather than spliced if the file changed.
+    /// Only a ranged download with a strong validator can be handed off, because each chunk must
+    /// be refused rather than spliced if the file changed, and only a strong one can go in
+    /// If-Range; a weak-ETag download stays with the engine, which checks every reply's ETag.
     @discardableResult
     public func handOff(downloadID: Int64, url: URL, userAgent: String? = nil) throws -> Int {
-        guard let checkpoint = try store.checkpoint(for: downloadID) else { return 0 }
+        guard let checkpoint = try store.checkpoint(for: downloadID),
+              let validator = Validator.ifRange(checkpoint.validator) else { return 0 }
         var count = 0
         for range in checkpoint.ranges where range.flushed < range.end {
             var offset = range.flushed
@@ -60,7 +62,7 @@ public final class RangeHandoff: NSObject, URLSessionDownloadDelegate, @unchecke
                 let end = min(offset + chunkSize, range.end)
                 var request = URLRequest(url: url)
                 request.setValue("bytes=\(offset)-\(end - 1)", forHTTPHeaderField: "Range")
-                request.setValue(checkpoint.validator, forHTTPHeaderField: "If-Range")
+                request.setValue(validator, forHTTPHeaderField: "If-Range")
                 if let userAgent { request.setValue(userAgent, forHTTPHeaderField: "User-Agent") }
                 let task = session.downloadTask(with: request)
                 task.taskDescription = Chunk(downloadID: downloadID, start: offset, end: end).description

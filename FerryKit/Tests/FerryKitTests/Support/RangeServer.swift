@@ -39,6 +39,9 @@ final class RangeServer: @unchecked Sendable {
         /// The first request, the probe, is answered only after this many seconds, as a slow
         /// server's is, so a test knows the engine is inside its probe.
         var firstAnswerDelay: Double = 0
+        /// Each 206 carries at most this many bytes, as CDNs that cap a range reply do; RFC 9110
+        /// section 14.4 allows a subset of the range asked for.
+        var partialCap: Int64?
     }
 
     private var delayedFirst = false
@@ -173,12 +176,15 @@ final class RangeServer: @unchecked Sendable {
         var start: Int64 = 0
         var end: Int64 = size - 1
         var partial = false
-        let ifRangeHolds = headers["if-range"].map { $0 == etag } ?? true
+        // RFC 9110 section 13.1.5: If-Range compares strongly, so a weak tag never holds and
+        // the whole file is sent, as a strict server does.
+        let ifRangeHolds = headers["if-range"].map { !$0.hasPrefix("W/") && $0 == etag } ?? true
         if options.supportsRanges, ifRangeHolds, let range = headers["range"], range.hasPrefix("bytes=") {
             let bounds = range.dropFirst(6).split(separator: "-", omittingEmptySubsequences: false)
             if bounds.count == 2, let lower = Int64(bounds[0]) {
                 start = lower
                 end = Int64(bounds[1]).map { min($0, size - 1) } ?? size - 1
+                if let cap = options.partialCap { end = min(end, start + cap - 1) }
                 partial = true
             }
         }

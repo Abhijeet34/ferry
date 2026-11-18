@@ -27,6 +27,22 @@ public enum DownloadError: Error, Equatable {
     case checksumNotMismatched
 }
 
+public enum Validator {
+    /// The validator to send in `If-Range`, or nil for a weak ETag, which RFC 9110 section
+    /// 13.1.5 forbids there: a strict server then ignores Range and sends the whole file.
+    public static func ifRange(_ validator: String?) -> String? {
+        guard let validator, !validator.hasPrefix("W/") else { return nil }
+        return validator
+    }
+
+    /// Whether a 206 still comes from the file that was probed. With If-Range the server checks
+    /// that itself; with a weak ETag, which cannot go in If-Range, the response's own ETag must match.
+    public static func holds(_ validator: String?, for response: HTTPURLResponse?) -> Bool {
+        guard let validator, validator.hasPrefix("W/") else { return true }
+        return response?.value(forHTTPHeaderField: "ETag") == validator
+    }
+}
+
 public enum Probe {
     /// Probes with a one-byte ranged GET rather than HEAD, because many servers answer HEAD
     /// with different headers (or not at all) than the GET that follows.

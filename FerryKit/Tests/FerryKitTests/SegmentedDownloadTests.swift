@@ -144,6 +144,45 @@ struct SegmentedDownloadTests {
         }
     }
 
+    /// RFC 9110 section 13.1.5: a weak ETag may not go in If-Range, and a strict server ignores
+    /// Range when it does; the download must still run in parallel and come out whole.
+    @Test func aWeakETagStillDownloadsInParallel() async throws {
+        var options = RangeServer.Options()
+        options.etag = "W/\"v1\""
+        let (server, url, dir, expected) = try await serve(size: 16 * Self.mib + 3, options)
+        defer { server.stop(); try? FileManager.default.removeItem(at: dir) }
+        let output = dir.appendingPathComponent("out.bin")
+        let stats = try await SegmentedDownload(url: url, destination: output, connections: 4).run()
+        #expect(try Fixtures.sha256(output) == expected)
+        #expect(stats.connectionLimit == 4)
+    }
+
+    @Test func aWeakETagThatChangesIsRefusedNotSpliced() async throws {
+        var options = RangeServer.Options()
+        options.etag = "W/\"v1\""
+        options.etagAfterFirstRequest = "W/\"v2\""
+        let (server, url, dir, _) = try await serve(size: 16 * Self.mib, options)
+        defer { server.stop(); try? FileManager.default.removeItem(at: dir) }
+        let download = SegmentedDownload(url: url, destination: dir.appendingPathComponent("out.bin"), connections: 4)
+        await #expect(throws: DownloadError.validatorChanged) {
+            _ = try await download.run()
+        }
+    }
+
+    /// RFC 9110 section 14.4: a server may send less of a range than asked. That is not a fault,
+    /// so the rest is asked for at once and the connection count holds.
+    @Test func aServerThatCapsEachRangeKeepsEveryConnection() async throws {
+        var options = RangeServer.Options()
+        options.partialCap = Int64(Self.mib)
+        let (server, url, dir, expected) = try await serve(size: 12 * Self.mib + 5, options)
+        defer { server.stop(); try? FileManager.default.removeItem(at: dir) }
+        let output = dir.appendingPathComponent("out.bin")
+        let stats = try await SegmentedDownload(url: url, destination: output, connections: 4).run()
+        #expect(try Fixtures.sha256(output) == expected)
+        #expect(stats.connectionLimit == 4, "capped replies halved the connections to \(stats.connectionLimit)")
+        #expect(stats.retries == 0)
+    }
+
     @Test func progressIsMonotonicAndEndsAtTheFileSize() async throws {
         let (server, url, dir, _) = try await serve(size: 10 * Self.mib + 3)
         defer { server.stop(); try? FileManager.default.removeItem(at: dir) }

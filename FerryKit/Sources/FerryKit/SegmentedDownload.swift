@@ -62,6 +62,8 @@ public final class SegmentedDownload: NSObject, URLSessionDataDelegate, @uncheck
         var done = false
         /// A range waiting to retry does not start before this.
         var notBefore: ContinuousClock.Instant?
+        /// Where the current reply ends when the server sent less of the range than asked.
+        var servedEnd: Int64?
 
         init(start: Int64, end: Int64, flushed: Int64) {
             self.start = start
@@ -312,7 +314,7 @@ public final class SegmentedDownload: NSObject, URLSessionDataDelegate, @uncheck
             request.setValue("bytes=\(segment.cursor)-\(segment.end - 1)", forHTTPHeaderField: "Range")
             // If the file changed since the probe, the server answers 200 with the new file
             // instead of 206, and didReceive(response:) refuses it rather than splice two versions.
-            if let validator = probe.validator {
+            if let validator = Validator.ifRange(probe.validator) {
                 request.setValue(validator, forHTTPHeaderField: "If-Range")
             }
         }
@@ -343,11 +345,16 @@ public final class SegmentedDownload: NSObject, URLSessionDataDelegate, @uncheck
                 completionHandler(.cancel)
                 return retryOrFail(segment, error: DownloadError.httpStatus(status), retryAfter: http.flatMap(Self.retryAfter))
             }
+            guard Validator.holds(probe.validator, for: http) else {
+                completionHandler(.cancel)
+                return fail(DownloadError.validatorChanged)
+            }
             let contentRange = http?.value(forHTTPHeaderField: "Content-Range")
             guard contentRange?.hasPrefix("bytes \(segment.cursor)-") == true else {
                 completionHandler(.cancel)
                 return fail(DownloadError.unexpectedContentRange(expectedStart: segment.cursor, got: contentRange))
             }
+            segment.servedEnd = contentRange.flatMap(Self.lastByte).map { $0 + 1 }.flatMap { $0 < segment.end ? $0 : nil }
         } else if status != 200 {
             completionHandler(.cancel)
             return fail(DownloadError.httpStatus(status))
@@ -386,9 +393,24 @@ public final class SegmentedDownload: NSObject, URLSessionDataDelegate, @uncheck
             guard flush(segment) else { return }
             segment.done = true
             segmentFinished()
+        } else if let served = segment.servedEnd, segment.cursor >= served {
+            // The server sent all it promised, less than asked: ask for the rest at once, with
+            // no back-off, since nothing failed.
+            guard flush(segment) else { return }
+            segments.removeValue(forKey: task.taskIdentifier)
+            segment.task = nil
+            segment.servedEnd = nil
+            pending.append(segment)
+            fillSlots()
         } else {
             retryOrFail(segment, error: DownloadError.shortRead(segmentStart: segment.start), retryAfter: nil)
         }
+    }
+
+    /// The last byte in a `Content-Range` such as `bytes 0-1023/4096`.
+    static func lastByte(_ contentRange: String) -> Int64? {
+        guard let dash = contentRange.firstIndex(of: "-"), let slash = contentRange.firstIndex(of: "/") else { return nil }
+        return Int64(contentRange[contentRange.index(after: dash)..<slash])
     }
 
     // MARK: - Retry and back-off
