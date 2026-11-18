@@ -32,6 +32,9 @@ final class RangeServer: @unchecked Sendable {
         /// Requests beyond this many open bodies get no answer at all, as transfers a system
         /// has deferred look to the client.
         var stallBeyond: Int?
+        /// The first this many requests, the probe included, answer 503 with no body, as a
+        /// server that is briefly down does.
+        var unavailableFirst = 0
     }
 
     /// What the server saw, for tests to assert on.
@@ -127,7 +130,9 @@ final class RangeServer: @unchecked Sendable {
         if let agent = headers["user-agent"] { seenState.userAgents.insert(agent) }
         let etag = requests > 1 ? (options.etagAfterFirstRequest ?? options.etag) : options.etag
         var refusal: Int?
-        if requests > 1, let status = options.statusAfterProbe {
+        if requests <= options.unavailableFirst {
+            refusal = 503
+        } else if requests > 1, let status = options.statusAfterProbe {
             refusal = status
         } else if let cap = options.maxConcurrent, active >= cap {
             refusal = options.overLimitStatus

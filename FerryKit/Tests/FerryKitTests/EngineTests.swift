@@ -21,13 +21,14 @@ struct EngineTests {
         return Served(server: server, url: try await server.start(), sha256: try Fixtures.sha256(source))
     }
 
-    private func engine(_ store: Store, in dir: URL, onProgress: @escaping @Sendable (DownloadEngine.Progress) -> Void = { _ in }) throws -> DownloadEngine {
+    private func engine(_ store: Store, in dir: URL, retryDelays: [Duration]? = nil, onProgress: @escaping @Sendable (DownloadEngine.Progress) -> Void = { _ in }) throws -> DownloadEngine {
         let downloads = dir.appendingPathComponent("Downloads")
         try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
         var options = DownloadEngine.Options()
         options.connections = 4
         options.retryBaseDelay = .milliseconds(10)
         options.checkpointInterval = .milliseconds(20)
+        if let retryDelays { options.retryDelays = retryDelays }
         return DownloadEngine(store: store, directory: downloads, partials: dir.appendingPathComponent("Partials"), options: options, onProgress: onProgress)
     }
 
@@ -380,5 +381,123 @@ struct EngineTests {
         let engine = try engine(try Store.inMemory(), in: dir)
         #expect(try Data(contentsOf: engine.partialFile(for: 7)) == Data("half".utf8))
         #expect(try visibleFiles(engine).isEmpty)
+    }
+
+    // MARK: - Unreachable servers and no network
+
+    /// A port nothing listens on, so a connection is refused at once.
+    private func refusingURL() async throws -> URL {
+        let dir = try Fixtures.tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let served = try await serve(size: 1024, in: dir)
+        served.server.stop()
+        return served.url
+    }
+
+    private func waitFor(_ timeout: Duration = .seconds(10), _ condition: () throws -> Bool) async throws -> Bool {
+        let deadline = ContinuousClock.now + timeout
+        while ContinuousClock.now < deadline {
+            if try condition() { return true }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        return try condition()
+    }
+
+    @Test func aServerThatIsDownWaitsInTheQueueInsteadOfFailing() async throws {
+        let dir = try Fixtures.tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try Store.inMemory()
+        let id = try #require(try store.add(url: try await refusingURL().absoluteString).id)
+        let engine = try engine(store, in: dir, retryDelays: [.seconds(3600)])
+        let before = Date()
+        await engine.start()
+        await engine.idle()
+
+        let record = try #require(try store.download(id))
+        #expect(record.state == .queued)
+        #expect(record.autoRetries == 1)
+        #expect(record.lastError != nil)
+        let retryAt = try #require(record.retryAt)
+        #expect(retryAt > before.addingTimeInterval(3500))
+    }
+
+    @Test func aDownloadFailsOnlyAfterItsLastRetryWait() async throws {
+        let dir = try Fixtures.tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try Store.inMemory()
+        let id = try #require(try store.add(url: try await refusingURL().absoluteString).id)
+        let engine = try engine(store, in: dir, retryDelays: [.milliseconds(30), .milliseconds(30)])
+        await engine.start()
+
+        #expect(try await waitFor { try store.download(id)?.state == .failed })
+        let record = try #require(try store.download(id))
+        #expect(record.attempts == 3)
+        #expect(record.retryAt == nil)
+    }
+
+    @Test func aServerThatComesBackFinishesTheDownloadAfterTheWait() async throws {
+        let dir = try Fixtures.tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var options = RangeServer.Options()
+        options.unavailableFirst = 1
+        let served = try await serve(size: 2 * Self.mib, in: dir, options)
+        defer { served.server.stop() }
+        let store = try Store.inMemory()
+        let id = try #require(try store.add(url: served.url.absoluteString).id)
+        let engine = try engine(store, in: dir, retryDelays: [.milliseconds(50)])
+        await engine.start()
+
+        #expect(try await waitFor { try store.download(id)?.state == .completed })
+        let record = try #require(try store.download(id))
+        #expect(record.autoRetries == 0)
+        #expect(record.retryAt == nil)
+        #expect(try Fixtures.sha256(engine.directory.appending(path: "file.bin")) == served.sha256)
+    }
+
+    @Test func withoutANetworkTheQueueHoldsAndStartsWhenItReturns() async throws {
+        let dir = try Fixtures.tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let served = try await serve(size: Self.mib, in: dir)
+        defer { served.server.stop() }
+        let store = try Store.inMemory()
+        let id = try #require(try store.add(url: served.url.absoluteString).id)
+        let engine = try engine(store, in: dir)
+        await engine.setNetworkAvailable(false)
+        await engine.start()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(try store.download(id)?.state == .queued)
+        #expect(served.server.seen.requests == 0)
+
+        await engine.setNetworkAvailable(true)
+        #expect(try await waitFor { try store.download(id)?.state == .completed })
+    }
+
+    @Test func theNetworkReturningRetriesWaitingDownloadsAtOnce() async throws {
+        let dir = try Fixtures.tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var options = RangeServer.Options()
+        options.unavailableFirst = 1
+        let served = try await serve(size: Self.mib, in: dir, options)
+        defer { served.server.stop() }
+        let store = try Store.inMemory()
+        let id = try #require(try store.add(url: served.url.absoluteString).id)
+        let engine = try engine(store, in: dir, retryDelays: [.seconds(3600)])
+        await engine.start()
+        await engine.idle()
+        #expect(try store.download(id)?.retryAt != nil)
+
+        await engine.setNetworkAvailable(false)
+        await engine.setNetworkAvailable(true)
+        #expect(try await waitFor { try store.download(id)?.state == .completed })
+    }
+
+    @Test func onlyFailuresThatMayPassAreRetried() {
+        #expect(DownloadEngine.mayPass(URLError(.notConnectedToInternet)))
+        #expect(DownloadEngine.mayPass(URLError(.cannotConnectToHost)))
+        #expect(DownloadEngine.mayPass(DownloadError.httpStatus(503)))
+        #expect(!DownloadEngine.mayPass(DownloadError.httpStatus(404)))
+        #expect(!DownloadEngine.mayPass(DownloadError.httpStatus(403)))
+        #expect(!DownloadEngine.mayPass(DownloadError.checksumMismatch(expected: "a", actual: "b")))
+        #expect(!DownloadEngine.mayPass(URLError(.badURL)))
     }
 }
