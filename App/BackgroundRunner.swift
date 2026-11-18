@@ -46,7 +46,12 @@ final class BackgroundRunner {
         self.store = store
         let latest = self.latest
         let logRelay = LogRelay()
-        engine = DownloadEngine(store: store, directory: directory, partials: Self.partials, onProgress: { progress in
+        var options = DownloadEngine.Options()
+        // `-ferryFreeSpace N` pretends the disk has N bytes free, for the space-wait UI test.
+        if let free = UserDefaults.standard.object(forKey: "ferryFreeSpace") as? Int64 ?? (UserDefaults.standard.string(forKey: "ferryFreeSpace")).flatMap(Int64.init) {
+            options.freeSpace = { _ in free }
+        }
+        engine = DownloadEngine(store: store, directory: directory, partials: Self.partials, options: options, onProgress: { progress in
             latest.set(progress)
         }, onEvent: { event in
             logRelay.note(event)

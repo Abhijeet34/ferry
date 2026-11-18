@@ -217,6 +217,17 @@ final class FerryUITests: XCTestCase {
         shot("queue-server-down")
     }
 
+    func testAFileTooBigForTheDiskWaitsForSpaceAndSaysHowMuch() {
+        // The disk reports 1 MB free, so the 420 MB file can never start.
+        app.launchArguments = ["-ferryReset", "YES", "-ferryFreeSpace", "1000000", "-ferryAdd", "(\"\(server)/big/Blender-5.2-macos.dmg?mb=420\")", "-removeChoice", "ask"]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Blender-5.2-macos.dmg"].waitForExistence(timeout: 20))
+        let waiting = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Waiting for space · free up'")).firstMatch
+        XCTAssertTrue(waiting.waitForExistence(timeout: 15), "a full disk did not say it was waiting for space")
+        XCTAssertFalse(app.staticTexts["Needs attention"].exists, "a full disk was treated as a permanent failure")
+        shot("queue-waiting-for-space")
+    }
+
     func testTheMonthHeaderJumpsToAnOlderMonth() {
         // 400 downloads, one every 5 hours, reach back about 83 days, across three or four months.
         app.launchArguments = ["-ferryReset", "YES", "-ferrySeedFinished", "400", "-removeChoice", "ask"]
