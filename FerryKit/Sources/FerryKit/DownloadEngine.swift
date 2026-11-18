@@ -20,6 +20,9 @@ public actor DownloadEngine {
         public var configuration: URLSessionConfiguration = .ephemeral
         public var retryBaseDelay: Duration = .milliseconds(500)
         public var checkpointInterval: Duration = .seconds(1)
+        /// Waits after a failure that may pass, such as no route or a busy server; the download
+        /// fails for good only after the last one.
+        public var retryDelays: [Duration] = [.seconds(5), .seconds(15), .seconds(45), .seconds(120), .seconds(300), .seconds(300), .seconds(300), .seconds(300)]
 
         public init() {}
     }
@@ -34,6 +37,9 @@ public actor DownloadEngine {
     private var current: SegmentedDownload?
     private var loop: Task<Void, Never>?
     private var stopping = false
+    private var online = true
+    /// Starts the queue again when the earliest retry wait ends.
+    private var wake: Task<Void, Never>?
 
     /// - Parameter onEvent: problems that do not stop a download but cost resumability, such as
     ///   a checkpoint the store refused, so the app can log them instead of losing them.
@@ -111,7 +117,7 @@ public actor DownloadEngine {
 
     /// Starts working through the queue unless it already is; returns at once.
     public func start() {
-        guard loop == nil else { return }
+        guard loop == nil, online else { return }
         stopping = false
         loop = Task { await self.drain() }
     }
@@ -124,6 +130,8 @@ public actor DownloadEngine {
     /// Cancels the running download after its last checkpoint is saved, and leaves it queued.
     public func stop() async {
         stopping = true
+        wake?.cancel()
+        wake = nil
         current?.cancel()
         await loop?.value
     }
@@ -139,11 +147,63 @@ public actor DownloadEngine {
         while !stopping, let next = nextRunnable() {
             await run(next)
         }
+        if !stopping { scheduleWake() }
+    }
+
+    /// Whether the device has a route; while it has none the queue holds instead of failing.
+    public var isOnline: Bool { online }
+
+    public func setNetworkAvailable(_ available: Bool) async {
+        guard available != online else { return }
+        online = available
+        if available {
+            do {
+                try store.clearRetryWaits()
+            } catch {
+                onEvent("clear-retry-waits-failed \(error)")
+            }
+            start()
+        } else {
+            await stop()
+        }
+    }
+
+    private func scheduleWake() {
+        wake?.cancel()
+        let waits = ((try? store.downloads()) ?? []).compactMap { $0.kind == .http && $0.state == .queued ? $0.retryAt : nil }
+        guard let next = waits.min() else { return }
+        let delay = max(0, next.timeIntervalSinceNow)
+        wake = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled else { return }
+            await self?.start()
+        }
+    }
+
+    /// Failures that may pass on their own: no route, a refused or dropped connection, a
+    /// timeout, a busy or broken server. A 404, a refusal or a checksum mismatch will not.
+    static func mayPass(_ error: Error) -> Bool {
+        if let error = error as? DownloadError {
+            switch error {
+            case .httpStatus(408), .httpStatus(429), .httpStatus(500), .httpStatus(502), .httpStatus(503), .httpStatus(504), .shortRead: return true
+            default: return false
+            }
+        }
+        if let error = error as? URLError {
+            switch error.code {
+            case .notConnectedToInternet, .networkConnectionLost, .cannotConnectToHost, .cannotFindHost,
+                 .dnsLookupFailed, .timedOut, .dataNotAllowed, .internationalRoamingOff, .callIsActive:
+                return true
+            default: return false
+            }
+        }
+        return false
     }
 
     private func nextRunnable() -> DownloadRecord? {
         // A download left `active` was interrupted by a kill or an expiry; it resumes first.
-        let all = (try? store.downloads()) ?? []
+        let now = Date()
+        let all = ((try? store.downloads()) ?? []).filter { $0.retryAt.map { $0 <= now } ?? true }
         return all.first { $0.kind == .http && $0.state == .active } ?? all.first { $0.kind == .http && $0.state == .queued }
     }
 
@@ -205,15 +265,32 @@ public actor DownloadEngine {
                 $0.fileName = final
                 $0.receivedBytes = stats.bytes
                 $0.totalBytes = stats.bytes
+                $0.retryAt = nil
+                $0.autoRetries = 0
             }
         } catch is CancellationError {
             current = nil
             try? store.update(id) { $0.state = .queued }
         } catch {
             current = nil
-            try? store.update(id) {
-                $0.state = .failed
-                $0.lastError = String(describing: error)
+            let delays = options.retryDelays
+            let tries = ((try? store.download(id))?.autoRetries ?? 0) + 1
+            let waits = Self.mayPass(error) && tries <= delays.count
+            do {
+                try store.update(id) {
+                    $0.lastError = String(describing: error)
+                    if waits {
+                        let delay = delays[tries - 1].components
+                        $0.state = .queued
+                        $0.autoRetries = tries
+                        $0.retryAt = Date().addingTimeInterval(Double(delay.seconds) + Double(delay.attoseconds) / 1e18)
+                    } else {
+                        $0.state = .failed
+                        $0.retryAt = nil
+                    }
+                }
+            } catch {
+                onEvent("record-failure-failed id=\(id) \(error)")
             }
         }
     }
