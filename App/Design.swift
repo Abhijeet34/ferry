@@ -3,17 +3,21 @@ import SwiftUI
 import UIKit
 
 /// Harbour v22's colours, each a light and a dark value; contrast figures are in the design page.
+/// The secondary colours also carry an Increase Contrast pair: text at 7:1 or more on the
+/// ground, raised and selected fills, where the regular pair aims at 4.5:1.
 enum Palette {
     static let ground = dynamic(0xF3F6F9, 0x080F17)
     static let raised = dynamic(0xFFFFFF, 0x121A23)
     static let ink = dynamic(0x111F2E, 0xF0F4F7)
-    static let slate = dynamic(0x596571, 0xA2ACB6)
-    static let mist = dynamic(0x747E89, 0x7E8893)
-    static let rule = dynamic(0xDBE0E5, 0x222B35)
-    /// Orange is for the progress line and the mark's arrow only, never text.
-    static let signal = dynamic(0xEC5100, 0xFF7C37)
-    static let fault = dynamic(0xC2272D, 0xF97770)
-    static let ok = dynamic(0x14874E, 0x63D18F)
+    static let slate = dynamic(0x596571, 0xA2ACB6, high: (0x3E4955, 0xC9D0D7))
+    static let mist = dynamic(0x747E89, 0x7E8893, high: (0x4A5560, 0xB4BCC5))
+    static let rule = dynamic(0xDBE0E5, 0x222B35, high: (0x8F99A4, 0x5E6976))
+    /// Orange is for the progress line and the mark's arrow only, never text. Light is 3.2:1 on
+    /// the selected fill, where #EC5100 was 2.9, under the 3:1 a graphic needs.
+    static let signal = dynamic(0xE04B00, 0xFF7C37, high: (0xB33D00, 0xFF9A63))
+    static let fault = dynamic(0xC2272D, 0xF97770, high: (0x99161B, 0xFFA19C))
+    /// Green is text ("Arrived", "Link works"): light is 5.0:1 on the ground, where #14874E was 4.2.
+    static let ok = dynamic(0x117A45, 0x63D18F, high: (0x0B6A3B, 0x86E0AA))
     static let tint = dynamic(0x111F2E, 0xA2C2E0)
     /// Text on a tint fill: 16.7:1 light, 9.9:1 dark. White on the dark tint was 1.8:1.
     static let onTint = dynamic(0xFFFFFF, 0x0B1620)
@@ -21,8 +25,11 @@ enum Palette {
     /// 5.4, fault 4.6 and 4.7; the ink tint as a fill hid the row's own name.
     static let selected = dynamic(0xDCE7F2, 0x22354A)
 
-    private static func dynamic(_ light: UInt32, _ dark: UInt32) -> Color {
-        Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(rgb: dark) : UIColor(rgb: light) })
+    private static func dynamic(_ light: UInt32, _ dark: UInt32, high: (light: UInt32, dark: UInt32)? = nil) -> Color {
+        Color(UIColor { traits in
+            let pair = traits.accessibilityContrast == .high ? high ?? (light: light, dark: dark) : (light: light, dark: dark)
+            return UIColor(rgb: traits.userInterfaceStyle == .dark ? pair.dark : pair.light)
+        })
     }
 }
 
