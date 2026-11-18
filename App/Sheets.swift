@@ -41,7 +41,8 @@ struct SearchView: View {
             }
         }
         .navigationTitle("Search")
-        .searchable(text: $text, tokens: $tokens, prompt: "Name or site") { token in
+        // Pinned under the title: the tab-bar field does not appear with the side tab rail.
+        .searchable(text: $text, tokens: $tokens, placement: .navigationBarDrawer(displayMode: .always), prompt: "Name or site") { token in
             Text(token.title)
         }
     }
@@ -155,11 +156,11 @@ struct AddSheet: View {
                 Button(action: download) {
                     Text(downloadTitle).frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
+                .buttonStyle(.primary)
                 .disabled(!canDownload)
                 .padding(.horizontal, 20)
                 .padding(.bottom, 8)
+                .bottomBarBacking()
             }
             .onChange(of: link) { _, new in check(new) }
             .onAppear {

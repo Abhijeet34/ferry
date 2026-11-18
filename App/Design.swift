@@ -15,6 +15,8 @@ enum Palette {
     static let fault = dynamic(0xC2272D, 0xF97770)
     static let ok = dynamic(0x14874E, 0x63D18F)
     static let tint = dynamic(0x111F2E, 0xA2C2E0)
+    /// Text on a tint fill: 16.7:1 light, 9.9:1 dark. White on the dark tint was 1.8:1.
+    static let onTint = dynamic(0xFFFFFF, 0x0B1620)
 
     private static func dynamic(_ light: UInt32, _ dark: UInt32) -> Color {
         Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(rgb: dark) : UIColor(rgb: light) })
@@ -60,6 +62,14 @@ enum Format {
     /// Follows the phone's 12- or 24-hour setting.
     static func clock(_ date: Date) -> String {
         date.formatted(date: .omitted, time: .shortened)
+    }
+
+    /// How long something took, never rounded up past what happened.
+    static func duration(_ seconds: Double) -> String {
+        if seconds < 1 { return "under a second" }
+        if seconds < 60 { return "\(Int(seconds.rounded())) s" }
+        let minutes = Int((seconds / 60).rounded())
+        return minutes >= 60 ? "\(minutes / 60) h \(minutes % 60) min" : "\(minutes) min"
     }
 
     static func minutes(_ minutes: Int) -> String {
@@ -171,5 +181,45 @@ struct TightLabel: LabelStyle {
             configuration.icon.imageScale(.small)
             configuration.title
         }
+    }
+}
+
+/// The one filled button: ink capsule, words in the colour made for it, plain when disabled.
+struct PrimaryButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        PrimaryLabel(configuration: configuration)
+    }
+
+    private struct PrimaryLabel: View {
+        let configuration: Configuration
+        @Environment(\.isEnabled) private var enabled
+
+        var body: some View {
+            configuration.label
+                .font(.legible(.body, weight: .semibold))
+                .foregroundStyle(enabled ? Palette.onTint : Palette.slate)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 12)
+                .frame(minHeight: 50)
+                .background(Capsule().fill(enabled ? Palette.tint : Palette.rule))
+                .contentShape(Capsule())
+                .opacity(configuration.isPressed ? 0.8 : 1)
+        }
+    }
+}
+
+extension ButtonStyle where Self == PrimaryButtonStyle {
+    static var primary: PrimaryButtonStyle { PrimaryButtonStyle() }
+}
+
+extension View {
+    /// The ground fading in behind a bottom bar, so scrolled content never shows through its words.
+    func bottomBarBacking() -> some View {
+        padding(.top, 14)
+            .background {
+                LinearGradient(stops: [.init(color: Palette.ground.opacity(0), location: 0), .init(color: Palette.ground, location: 0.35)], startPoint: .top, endPoint: .bottom)
+                    .ignoresSafeArea()
+            }
     }
 }

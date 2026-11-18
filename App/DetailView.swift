@@ -7,16 +7,15 @@ import SwiftUI
 struct DetailView: View {
     let id: Int64
     let model: AppModel
-    @State private var confirming = false
     @State private var preview: URL?
     @AppStorage("removeChoice") private var removeChoice = RemoveChoice.ask
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
         Group {
             if let record = model.download(id) {
                 content(record)
-                    .removeConfirmation(isPresented: $confirming, record: record, model: model)
             } else {
                 ContentUnavailableView("Removed", systemImage: "trash", description: Text("This download is no longer in Ferry."))
             }
@@ -24,6 +23,9 @@ struct DetailView: View {
         .background(Palette.ground)
         .navigationBarTitleDisplayMode(.inline)
         .quickLookPreview($preview)
+        .onChange(of: model.pendingRemoval?.record.id) { _, removing in
+            if removing == id { dismiss() }
+        }
     }
 
     private func content(_ record: DownloadRecord) -> some View {
@@ -64,8 +66,7 @@ struct DetailView: View {
             if let url = model.fileURL(for: record) {
                 HStack(spacing: 10) {
                     Button { preview = url } label: { Text("Open").frame(maxWidth: .infinity) }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.large)
+                        .buttonStyle(.primary)
                     ShareLink(item: url) { Image(systemName: "square.and.arrow.up").frame(width: 30, height: 30) }
                         .buttonStyle(.bordered)
                         .controlSize(.large)
@@ -116,12 +117,12 @@ struct DetailView: View {
                 }
             }
             if let started = record.startedAt, let finished = record.finishedAt, let total = record.totalBytes {
-                let seconds = max(1, finished.timeIntervalSince(started))
-                LabeledContent("Took", value: "\(Int((seconds / 60).rounded(.up))) min at \(Format.speed(Double(total) / seconds))")
+                let seconds = max(0.1, finished.timeIntervalSince(started))
+                LabeledContent("Took", value: "\(Format.duration(seconds)) at \(Format.speed(Double(total) / seconds))")
             }
         }
         if record.state == .failed {
-            LabeledContent("From the server", value: record.lastError ?? "No reply")
+            LabeledContent("From the server", value: record.serverReply ?? Fault.reply(record.lastError))
             LabeledContent("Tried", value: record.attempts == 1 ? "once" : "\(record.attempts) times")
         }
         LabeledContent("Link") {
@@ -134,7 +135,9 @@ struct DetailView: View {
     }
 
     private func actions(_ record: DownloadRecord) -> some View {
-        HStack(spacing: 10) {
+        // Side by side, the words break at accessibility sizes; stacked, each stays whole.
+        let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
+        return layout {
             if let id = record.id {
                 switch record.state {
                 case .active, .queued:
@@ -155,19 +158,19 @@ struct DetailView: View {
         }
         .padding(.horizontal, 20)
         .padding(.bottom, 8)
+        .bottomBarBacking()
     }
 
     private func primary(_ title: String, _ run: @escaping () -> Void) -> some View {
         Button(action: run) { Text(title).frame(maxWidth: .infinity) }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
+            .buttonStyle(.primary)
     }
 
     private func askToRemove(_ record: DownloadRecord) {
         switch removeChoice {
-        case .ask: confirming = true
-        case .keepFile: model.remove(id, deleteFile: false); dismiss()
-        case .deleteFile: model.remove(id, deleteFile: true); dismiss()
+        case .ask: model.confirmingRemoval = record
+        case .keepFile: model.remove(id, deleteFile: false)
+        case .deleteFile: model.remove(id, deleteFile: true)
         }
     }
 }
@@ -197,14 +200,7 @@ struct FinishedView: View {
                             }
                     }
                 } header: {
-                    HStack {
-                        Text(day.title)
-                        Spacer()
-                        Text(Summary.count(day.rows)).fontWeight(.regular)
-                    }
-                    .font(.legible(.subheadline, weight: .semibold))
-                    .foregroundStyle(Palette.slate)
-                    .textCase(nil)
+                    SectionHeader(title: day.title, count: Summary.count(day.rows))
                 }
             }
         }
