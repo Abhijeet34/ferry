@@ -181,15 +181,11 @@ public actor DownloadEngine {
             }
             start()
         } else {
-            // The cut-off download is still the one under way: it stays active, listed under
-            // Downloading, and nextRunnable resumes it first when the route returns.
-            keepActiveOnStop = true
+            // The cut-off download is still the one under way: run's catch keeps it active while
+            // `online` is false, so it stays under Downloading and nextRunnable resumes it first.
             await stop()
-            keepActiveOnStop = false
         }
     }
-
-    private var keepActiveOnStop = false
 
     private func scheduleWake() {
         wake?.cancel()
@@ -305,9 +301,11 @@ public actor DownloadEngine {
                 $0.retryAt = nil
                 $0.autoRetries = 0
             }
-        } catch is CancellationError {
+        } catch where !online || error is CancellationError {
+            // Stopped, or cut off by the route going away, which can surface as a URL error
+            // rather than a cancellation: neither is the download's fault, so no retry is spent.
             current = nil
-            let state: DownloadRecord.State = keepActiveOnStop ? .active : .queued
+            let state: DownloadRecord.State = online ? .queued : .active
             try? store.update(id) { $0.state = state }
         } catch {
             current = nil

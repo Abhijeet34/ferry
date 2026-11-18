@@ -520,7 +520,9 @@ struct EngineTests {
         let dir = try Fixtures.tempDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         var options = RangeServer.Options()
-        options.firstAnswerDelay = 1
+        // Slow enough that the drop always lands mid-download, even under a loaded test run: a
+        // first-answer delay alone let the whole file through before the drop (seen 2026-11-18).
+        options.bytesPerSecond = 256 * 1024
         let served = try await serve(size: Self.mib, in: dir, options)
         defer { served.server.stop() }
         let store = try Store.inMemory()
@@ -530,7 +532,8 @@ struct EngineTests {
         #expect(try await waitFor { served.server.seen.requests >= 1 })
         let second = try #require(try store.add(url: served.url.absoluteString + "?second").id)
         await engine.setNetworkAvailable(false)
-        #expect(try store.download(first)?.state == .active)
+        let cutOff = try store.download(first)?.state
+        #expect(cutOff == .active)
         #expect(try store.download(second)?.state == .queued)
 
         await engine.setNetworkAvailable(true)
