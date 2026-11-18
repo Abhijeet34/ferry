@@ -9,6 +9,7 @@ import SwiftUI
 final class AppModel {
     static let appGroup = "group.com.halderworks.ferry"
     static let shared = AppModel()
+    static let pageSize = 100
 
     private(set) var queue: [DownloadRecord] = []
     private(set) var finished: [DownloadRecord] = []
@@ -21,6 +22,8 @@ final class AppModel {
     private(set) var failure: String?
     /// A removal waiting out its five seconds of Undo.
     private(set) var pendingRemoval: PendingRemoval?
+    /// The download whose Remove is waiting for the owner's choice; one dialog serves every screen.
+    var confirmingRemoval: DownloadRecord?
     /// The last error an action hit, shown once and cleared.
     var notice: String?
 
@@ -60,17 +63,19 @@ final class AppModel {
 
     // MARK: - Reading
 
-    /// Re-reads the store; the Finished list keeps the pages already loaded and refreshes the newest.
-    func refresh() {
+    /// Re-reads the store. Finished is read again as deep as it is loaded, so a row removed
+    /// anywhere, by Ferry or another process, leaves the list rather than lingering in memory.
+    func refresh(finishedToo: Bool = true) {
         guard let store else { return }
         do {
             let hidden = pendingRemoval?.record.id
             queue = try store.downloads().filter { $0.state != .completed && $0.id != hidden }
-            let newest = try store.finishedPage().filter { $0.id != hidden }
-            let newestIDs = Set(newest.compactMap(\.id))
-            let older = finished.filter { !newestIDs.contains($0.id ?? -1) && $0.id != hidden && ($0.finishedAt ?? .distantPast) < (newest.last?.finishedAt ?? .distantFuture) }
-            finished = newest + older
-            if finished.count < 100 { finishedComplete = true }
+            if finishedToo {
+                let limit = max(Self.pageSize, finished.count)
+                let page = try store.finishedPage(limit: limit)
+                finished = page.filter { $0.id != hidden }
+                finishedComplete = page.count < limit
+            }
             counts = try store.counts()
         } catch {
             failure = "Ferry could not read its list of downloads. \(error.localizedDescription)"
@@ -81,9 +86,9 @@ final class AppModel {
     func loadMoreFinished() {
         guard let store, !finishedComplete else { return }
         do {
-            let page = try store.finishedPage(after: finished.last)
+            let page = try store.finishedPage(after: finished.last, limit: Self.pageSize)
             finished += page
-            finishedComplete = page.count < 100
+            finishedComplete = page.count < Self.pageSize
         } catch {
             notice = "Ferry could not read older downloads. \(error.localizedDescription)"
         }
@@ -119,7 +124,10 @@ final class AppModel {
             meter.record(received: live.receivedBytes, total: live.totalBytes, at: now)
             meters[live.downloadID] = meter
         }
-        refresh()
+        // Finished changes only when a download leaves the queue, so the beat re-reads it then.
+        let before = Set(queue.compactMap(\.id))
+        refresh(finishedToo: false)
+        if Set(queue.compactMap(\.id)) != before { refresh() }
         let moving = Set(queue.filter { $0.state == .active }.compactMap(\.id))
         meters = meters.filter { moving.contains($0.key) }
         readings = meters.mapValues { $0.reading() }

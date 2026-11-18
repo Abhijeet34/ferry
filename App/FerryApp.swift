@@ -65,7 +65,6 @@ struct RootView: View {
                         stack { SearchView(model: model) }
                     }
                 }
-                .tint(Palette.tint)
                 .safeAreaInset(edge: .bottom) {
                     UndoBar(model: model).padding(.bottom, 60)
                 }
@@ -74,6 +73,9 @@ struct RootView: View {
         }
         .sheet(isPresented: $adding) { AddSheet(model: model) }
         .sheet(isPresented: $settings) { SettingsSheet(model: model) }
+        .removeConfirmation(model: model)
+        // On the root, so sheets and dialogs take Ferry's ink rather than system blue.
+        .tint(Palette.tint)
         .alert("Something went wrong", isPresented: Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {

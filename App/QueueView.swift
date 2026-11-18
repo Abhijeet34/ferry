@@ -50,16 +50,8 @@ private struct QueueHeader: View {
         VStack(alignment: .leading, spacing: 8) {
             if !model.queue.isEmpty {
                 FerryLine(fraction: reading.total.map { $0 > 0 ? Double(reading.received) / Double($0) : 0 } ?? 0)
-                HStack(spacing: 0) {
-                    if let speed = reading.bytesPerSecond, speed > 0 {
-                        Text(Format.speed(speed)).font(.legible(.subheadline, weight: .semibold)).foregroundStyle(Palette.ink)
-                        Text(" · ")
-                    }
-                    Text("\(waiting) up next")
-                    if let seconds = reading.secondsLeft, model.queue.allSatisfy({ $0.totalBytes != nil }) {
-                        Text(" · done about \(Format.clock(Date().addingTimeInterval(seconds)))")
-                    }
-                }
+                // One Text, so at large sizes it wraps as a sentence instead of splitting into columns.
+                rateLine(reading, waiting: waiting)
                 .font(.legible(.subheadline))
                 .foregroundStyle(Palette.slate)
                 .monospacedDigit()
@@ -67,6 +59,37 @@ private struct QueueHeader: View {
             }
         }
         .accessibilityElement(children: .combine)
+    }
+
+    private func rateLine(_ reading: LiveMeter.Reading, waiting: Int) -> Text {
+        var line = Text("")
+        if let speed = reading.bytesPerSecond, speed > 0 {
+            line = Text(Format.speed(speed)).font(.legible(.subheadline, weight: .semibold)).foregroundStyle(Palette.ink) + Text(" · ")
+        }
+        line = line + Text("\(waiting) up next")
+        if let seconds = reading.secondsLeft, model.queue.allSatisfy({ $0.totalBytes != nil }) {
+            line = line + Text(" · done about \(Format.clock(Date().addingTimeInterval(seconds)))")
+        }
+        return line
+    }
+}
+
+/// Title on the left, count on the right; stacked at accessibility sizes so neither word breaks.
+struct SectionHeader: View {
+    let title: String
+    let count: String
+    var color: Color = Palette.slate
+    @Environment(\.dynamicTypeSize) private var size
+
+    var body: some View {
+        let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2)) : AnyLayout(HStackLayout())
+        layout {
+            Text(title).foregroundStyle(color)
+            if !size.isAccessibilitySize { Spacer() }
+            Text(count).foregroundStyle(Palette.slate).fontWeight(.regular)
+        }
+        .font(.legible(.subheadline, weight: .semibold))
+        .textCase(nil)
     }
 }
 
@@ -92,13 +115,7 @@ struct ShortSection: View {
                     .font(.legible(.body))
                 }
             } header: {
-                HStack {
-                    Text(title).foregroundStyle(attention ? Palette.fault : Palette.slate)
-                    Spacer()
-                    Text(Summary.count(rows)).foregroundStyle(Palette.slate).fontWeight(.regular)
-                }
-                .font(.legible(.subheadline, weight: .semibold))
-                .textCase(nil)
+                SectionHeader(title: title, count: Summary.count(rows), color: attention ? Palette.fault : Palette.slate)
             }
         }
     }
@@ -144,23 +161,26 @@ enum Summary {
 struct DownloadRow: View {
     let record: DownloadRecord
     let model: AppModel
-    @State private var confirming = false
     @AppStorage("removeChoice") private var removeChoice = RemoveChoice.ask
+    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
         let reading = model.reading(for: record)
+        // At accessibility sizes the trailing figure moves under the name, which needs the width.
+        let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 10))
         NavigationLink(value: record.id ?? -1) {
-            HStack(spacing: 10) {
+            layout {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(record.displayName)
                         .font(.legible(.body, weight: .medium))
                         .foregroundStyle(Palette.ink)
-                        .lineLimit(1)
+                        // At accessibility sizes a one-line name keeps only a few letters.
+                        .lineLimit(size.isAccessibilitySize ? 3 : 1)
                         .truncationMode(.middle)
                     meta(reading)
                         .font(.legible(.footnote))
                         .foregroundStyle(record.state == .failed ? Palette.fault : Palette.slate)
-                        .lineLimit(1)
+                        .lineLimit(size.isAccessibilitySize ? 3 : 1)
                         .monospacedDigit()
                         .contentTransition(.identity)
                         .labelStyle(TightLabel())
@@ -168,7 +188,7 @@ struct DownloadRow: View {
                         FerryLine(fraction: Double(reading.received) / Double(total))
                     }
                 }
-                Spacer(minLength: 0)
+                if !size.isAccessibilitySize { Spacer(minLength: 0) }
                 if record.state == .active, let percent = reading.percent {
                     Text("\(percent)%").font(.legible(.subheadline, weight: .medium)).monospacedDigit().contentTransition(.identity)
                 }
@@ -179,7 +199,9 @@ struct DownloadRow: View {
             .frame(minHeight: 44)
         }
         .swipeActions(edge: .trailing) {
-            Button("Remove", systemImage: "trash", role: .destructive) { askToRemove() }
+            // No destructive role: it would animate the row away before the owner has chosen.
+            Button("Remove", systemImage: "trash") { askToRemove() }
+                .tint(Palette.fault)
         }
         .swipeActions(edge: .leading) { stateAction }
         .contextMenu {
@@ -191,7 +213,6 @@ struct DownloadRow: View {
             Divider()
             Button("Remove…", systemImage: "trash", role: .destructive) { askToRemove() }
         }
-        .removeConfirmation(isPresented: $confirming, record: record, model: model)
     }
 
     @ViewBuilder private var stateAction: some View {
@@ -208,7 +229,7 @@ struct DownloadRow: View {
     private func askToRemove() {
         guard let id = record.id else { return }
         switch removeChoice {
-        case .ask: confirming = true
+        case .ask: model.confirmingRemoval = record
         case .keepFile: model.remove(id, deleteFile: false)
         case .deleteFile: model.remove(id, deleteFile: true)
         }
@@ -246,15 +267,17 @@ enum RemoveChoice: String, CaseIterable, Identifiable {
 
 extension View {
     /// Two plain choices, the destructive one first, each saying what happens to the file.
-    func removeConfirmation(isPresented: Binding<Bool>, record: DownloadRecord, model: AppModel) -> some View {
-        confirmationDialog("Remove \(record.displayName)?", isPresented: isPresented, titleVisibility: .visible) {
+    /// It lives above the lists, so a row that re-renders cannot take the dialog with it.
+    func removeConfirmation(model: AppModel) -> some View {
+        let shown = Binding(get: { model.confirmingRemoval != nil }, set: { if !$0 { model.confirmingRemoval = nil } })
+        return confirmationDialog(Text("Remove \(model.confirmingRemoval?.displayName ?? "this download")?"), isPresented: shown, titleVisibility: .visible, presenting: model.confirmingRemoval) { record in
             if record.state == .completed {
                 Button("Remove download and file", role: .destructive) { model.remove(record.id ?? -1, deleteFile: true) }
                 Button("Remove from list, keep file") { model.remove(record.id ?? -1, deleteFile: false) }
             } else {
                 Button("Remove download", role: .destructive) { model.remove(record.id ?? -1, deleteFile: true) }
             }
-        } message: {
+        } message: { record in
             Text(record.state == .completed ? "A deleted file goes to no bin. Change what Remove does in Settings." : "What has arrived so far is deleted.")
         }
     }
@@ -293,6 +316,12 @@ struct Fault {
         }
     }
 
+    /// What the server said, in words, for the detail's "From the server" row.
+    static func reply(_ raw: String?) -> String {
+        guard let status = raw?.firstMatch(of: /httpStatus\((\d+)\)/).flatMap({ Int($0.1) }) else { return "No reply" }
+        return "\(status) · \(HTTPURLResponse.localizedString(forStatusCode: status))"
+    }
+
     private init(_ headline: String, _ short: String, _ detail: String, _ paste: Bool) {
         self.headline = headline
         self.short = short
@@ -317,8 +346,7 @@ private struct FirstRun: View {
                 .foregroundStyle(Palette.slate)
                 .multilineTextAlignment(.center)
             Button("Paste link", systemImage: "doc.on.clipboard") { adding = true }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
+                .buttonStyle(.primary)
                 .padding(.top, 10)
         }
         .padding(.horizontal, 40)
