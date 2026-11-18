@@ -42,10 +42,25 @@ private extension UIColor {
 extension Font {
     /// A Dynamic Type style in SF Pro with the high-legibility set (ss06): serifed I, tailed l
     /// and slashed zero, since I and l are otherwise one shape in file names.
+    /// Built once per style, weight and text size: rows call this for every text as they scroll
+    /// in, and building a CoreText font each time cost frames on the iPhone 13.
+    @MainActor
     static func legible(_ style: UIFont.TextStyle, weight: UIFont.Weight = .regular) -> Font {
+        let key = LegibleKey(style: style, weight: weight, size: UIApplication.shared.preferredContentSizeCategory)
+        if let font = legibleFonts[key] { return font }
         let size = UIFont.preferredFont(forTextStyle: style).pointSize
-        return Font(Legibility.font(UIFont.systemFont(ofSize: size, weight: weight)) as UIFont)
+        let font = Font(Legibility.font(UIFont.systemFont(ofSize: size, weight: weight)) as UIFont)
+        legibleFonts[key] = font
+        return font
     }
+
+    @MainActor private static var legibleFonts: [LegibleKey: Font] = [:]
+}
+
+private struct LegibleKey: Hashable {
+    var style: UIFont.TextStyle
+    var weight: UIFont.Weight
+    var size: UIContentSizeCategory
 }
 
 /// Byte, speed and time text, one place for every screen.
