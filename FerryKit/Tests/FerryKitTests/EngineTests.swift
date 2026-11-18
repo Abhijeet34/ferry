@@ -69,6 +69,26 @@ struct EngineTests {
         #expect(try store.segments(for: lowID).isEmpty)
     }
 
+    /// A name the owner chose when adding wins over the server's, and the size is still learned,
+    /// so progress and the space check work as for any download.
+    @Test func aNameChosenWhenAddingIsKeptAndTheSizeStillLearned() async throws {
+        let dir = try Fixtures.tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var options = RangeServer.Options()
+        options.contentDisposition = #"attachment; filename="server.iso""#
+        let served = try await serve(size: Self.mib, in: dir, options)
+        defer { served.server.stop() }
+        let store = try Store.inMemory()
+        let id = try #require(try store.add(url: served.url.absoluteString, fileName: "../Mine.iso").id)
+        #expect(try store.download(id)?.fileName == "Mine.iso")
+        let engine = try engine(store, in: dir)
+        await engine.start()
+        #expect(try await waitFor { try store.download(id)?.state == .completed })
+        let record = try #require(try store.download(id))
+        #expect(record.fileName == "Mine.iso")
+        #expect(record.totalBytes == Int64(Self.mib))
+    }
+
     @Test func aFailedDownloadIsRecordedAndTheQueueGoesOn() async throws {
         let dir = try Fixtures.tempDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }

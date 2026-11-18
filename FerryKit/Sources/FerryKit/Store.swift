@@ -213,7 +213,8 @@ public final class Store: Sendable {
     /// Queues a URL. Only http, https and magnet are accepted, so a hostile share or deep link
     /// cannot make the engine open a file:// or custom-scheme URL.
     @discardableResult
-    public func add(url string: String, sha256: String? = nil, now: Date = Date()) throws -> DownloadRecord {
+    /// `fileName` is a name the owner chose; it passes the same sanitizing as a server's name.
+    public func add(url string: String, sha256: String? = nil, fileName: String? = nil, now: Date = Date()) throws -> DownloadRecord {
         let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
         // Checked here, when the owner can still fix it, not after the download finishes.
         let checksum = sha256?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -221,8 +222,9 @@ public final class Store: Sendable {
             throw StoreError.invalidChecksum(sha256 ?? "")
         }
         let kind = try Self.kind(ofLink: trimmed)
+        let chosenName = fileName.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : FileName.sanitize($0) }
         var record = DownloadRecord(
-            id: nil, url: trimmed, kind: kind, state: .queued, fileName: nil, totalBytes: nil,
+            id: nil, url: trimmed, kind: kind, state: .queued, fileName: chosenName, totalBytes: nil,
             receivedBytes: 0, validator: nil, priority: 0, sha256: checksum, lastError: nil, createdAt: now, updatedAt: now,
             startedAt: nil, finishedAt: nil, attempts: 0, host: Self.host(of: trimmed), serverReply: nil
         )

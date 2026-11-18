@@ -240,12 +240,14 @@ public actor DownloadEngine {
             }
             try FileManager.default.createDirectory(at: partialFile(for: id).deletingLastPathComponent(), withIntermediateDirectories: true)
             var fileName = record.fileName
-            if fileName == nil {
+            // Probed until the size is known: a name chosen when adding skips only the naming.
+            if fileName == nil || record.totalBytes == nil {
                 let session = URLSession(configuration: options.configuration)
                 defer { session.finishTasksAndInvalidate() }
                 let probe = try await Probe.run(url, session: session)
-                fileName = probe.fileName
-                try store.update(id) { $0.fileName = probe.fileName; $0.totalBytes = probe.length }
+                let name = fileName ?? probe.fileName
+                fileName = name
+                try store.update(id) { $0.fileName = name; $0.totalBytes = probe.length }
             }
             let store = self.store
             let onProgress = self.onProgress
