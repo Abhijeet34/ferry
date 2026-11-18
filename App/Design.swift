@@ -33,15 +33,8 @@ extension Font {
     /// A Dynamic Type style in SF Pro with the high-legibility set (ss06): serifed I, tailed l
     /// and slashed zero, since I and l are otherwise one shape in file names.
     static func legible(_ style: UIFont.TextStyle, weight: UIFont.Weight = .regular) -> Font {
-        let base = UIFont.preferredFont(forTextStyle: style)
-        let sized = UIFont.systemFont(ofSize: base.pointSize, weight: weight)
-        let descriptor = sized.fontDescriptor.addingAttributes([
-            .featureSettings: [[
-                UIFontDescriptor.FeatureKey.type: kStylisticAlternativesType,
-                UIFontDescriptor.FeatureKey.selector: kStylisticAltSixOnSelector,
-            ]],
-        ])
-        return Font(UIFont(descriptor: descriptor, size: base.pointSize))
+        let size = UIFont.preferredFont(forTextStyle: style).pointSize
+        return Font(Legibility.font(UIFont.systemFont(ofSize: size, weight: weight)) as UIFont)
     }
 }
 
