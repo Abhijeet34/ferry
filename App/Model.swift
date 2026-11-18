@@ -85,7 +85,9 @@ final class AppModel {
             queue = try store.unfinished().filter { !hidden.contains($0.id ?? -1) }
             if finishedToo {
                 let limit = max(Self.pageSize, finished.count)
+                let interval = signposter.beginInterval("firstPage")
                 let page = try store.finishedPage(limit: limit)
+                signposter.endInterval("firstPage", interval)
                 finished = page.filter { !hidden.contains($0.id ?? -1) }
                 finishedComplete = page.count < limit
             }
@@ -127,7 +129,9 @@ final class AppModel {
     }
 
     func search(_ text: String) -> [DownloadRecord] {
-        (try? store?.search(text)) ?? []
+        let interval = signposter.beginInterval("search")
+        defer { signposter.endInterval("search", interval) }
+        return (try? store?.search(text)) ?? []
     }
 
     func downloads(matching filter: Store.Filter) -> [DownloadRecord] {

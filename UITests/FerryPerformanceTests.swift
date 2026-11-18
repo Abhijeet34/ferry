@@ -24,4 +24,28 @@ final class FerryPerformanceTests: XCTestCase {
             list.swipeUp(velocity: .fast)
         }
     }
+
+    /// Goal 12: search results inside 50 ms of each keystroke, and Finished's first page read for
+    /// its first frame, over 20,000 finished downloads.
+    func testSearchAndFirstPageOverTwentyThousand() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["FERRY_PERF"] == "1", "device measurement; set FERRY_PERF=1")
+        let app = XCUIApplication()
+        app.launchArguments = ["-ferryReset", "YES", "-ferrySeedFinished", "20000", "-removeChoice", "ask"]
+        app.launch()
+        XCTAssertTrue(app.buttons["Finished"].firstMatch.waitForExistence(timeout: 60))
+        let metrics = ["search", "firstPage"].map { XCTOSSignpostMetric(subsystem: "com.halderworks.ferry", category: "perf", name: $0) }
+        let options = XCTMeasureOptions()
+        options.iterationCount = 5
+        measure(metrics: metrics, options: options) {
+            app.buttons["Search"].firstMatch.tap()
+            let field = app.searchFields.firstMatch
+            XCTAssertTrue(field.waitForExistence(timeout: 10))
+            field.tap()
+            field.typeText("Archive-1234")
+            XCTAssertTrue(app.staticTexts["Archive-12345.zip"].waitForExistence(timeout: 10))
+            field.buttons.firstMatch.tap()
+            app.buttons["Finished"].firstMatch.tap()
+        }
+    }
 }
+
