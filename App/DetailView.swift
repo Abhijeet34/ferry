@@ -60,6 +60,7 @@ struct DetailView: View {
         .contentMargins(.top, 0, for: .scrollContent)
         .listSectionSpacing(.compact)
         .labeledContentStyle(.fact)
+        .environment(\.defaultMinListRowHeight, 44)
         .scrollContentBackground(.hidden)
         .safeAreaInset(edge: .bottom) { actions(record) }
         .toolbar {

@@ -171,6 +171,7 @@ struct AddSheet: View {
                 }
             }
             .labeledContentStyle(.fact)
+            .environment(\.defaultMinListRowHeight, 44)
             .scrollContentBackground(.hidden)
             .background(Palette.ground)
             .navigationTitle("New download")
@@ -317,6 +318,7 @@ struct SettingsSheet: View {
                 }
             }
             .labeledContentStyle(.fact)
+            .environment(\.defaultMinListRowHeight, 44)
             .scrollContentBackground(.hidden)
             .background(Palette.ground)
             .navigationTitle("Settings")
@@ -331,6 +333,7 @@ struct SettingsSheet: View {
 }
 
 struct AboutView: View {
+    @State private var showsLicences = false
     private var version: String {
         let info = Bundle.main.infoDictionary
         return "Version \(info?["CFBundleShortVersionString"] as? String ?? "?") (\(info?["CFBundleVersion"] as? String ?? "?"))"
@@ -352,8 +355,27 @@ struct AboutView: View {
                 .listRowBackground(Color.clear)
             }
             Section {
-                // One short notice: it opens in place rather than on a page of its own.
-                DisclosureGroup {
+                // One short notice: it opens in place rather than on a page of its own. A plain
+                // button, because DisclosureGroup's chevron is a second control Voice Control
+                // cannot name (iOS 27.2, measured 2026-11-18).
+                Button {
+                    withAnimation(.snappy(duration: 0.25)) { showsLicences.toggle() }
+                } label: {
+                    HStack {
+                        Text("Open-source licences").font(.legible(.subheadline)).foregroundStyle(Palette.slate)
+                        Spacer()
+                        Image(systemName: "chevron.down")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(Palette.slate)
+                            .rotationEffect(.degrees(showsLicences ? 180 : 0))
+                            .accessibilityHidden(true)
+                    }
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityValue(showsLicences ? "Shown" : "Hidden")
+                if showsLicences {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("GRDB.swift").font(.legible(.subheadline, weight: .medium)).foregroundStyle(Palette.ink)
                         Text("Copyright (C) 2015-2025 Gwendal Roué. Released under the MIT License.")
@@ -361,13 +383,11 @@ struct AboutView: View {
                             .foregroundStyle(Palette.slate)
                     }
                     .padding(.vertical, 4)
-                } label: {
-                    Text("Open-source licences").font(.legible(.subheadline)).foregroundStyle(Palette.slate)
                 }
-                .tint(Palette.slate)
             }
         }
         .labeledContentStyle(.fact)
+        .environment(\.defaultMinListRowHeight, 44)
         .scrollContentBackground(.hidden)
         .background(Palette.ground)
         .navigationTitle("About")
@@ -417,7 +437,8 @@ struct StorageBar: View {
                 let total = Double(max(1, u.ferry + u.other + u.free))
                 let gap: CGFloat = 2
                 HStack(spacing: gap) {
-                    Capsule().fill(Palette.ink).frame(width: max(4, proxy.size.width * Double(u.ferry) / total))
+                    // Under the bar's 6 pt corner radius a thinner segment reads as a pointed sliver.
+                    Capsule().fill(Palette.ink).frame(width: max(12, proxy.size.width * Double(u.ferry) / total))
                     Rectangle().fill(Palette.mist).frame(width: proxy.size.width * Double(u.other) / total)
                     Rectangle().fill(Palette.fill)
                 }

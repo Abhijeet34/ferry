@@ -474,6 +474,8 @@ struct FactStyle: LabeledContentStyle {
         .font(.legible(.subheadline))
         .monospacedDigit()
         .frame(minHeight: 28)
+        // Harbour's fact rows are 44 pt; the list's default insets made them 58.
+        .listRowInsets(.vertical, 8)
     }
 }
 
