@@ -243,13 +243,15 @@ final class FerryUITests: XCTestCase {
         XCTAssertTrue(items.firstMatch.waitForExistence(timeout: 5))
         let oldest = items.allElementsBoundByIndex.last
         XCTAssertNotNil(oldest)
+        let oldestMonth = oldest?.label.components(separatedBy: " · ").first ?? ""
         shot("finished-month-menu")
         oldest?.tap()
         XCTAssertTrue(app.staticTexts["Archive-00399.zip"].waitForExistence(timeout: 10) || app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Archive-003'")).firstMatch.waitForExistence(timeout: 5), "the jump did not reach the oldest month")
         XCTAssertFalse(app.staticTexts["Archive-00000.zip"].isHittable)
-        let moved = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Month, ' AND NOT (label CONTAINS 'November')")).firstMatch
-        XCTAssertTrue(moved.waitForExistence(timeout: 5), "the header did not follow the list to the older month")
+        // The bar names the month jumped to; rows scrolled under the bar once made it name the newer one.
+        let moved = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Month, ' AND label CONTAINS %@", oldestMonth)).firstMatch
         shot("finished-after-jump")
+        XCTAssertTrue(moved.waitForExistence(timeout: 5), "the header does not name \(oldestMonth) after jumping to it")
     }
 
     func testSelectRemovesSeveralAndOneUndoBringsThemBack() {
@@ -261,6 +263,9 @@ final class FerryUITests: XCTestCase {
         let remove = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Remove '")).firstMatch
         XCTAssertTrue(remove.waitForExistence(timeout: 5))
         XCTAssertFalse(remove.isEnabled, "Remove works with nothing picked")
+        // A picked row ticks in place; as a link it would show a chevron to a detail it does not open.
+        let asLink = NSPredicate(format: "label BEGINSWITH 'Archive-00001.zip'")
+        XCTAssertEqual(app.buttons.matching(asLink).count, 0, "a row is still a link while picking")
         app.staticTexts["Archive-00001.zip"].tap()
         app.staticTexts["Archive-00002.zip"].tap()
         XCTAssertTrue(app.buttons["Remove 2"].waitForExistence(timeout: 5))
