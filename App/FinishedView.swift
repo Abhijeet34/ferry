@@ -47,12 +47,13 @@ struct FinishedView: View {
                             FinishedHistory(title: fold.title, period: fold.period, model: model)
                                 .environment(\.listIsPushed, true)
                         } label: {
+                            // Secondary, as frame 06 sets them, so a fold never reads as a file.
                             LabeledContent(fold.title) {
                                 Text(Summary.text(count: fold.count, bytes: fold.bytes))
                                     .monospacedDigit()
                             }
                             .font(.legible(.body))
-                            .foregroundStyle(Palette.ink)
+                            .foregroundStyle(Palette.slate)
                         }
                         .frame(minHeight: 44)
                     }

@@ -127,6 +127,9 @@ struct AddSheet: View {
 
     @State private var showsChecksum = false
     @FocusState private var checksumFocused: Bool
+    /// Harbour's floating sheet: half height over the queue, full height once the keyboard is
+    /// up; at half height the keyboard left the key over the last row (2026-11-19).
+    @State private var detent = PresentationDetent.medium
     /// The name the file is saved as: the server's until the owner edits it.
     @State private var saveAs = ""
 
@@ -289,6 +292,10 @@ struct AddSheet: View {
                     link = urls.map(\.absoluteString).joined(separator: " ")
                 }
             }
+        }
+        .presentationDetents([.medium, .large], selection: $detent)
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            detent = .large
         }
     }
 
@@ -463,7 +470,7 @@ struct AboutView: View {
                     showsLicences.toggle()
                 } label: {
                     HStack {
-                        Text("Open-source licences").font(.legible(.subheadline)).foregroundStyle(Palette.slate)
+                        Text("Open-source licences").font(.legible(.subheadline)).foregroundStyle(Palette.ink)
                         Spacer()
                         Image(systemName: "chevron.down")
                             .font(.footnote.weight(.semibold))

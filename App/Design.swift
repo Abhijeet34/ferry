@@ -309,10 +309,12 @@ struct FaultText: View {
                 .font(.legible(.subheadline))
                 .foregroundStyle(Palette.slate)
             if let action {
-                Button(action.title, action: action.run)
-                    .font(.legible(.subheadline, weight: .semibold))
-                    .foregroundStyle(Palette.ink)
-                    .frame(minHeight: 44)
+                // A tonal key, so the way out reads as a control; bold ink text did not.
+                Button(action: action.run) {
+                    Label(action.title, systemImage: "doc.on.clipboard")
+                }
+                .buttonStyle(.tonal)
+                .padding(.top, 4)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -382,7 +384,9 @@ extension View {
     func bottomBarBacking() -> some View {
         padding(.top, 14)
             .background {
-                LinearGradient(stops: [.init(color: Palette.ground.opacity(0), location: 0), .init(color: Palette.ground, location: 0.35)], startPoint: .top, endPoint: .bottom)
+                // The fade ends within the top padding, so a row under the bar is gone before
+                // it reaches the key; a longer fade drew the row's edge against the key.
+                LinearGradient(stops: [.init(color: Palette.ground.opacity(0), location: 0), .init(color: Palette.ground, location: 0.18)], startPoint: .top, endPoint: .bottom)
                     .ignoresSafeArea()
             }
     }
@@ -669,7 +673,7 @@ private struct ConfirmSheet: View {
         VStack(spacing: 20) {
             VStack(spacing: 8) {
                 Text(title)
-                    .font(.legible(.headline))
+                    .font(.legible(.headline, weight: .semibold))
                     .foregroundStyle(Palette.ink)
                     .accessibilityAddTraits(.isHeader)
                 Text(message)

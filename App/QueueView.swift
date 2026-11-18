@@ -351,7 +351,8 @@ struct DownloadRow: View {
 
     @ViewBuilder private var stateAction: some View {
         if let action {
-            Button(action.title, systemImage: action.icon, action: action.run)
+            // Outline in the menu, beside Copy and Share; the row's own key stays filled.
+            Button(action.title, systemImage: action.icon.replacingOccurrences(of: ".fill", with: ""), action: action.run)
         }
     }
 
@@ -425,7 +426,8 @@ extension View {
         return confirmSheet(
             "Remove \(record?.displayName ?? "this download")?",
             isPresented: shown,
-            message: finished ? "\(size) is in the \(SaveFolder.name(of: record?.folder)) folder. A deleted file goes to no bin." : "What has arrived so far is deleted.",
+            message: finished ? "\(size) is in the \(SaveFolder.name(of: record?.folder)) folder. A deleted file goes to no bin."
+                : (record?.receivedBytes ?? 0) > 0 ? "What has arrived so far is deleted." : "Nothing has downloaded yet.",
             footnote: finished ? "Change what Remove does in Settings." : nil,
             choices: finished
                 ? [ConfirmChoice(title: "Remove download and file", role: .destructive) { model.remove(id, deleteFile: true) },

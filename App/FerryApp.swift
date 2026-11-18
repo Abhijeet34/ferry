@@ -27,6 +27,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         AppModel.shared.runner?.note("launch state=\(application.applicationState.rawValue)")
         AppModel.shared.runner?.applyLaunchArguments()
+        // The model read the store before the arguments reset or seeded it; the first frame
+        // must show what they left, or search comes and goes during launch.
+        AppModel.shared.refresh()
         return true
     }
 
@@ -87,9 +90,8 @@ struct RootView: View {
             if model.failure == nil { UndoBar(model: model).padding(.bottom, 60) }
         }
         .motion(Motion.state, value: model.pendingRemoval?.ids)
-        // Harbour's floating sheet: half height over the queue, full height when the keyboard needs it.
         .sheet(isPresented: $adding, onDismiss: { incoming = nil }) {
-            AddSheet(model: model, incoming: incoming).presentationDetents([.medium, .large])
+            AddSheet(model: model, incoming: incoming)
         }
         // Nothing is queued without the owner: the link lands in the Add sheet, which checks it
         // and offers Download, and Store.add stays the only gate (AGENTS.md).
