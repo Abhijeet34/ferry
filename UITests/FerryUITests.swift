@@ -268,4 +268,34 @@ final class FerryUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Archive-00001.zip"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Archive-00002.zip"].exists)
     }
+
+    /// PLAN.md Phase 3a item 14: a row's control type matches its glyph. A screen inside Ferry is a
+    /// button (›), a choice made in place is a menu button (⌃⌄), leaving Ferry is a link (↗), and a
+    /// fixed value or a field is not a control at all.
+    func testEachRowIsTheControlItsGlyphPromises() {
+        launch()
+        app.buttons["Settings"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["About Ferry"].waitForExistence(timeout: 5), "About is not a button")
+        // A menu picker's label carries its value: "When you remove a download, Ask".
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'When you remove a download'")).firstMatch.exists, "the Remove choice is not a menu button")
+        XCTAssertFalse(app.buttons["Free"].exists, "a fixed value is a control")
+        app.buttons["Done"].firstMatch.tap()
+
+        tab("Finished")
+        let row = app.staticTexts["Field-Notes-2026.pdf"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        XCTAssertTrue(app.links.matching(NSPredicate(format: "label BEGINSWITH 'Saved in'")).firstMatch.waitForExistence(timeout: 5), "Saved in does not leave Ferry as a link")
+        XCTAssertFalse(app.buttons["Took"].exists, "a fixed value is a control")
+
+        tab("Queue")
+        app.buttons["Add"].firstMatch.tap()
+        let field = app.textFields["Link"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("\(server)/small/Report-Q3.pdf?mb=1")
+        XCTAssertTrue(app.buttons["Download 1 MB"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Save as'")).firstMatch.exists, "Save as is a control")
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Size'")).firstMatch.exists, "Size is a control")
+    }
 }
