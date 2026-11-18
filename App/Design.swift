@@ -369,61 +369,77 @@ extension View {
 struct Lockup: View {
     var body: some View {
         Canvas { context, size in
-            let k = size.height / 800
-            context.translateBy(x: -150 * k, y: -150 * k)
+            // From the word's ascender (y 230) to the reflection's tip (910), in the icon's space.
+            let k = size.height / 680
+            context.translateBy(x: -172 * k, y: -230 * k)
             context.scaleBy(x: k, y: k)
             FerryMark().draw(in: context)
             let word = context.resolve(Text("ferry").font(.system(size: 575, weight: .bold, design: .rounded)).tracking(-14).foregroundStyle(Palette.ink))
             let baseline = word.firstBaseline(in: CGSize(width: 2000, height: 800))
-            context.draw(word, at: CGPoint(x: 960, y: 796 - baseline), anchor: .topLeading)
+            // The word sits on the ship's waterline.
+            context.draw(word, at: CGPoint(x: 940, y: 662 - baseline), anchor: .topLeading)
         }
-        .aspectRatio(2060.0 / 800, contentMode: .fit)
+        .aspectRatio(2038.0 / 680, contentMode: .fit)
         .accessibilityElement()
         .accessibilityLabel("Ferry")
         .accessibilityAddTraits(.isImage)
     }
 }
 
-/// The app icon's mark in its 1024-point drawing space.
+/// The app icon's mark in its 1024-point drawing space: a ferry crossing the sun, whose
+/// reflection narrows to a point beneath it, a down arrow made of light. Without the icon's
+/// sky and water the ship is ink, so it reads on either ground.
 struct FerryMark {
-    /// Only the arrow is signal orange; hull and wave are ink.
+    /// The drawn area: x 172 to 852, y 328 (top of the sun) to 908 (tip of the reflection).
+    static let bounds = CGRect(x: 172, y: 328, width: 680, height: 580)
+
     func draw(in context: GraphicsContext) {
-        context.fill(arrow, with: .color(Palette.signal))
-        context.stroke(arrowHead, with: .color(Palette.signal), style: StrokeStyle(lineWidth: 36, lineJoin: .round))
-        context.fill(arrowHead, with: .color(Palette.signal))
-        context.fill(hull, with: .color(Palette.ink))
-        context.stroke(wave, with: .color(Palette.ink), style: StrokeStyle(lineWidth: 48, lineCap: .round))
+        var sky = context
+        sky.clip(to: Path(CGRect(x: 0, y: 0, width: 1024, height: 628)))
+        sky.fill(Path(ellipseIn: CGRect(x: 240, y: 328, width: 544, height: 544)), with: .color(Palette.signal))
+        for (bar, opacity) in reflection {
+            context.fill(bar, with: .color(Palette.signal.opacity(opacity)))
+        }
+        context.fill(ship, with: .color(Palette.ink))
+        for window in windows {
+            context.fill(Path(roundedRect: window, cornerRadius: 9), with: .color(Palette.signal))
+        }
     }
 
-    let arrow = Path(roundedRect: CGRect(x: 468, y: 170, width: 88, height: 250), cornerRadius: 44)
-    let arrowHead: Path = {
+    private let ship: Path = {
         var path = Path()
-        path.move(to: CGPoint(x: 352, y: 400))
-        path.addLine(to: CGPoint(x: 672, y: 400))
-        path.addLine(to: CGPoint(x: 512, y: 568))
+        path.move(to: CGPoint(x: 248, y: 584))
+        path.addLine(to: CGPoint(x: 792, y: 584))
+        path.addLine(to: CGPoint(x: 752, y: 646))
+        path.addQuadCurve(to: CGPoint(x: 724, y: 662), control: CGPoint(x: 742, y: 662))
+        path.addLine(to: CGPoint(x: 312, y: 662))
+        path.addQuadCurve(to: CGPoint(x: 284, y: 646), control: CGPoint(x: 294, y: 662))
         path.closeSubpath()
+        path.addRoundedRect(in: CGRect(x: 326, y: 506, width: 388, height: 92), cornerSize: CGSize(width: 24, height: 24))
+        path.addRoundedRect(in: CGRect(x: 398, y: 442, width: 230, height: 78), cornerSize: CGSize(width: 22, height: 22))
+        path.addRoundedRect(in: CGRect(x: 566, y: 378, width: 52, height: 80), cornerSize: CGSize(width: 14, height: 14))
         return path
     }()
-    let hull: Path = {
-        var path = Path()
-        path.move(to: CGPoint(x: 204, y: 600))
-        path.addLine(to: CGPoint(x: 820, y: 600))
-        path.addLine(to: CGPoint(x: 726, y: 772))
-        path.addQuadCurve(to: CGPoint(x: 686, y: 796), control: CGPoint(x: 712, y: 796))
-        path.addLine(to: CGPoint(x: 338, y: 796))
-        path.addQuadCurve(to: CGPoint(x: 298, y: 772), control: CGPoint(x: 312, y: 796))
-        path.closeSubpath()
-        return path
-    }()
-    /// Six crests, each a quadratic out and back over 116 points, as the icon's `q58-44 116 0t116 0`.
-    let wave: Path = {
-        var path = Path()
-        path.move(to: CGPoint(x: 190, y: 880))
-        for i in 0..<6 {
-            let x = 190 + CGFloat(i) * 116
-            path.addQuadCurve(to: CGPoint(x: x + 116, y: 880), control: CGPoint(x: x + 58, y: i.isMultiple(of: 2) ? 836 : 924))
-        }
-        return path
+
+    private let windows = [(358.0, 40.0), (420, 40), (482, 40), (544, 40), (606, 40), (664, 24)]
+        .map { CGRect(x: $0.0, y: 538, width: $0.1, height: 30) }
+
+    /// Each band narrower and fainter, ending in the point.
+    private let reflection: [(Path, Double)] = {
+        var tip = Path()
+        tip.move(to: CGPoint(x: 452, y: 828))
+        tip.addLine(to: CGPoint(x: 572, y: 828))
+        tip.addQuadCurve(to: CGPoint(x: 576, y: 840), control: CGPoint(x: 584, y: 828))
+        tip.addLine(to: CGPoint(x: 520, y: 900))
+        tip.addQuadCurve(to: CGPoint(x: 504, y: 900), control: CGPoint(x: 512, y: 908))
+        tip.addLine(to: CGPoint(x: 448, y: 840))
+        tip.addQuadCurve(to: CGPoint(x: 452, y: 828), control: CGPoint(x: 440, y: 828))
+        return [
+            (Path(roundedRect: CGRect(x: 172, y: 672, width: 680, height: 30), cornerRadius: 15), 1),
+            (Path(roundedRect: CGRect(x: 292, y: 726, width: 440, height: 28), cornerRadius: 14), 0.8),
+            (Path(roundedRect: CGRect(x: 384, y: 778, width: 256, height: 26), cornerRadius: 13), 0.62),
+            (tip, 0.46),
+        ]
     }()
 }
 
@@ -431,13 +447,13 @@ struct FerryMark {
 struct Mark: View {
     var body: some View {
         Canvas { context, size in
-            // The mark spans 166 to 858 across and 152 to 904 down in the icon's drawing.
-            let k = size.height / 752
-            context.translateBy(x: -166 * k, y: -152 * k)
+            let bounds = FerryMark.bounds
+            let k = size.height / bounds.height
+            context.translateBy(x: -bounds.minX * k, y: -bounds.minY * k)
             context.scaleBy(x: k, y: k)
             FerryMark().draw(in: context)
         }
-        .aspectRatio(692.0 / 752, contentMode: .fit)
+        .aspectRatio(FerryMark.bounds.width / FerryMark.bounds.height, contentMode: .fit)
     }
 }
 
