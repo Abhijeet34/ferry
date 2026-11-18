@@ -68,7 +68,7 @@ struct RootView: View {
                 .safeAreaInset(edge: .bottom) {
                     UndoBar(model: model).padding(.bottom, 60)
                 }
-                .animation(.default, value: model.pendingRemoval?.record.id)
+                .animation(.default, value: model.pendingRemoval?.ids)
             }
         }
         .sheet(isPresented: $adding) { AddSheet(model: model) }
@@ -113,8 +113,8 @@ struct ListDetail<Content: View>: View {
             }
         }
         .navigationSplitViewStyle(.balanced)
-        .onChange(of: model.pendingRemoval?.record.id) { _, removing in
-            if removing != nil, removing == selection { selection = nil }
+        .onChange(of: model.pendingRemoval?.ids) { _, removing in
+            if let selection, removing?.contains(selection) == true { self.selection = nil }
         }
     }
 }
@@ -122,15 +122,23 @@ struct ListDetail<Content: View>: View {
 extension EnvironmentValues {
     /// The tab's selected download; a row's NavigationLink(value:) sets it inside a SelectableList.
     @Entry var downloadSelection: Binding<Int64?> = .constant(nil)
+    /// Set while a list is in Select mode; rows then toggle in this set instead of opening.
+    @Entry var downloadPicks: Binding<Set<Int64?>>? = nil
 }
 
 /// A List bound to the tab's selection, so a row opens its detail beside the list when there
 /// is room and pushes it when there is not.
 struct SelectableList<Content: View>: View {
     @Environment(\.downloadSelection) private var selection
+    @Environment(\.downloadPicks) private var picks
     @ViewBuilder let content: Content
 
     var body: some View {
-        List(selection: selection) { content }
+        if let picks {
+            List(selection: picks) { content }
+                .environment(\.editMode, .constant(.active))
+        } else {
+            List(selection: selection) { content }
+        }
     }
 }

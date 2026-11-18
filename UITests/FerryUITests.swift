@@ -240,4 +240,32 @@ final class FerryUITests: XCTestCase {
         XCTAssertTrue(moved.waitForExistence(timeout: 5), "the header did not follow the list to the older month")
         shot("finished-after-jump")
     }
+
+    func testSelectRemovesSeveralAndOneUndoBringsThemBack() {
+        app.launchArguments = ["-ferryReset", "YES", "-ferrySeedFinished", "5", "-removeChoice", "ask"]
+        app.launch()
+        tab("Finished")
+        XCTAssertTrue(app.staticTexts["Archive-00000.zip"].waitForExistence(timeout: 20))
+        app.buttons["Select"].tap()
+        let remove = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Remove '")).firstMatch
+        XCTAssertTrue(remove.waitForExistence(timeout: 5))
+        XCTAssertFalse(remove.isEnabled, "Remove works with nothing picked")
+        app.staticTexts["Archive-00001.zip"].tap()
+        app.staticTexts["Archive-00002.zip"].tap()
+        XCTAssertTrue(app.buttons["Remove 2"].waitForExistence(timeout: 5))
+        shot("finished-select")
+        app.buttons["Remove 2"].tap()
+        let keep = app.buttons["Remove from list, keep files"]
+        XCTAssertTrue(keep.waitForExistence(timeout: 5))
+        keep.tap()
+        let undo = app.buttons["Undo"]
+        XCTAssertTrue(undo.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Removed 2 downloads"].exists)
+        XCTAssertFalse(app.staticTexts["Archive-00001.zip"].exists)
+        XCTAssertFalse(app.staticTexts["Archive-00002.zip"].exists)
+        XCTAssertTrue(app.staticTexts["Archive-00003.zip"].exists)
+        undo.tap()
+        XCTAssertTrue(app.staticTexts["Archive-00001.zip"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Archive-00002.zip"].exists)
+    }
 }
