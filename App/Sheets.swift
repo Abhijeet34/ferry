@@ -129,7 +129,10 @@ struct AddSheet: View {
                     }
                     if let existing {
                         Section {
-                            Label("You already have this, from \(existing.finishedAt.map(Format.clock) ?? "earlier")", systemImage: "checkmark.circle.fill")
+                            // The check's own description is "Selected"; the line is represented by its words.
+                            let already = "You already have this, from \(existing.finishedAt.map(Format.clock) ?? "earlier")"
+                            Label(already, systemImage: "checkmark.circle.fill")
+                                .accessibilityRepresentation { Text(already) }
                                 .foregroundStyle(Palette.slate)
                         }
                     }
