@@ -138,7 +138,9 @@ struct SelectableList<Content: View>: View {
             List(selection: picks) { content }
                 .environment(\.editMode, .constant(.active))
         } else {
+            // The selection fill takes the tint; ink there would hide the row's ink name.
             List(selection: selection) { content }
+                .tint(Palette.selected)
         }
     }
 }

@@ -17,6 +17,9 @@ enum Palette {
     static let tint = dynamic(0x111F2E, 0xA2C2E0)
     /// Text on a tint fill: 16.7:1 light, 9.9:1 dark. White on the dark tint was 1.8:1.
     static let onTint = dynamic(0xFFFFFF, 0x0B1620)
+    /// A selected row's fill. Ink reads 13.3:1 (light) and 11.3:1 (dark) on it, slate 4.8 and
+    /// 5.4, fault 4.6 and 4.7; the ink tint as a fill hid the row's own name.
+    static let selected = dynamic(0xDCE7F2, 0x22354A)
 
     private static func dynamic(_ light: UInt32, _ dark: UInt32) -> Color {
         Color(UIColor { $0.userInterfaceStyle == .dark ? UIColor(rgb: dark) : UIColor(rgb: light) })
