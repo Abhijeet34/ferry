@@ -26,6 +26,8 @@ final class AppModel {
     private(set) var pendingRemoval: PendingRemoval?
     /// The download whose Remove is waiting for the owner's choice; one dialog serves every screen.
     var confirmingRemoval: DownloadRecord?
+    /// False while the device has no route; waiting downloads say so rather than fail.
+    private(set) var online = true
     /// The last error an action hit, shown once and cleared.
     var notice: String?
 
@@ -108,6 +110,14 @@ final class AppModel {
         queue.first { $0.id == id } ?? finished.first { $0.id == id } ?? (try? store?.download(id))
     }
 
+    /// Why a queued download is not moving, or nil when it is simply next in line.
+    func waitReason(for record: DownloadRecord) -> String? {
+        guard record.state == .queued else { return nil }
+        if !online { return "Waiting for a connection" }
+        if let retryAt = record.retryAt, retryAt > Date() { return "Server not answering · tries again at \(Format.clock(retryAt))" }
+        return nil
+    }
+
     func reading(for record: DownloadRecord) -> LiveMeter.Reading {
         if let id = record.id, let reading = readings[id] { return reading }
         return LiveMeter.Reading(received: record.receivedBytes, total: record.totalBytes)
@@ -121,6 +131,7 @@ final class AppModel {
     /// One beat: sample the running download, then re-read, so values change together.
     private func tick() {
         let now = (clock.now - started) / .seconds(1)
+        online = runner?.online ?? true
         let live = runner?.liveProgress()
         if let live, let checked = live.checkedBytes, let total = live.totalBytes, total > 0 {
             checking = [live.downloadID: Int(checked * 100 / total)]
@@ -160,7 +171,11 @@ final class AppModel {
     }
 
     func resume(_ id: Int64) {
-        change(id, stopping: false) { $0.state = .queued }
+        change(id, stopping: false) {
+            $0.state = .queued
+            $0.retryAt = nil
+            $0.autoRetries = 0
+        }
     }
 
     /// After a checksum mismatch: delete the unverified file and fetch every byte again.
@@ -194,6 +209,8 @@ final class AppModel {
         change(id, stopping: false) {
             $0.state = .queued
             $0.lastError = nil
+            $0.retryAt = nil
+            $0.autoRetries = 0
         }
     }
 

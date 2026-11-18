@@ -203,4 +203,17 @@ final class FerryUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Open"].exists)
         shot("detail-kept-unverified")
     }
+
+    func testAServerThatIsDownWaitsInUpNextInsteadOfFailing() {
+        // Nothing listens on this port, so every connection is refused, as with a server that is down.
+        let down = "http://127.0.0.1:8799"
+        app.launchArguments = ["-ferryReset", "YES", "-ferryAdd", "(\"\(down)/a/Backup-1.zip\",\"\(down)/a/Backup-2.zip\")", "-removeChoice", "ask"]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Backup-1.zip"].waitForExistence(timeout: 20))
+        let waiting = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Server not answering'")).firstMatch
+        XCTAssertTrue(waiting.waitForExistence(timeout: 15), "a refused connection did not wait for a retry")
+        XCTAssertTrue(app.staticTexts["Up next"].exists)
+        XCTAssertFalse(app.staticTexts["Needs attention"].exists, "a server that is down was treated as a permanent failure")
+        shot("queue-server-down")
+    }
 }
