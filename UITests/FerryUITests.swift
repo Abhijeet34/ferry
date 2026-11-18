@@ -358,5 +358,33 @@ final class FerryUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["IMG_4410.HEIC"].waitForExistence(timeout: 20))
         sweep("Finished")
     }
+
+    /// PLAN.md Phase 3a item 2: rows scrolled under the tab bar stay behind the system scroll-edge
+    /// effect, so the tab names stay readable; the screenshot is the check.
+    func testRowsScrolledUnderTheTabBarLeaveItsNamesReadable() {
+        app.launchArguments = ["-ferryReset", "YES", "-ferrySeedFinished", "60", "-removeChoice", "ask"]
+        app.launch()
+        tab("Finished")
+        XCTAssertTrue(app.staticTexts["Archive-00000.zip"].waitForExistence(timeout: 20))
+        app.swipeUp()
+        XCTAssertTrue(app.buttons["Queue"].firstMatch.isHittable, "the tab bar went under the rows")
+        shot("scroll-edge-tab-bar")
+    }
+
+    /// A finished file's "Arrived" check is decoration: its symbol describes itself as "Selected",
+    /// which VoiceOver would read as a selection state.
+    func testTheArrivedCheckIsNotReadAsSelected() {
+        app.launchArguments = ["-ferryReset", "YES", "-ferrySeedFinished", "3", "-removeChoice", "ask"]
+        app.launch()
+        tab("Finished")
+        XCTAssertTrue(app.staticTexts["Archive-00001.zip"].waitForExistence(timeout: 20))
+        app.staticTexts["Archive-00001.zip"].tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Arrived'")).firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.images["Selected"].exists, "the Arrived check reads as Selected")
+        // On a phone the pushed detail hides the list, and none of the list stays in the tree.
+        if app.windows.firstMatch.frame.width < 600 {
+            XCTAssertFalse(app.staticTexts["Archive-00000.zip"].exists, "the hidden list is still in the tree")
+        }
+    }
 }
 
