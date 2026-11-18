@@ -254,7 +254,12 @@ public actor DownloadEngine {
                 retryBaseDelay: options.retryBaseDelay,
                 sha256: record.sha256,
                 progress: { bytes in onProgress(Progress(downloadID: id, receivedBytes: bytes, totalBytes: total)) },
-                checking: { hashed in onProgress(Progress(downloadID: id, receivedBytes: total ?? hashed, totalBytes: total, checkedBytes: hashed)) },
+                checking: { hashed in
+                    // The run log times the check from these two notes.
+                    if hashed == 0 { onEvent("check-start id=\(id)") }
+                    if let total, hashed == total { onEvent("check-end id=\(id)") }
+                    onProgress(Progress(downloadID: id, receivedBytes: total ?? hashed, totalBytes: total, checkedBytes: hashed))
+                },
                 checkpoint: { checkpoint in
                     // The download goes on, but a resume would repeat everything since the last
                     // saved checkpoint, so the failure is reported rather than dropped.

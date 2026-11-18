@@ -510,7 +510,9 @@ public final class SegmentedDownload: NSObject, URLSessionDataDelegate, @uncheck
     /// Hands the caller the on-disk state, at most once per `checkpointInterval` unless forced.
     /// The fsync comes first, so a recorded offset never points past bytes a crash could lose.
     private func checkpoint(force: Bool) {
-        guard let checkpointHandler, fd >= 0, let probe, probe.acceptsRanges,
+        // No ranges yet means a stop before any were laid out; saving that would erase the
+        // ranges a resume came with.
+        guard let checkpointHandler, fd >= 0, let probe, probe.acceptsRanges, !allSegments.isEmpty,
               let validator = probe.validator, let length = probe.length else { return }
         let now = clock.now
         if !force, let lastCheckpoint, now - lastCheckpoint < checkpointInterval { return }
