@@ -204,4 +204,46 @@ struct ListsAndSearchTests {
         let sinceDecember = try store.finished(since: months[1].month)
         #expect(sinceDecember.compactMap(\.fileName) == ["jan-c", "jan-b", "jan-a", "dec-a"])
     }
+
+    /// The screen reads unfinished downloads every second; with thousands finished it must read
+    /// only the unfinished ones, through the state index.
+    @Test func unfinishedSkipsFinishedRowsAndReadsThroughTheIndex() throws {
+        let store = try Store.inMemory()
+        let waiting = try #require(try store.add(url: "https://example.com/a.iso").id)
+        let failed = try #require(try store.add(url: "https://example.com/b.iso").id)
+        try store.update(failed) { $0.state = .failed }
+        for index in 0..<50 {
+            let id = try #require(try store.add(url: "https://example.com/done-\(index).zip").id)
+            try store.update(id) {
+                $0.state = .completed
+                $0.finishedAt = Date()
+            }
+        }
+        #expect(try store.unfinished().compactMap(\.id) == [waiting, failed])
+        let plan = try store.explainUnfinished()
+        #expect(plan.contains("download_state_finished"), "the query scans the table: \(plan)")
+    }
+
+    /// The background task's progress is the sum over every web download that has not failed;
+    /// the SQL sum must equal adding the rows up one by one, unknown lengths and failures included.
+    @Test func webByteTotalsMatchAddingTheRowsUp() throws {
+        let store = try Store.inMemory()
+        let rows: [(DownloadRecord.State, Int64, Int64?)] = [
+            (.completed, 100, 100), (.active, 40, 90), (.queued, 0, nil), (.failed, 70, 500), (.paused, 5, 10),
+        ]
+        for (index, (state, received, total)) in rows.enumerated() {
+            let id = try #require(try store.add(url: "https://example.com/\(index).bin").id)
+            try store.update(id) {
+                $0.state = state
+                $0.receivedBytes = received
+                $0.totalBytes = total
+            }
+        }
+        let expected = try store.downloads().filter { $0.kind == .http && $0.state != .failed }
+        let sums = try store.webByteTotals()
+        #expect(sums.received == expected.reduce(0) { $0 + $1.receivedBytes })
+        #expect(sums.total == expected.reduce(0) { $0 + ($1.totalBytes ?? 0) })
+        #expect(sums.received == 145 && sums.total == 200)
+    }
 }
+

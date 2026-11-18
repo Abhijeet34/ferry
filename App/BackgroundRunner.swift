@@ -289,12 +289,13 @@ final class BackgroundRunner {
             let progress = latest.get()
             // Across the whole queue: the store has every download's saved bytes, including
             // what a hand-off moved, and the engine's live count is fresher for the running one.
-            var bytes: Int64 = 0
-            var total: Int64 = 0
-            for record in (try? store.downloads()) ?? [] where record.kind == .http && record.state != .failed {
-                let live = record.id == progress?.downloadID ? progress?.receivedBytes ?? 0 : 0
-                bytes += max(live, record.receivedBytes)
-                total += record.totalBytes ?? 0
+            let interval = signposter.beginInterval("sample")
+            let sums = (try? store.webByteTotals()) ?? (received: 0, total: 0)
+            var bytes = sums.received
+            let total = sums.total
+            // The running download's live count is ahead of its last saved checkpoint.
+            if let progress, let saved = try? store.download(progress.downloadID), saved.kind == .http, saved.state != .failed {
+                bytes += max(0, progress.receivedBytes - saved.receivedBytes)
             }
             if let task {
                 // Queue-wide, so it only grows: per-download progress fell to zero each time
@@ -306,6 +307,7 @@ final class BackgroundRunner {
                 task.progress.completedUnitCount = completed
             }
             queueBytes = bytes
+            signposter.endInterval("sample", interval)
             log?.row(bytes: bytes, state: appState)
             sampleCount += 1
             if handedOff, sampleCount % 5 == 0 {

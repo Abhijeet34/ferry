@@ -4,7 +4,7 @@ import SQLite3
 
 public struct DownloadRecord: Codable, Sendable, Equatable, Identifiable, FetchableRecord, MutablePersistableRecord {
     public enum Kind: String, Codable, Sendable { case http, torrent }
-    public enum State: String, Codable, Sendable { case queued, active, paused, completed, failed }
+    public enum State: String, Codable, Sendable, CaseIterable { case queued, active, paused, completed, failed }
 
     public static let databaseTableName = "download"
 
@@ -244,6 +244,43 @@ public final class Store: Sendable {
     public func downloads() throws -> [DownloadRecord] {
         try writer.read { db in
             try DownloadRecord.order(Column("priority").desc, Column("createdAt"), Column("id")).fetchAll(db)
+        }
+    }
+
+    /// Every download not yet finished, in queue order. Read on every beat of the screen, so it
+    /// reads through the state index instead of every row: with 20,000 finished downloads the
+    /// whole-table read took the main thread about 190 ms a second on the iPhone 13.
+    public func unfinished() throws -> [DownloadRecord] {
+        let states = DownloadRecord.State.allCases.filter { $0 != .completed }.map(\.rawValue)
+        return try writer.read { db in
+            try DownloadRecord
+                .filter(states.contains(Column("state")))
+                .order(Column("priority").desc, Column("createdAt"), Column("id"))
+                .fetchAll(db)
+        }
+    }
+
+    /// Saved and expected bytes across every web download that has not failed, summed in SQLite:
+    /// the background task's progress reads this each second, and loading 20,000 rows to add
+    /// them up held the main thread about 200 ms on the iPhone 13 (measured 2026-11-18).
+    public func webByteTotals() throws -> (received: Int64, total: Int64) {
+        try writer.read { db in
+            let row = try Row.fetchOne(db, sql: """
+                SELECT COALESCE(SUM(receivedBytes), 0) AS received, COALESCE(SUM(totalBytes), 0) AS total
+                FROM download WHERE kind = ? AND state != ?
+                """, arguments: [DownloadRecord.Kind.http.rawValue, DownloadRecord.State.failed.rawValue])
+            return (row?["received"] ?? 0, row?["total"] ?? 0)
+        }
+    }
+
+    /// The query plan of `unfinished()`, for the test that keeps it on the index.
+    func explainUnfinished() throws -> String {
+        let states = DownloadRecord.State.allCases.filter { $0 != .completed }.map(\.rawValue)
+        return try writer.read { db in
+            let request = DownloadRecord.filter(states.contains(Column("state")))
+            let statement = try request.makePreparedRequest(db).statement
+            return try Row.fetchAll(db, sql: "EXPLAIN QUERY PLAN " + statement.sql, arguments: statement.arguments)
+                .map { $0["detail"] as String? ?? "" }.joined(separator: "; ")
         }
     }
 

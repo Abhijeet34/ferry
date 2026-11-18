@@ -1,6 +1,10 @@
 import FerryKit
 import Foundation
+import os
 import SwiftUI
+
+/// Intervals the device performance test reads (UITests/FerryPerformanceTests.swift).
+let signposter = OSSignposter(subsystem: "com.halderworks.ferry", category: "perf")
 
 /// Everything the screens show, refreshed on one beat a second so every number on screen
 /// changes together (PLAN.md, Phase 3a), and right away after anything the owner does.
@@ -78,7 +82,7 @@ final class AppModel {
         guard let store else { return }
         do {
             let hidden = pendingRemoval?.ids ?? []
-            queue = try store.downloads().filter { $0.state != .completed && !hidden.contains($0.id ?? -1) }
+            queue = try store.unfinished().filter { !hidden.contains($0.id ?? -1) }
             if finishedToo {
                 let limit = max(Self.pageSize, finished.count)
                 let page = try store.finishedPage(limit: limit)
@@ -94,6 +98,8 @@ final class AppModel {
     /// The next page of Finished, read along its index from the last row shown.
     func loadMoreFinished() {
         guard let store, !finishedComplete else { return }
+        let interval = signposter.beginInterval("page")
+        defer { signposter.endInterval("page", interval) }
         do {
             let page = try store.finishedPage(after: finished.last, limit: Self.pageSize)
             finished += page
@@ -152,6 +158,8 @@ final class AppModel {
 
     /// One beat: sample the running download, then re-read, so values change together.
     private func tick() {
+        let interval = signposter.beginInterval("tick")
+        defer { signposter.endInterval("tick", interval) }
         let now = (clock.now - started) / .seconds(1)
         online = runner?.online ?? true
         let live = runner?.liveProgress()
