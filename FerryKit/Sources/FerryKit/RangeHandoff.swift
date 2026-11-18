@@ -190,7 +190,9 @@ public final class RangeHandoff: NSObject, URLSessionDownloadDelegate, @unchecke
         guard fd >= 0 else { throw DownloadError.io(errno: errno) }
         defer { close(fd) }
         var position = offset
-        while let data = try input.read(upToCount: 1 << 20), !data.isEmpty {
+        // One pool per chunk, so a large chunk is never held in memory whole (see SegmentedDownload.sha256).
+        while try autoreleasepool(invoking: {
+            guard let data = try input.read(upToCount: 1 << 20), !data.isEmpty else { return false }
             try data.withUnsafeBytes { raw in
                 var pointer = raw.baseAddress!
                 var left = raw.count
@@ -205,7 +207,8 @@ public final class RangeHandoff: NSObject, URLSessionDownloadDelegate, @unchecke
                     pointer = pointer.advanced(by: written)
                 }
             }
-        }
+            return true
+        }) {}
         guard position - offset == length else { throw DownloadError.shortRead(segmentStart: offset) }
         guard fsync(fd) == 0 else { throw DownloadError.io(errno: errno) }
     }

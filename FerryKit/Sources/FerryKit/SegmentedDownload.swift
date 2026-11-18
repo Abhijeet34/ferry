@@ -279,12 +279,17 @@ public final class SegmentedDownload: NSObject, URLSessionDataDelegate, @uncheck
         var hasher = SHA256()
         var hashed: Int64 = 0
         progress?(0)
-        while let data = try handle.read(upToCount: 4 << 20), !data.isEmpty {
+        // Each chunk is autoreleased; without a pool per chunk a 6 GB file held 6 GB of memory and
+        // the iPhone killed Ferry partway through the check (measured 2026-11-18: 2 GiB hashed
+        // peaked at 2,058 MB, with the pool at 5 MB).
+        while try autoreleasepool(invoking: {
+            guard let data = try handle.read(upToCount: 4 << 20), !data.isEmpty else { return false }
             if stopped() { throw CancellationError() }
             hasher.update(data: data)
             hashed += Int64(data.count)
             progress?(hashed)
-        }
+            return true
+        }) {}
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
