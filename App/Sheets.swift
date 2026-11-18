@@ -125,6 +125,21 @@ struct AddSheet: View {
 
     @State private var showsChecksum = false
     @FocusState private var checksumFocused: Bool
+    /// The name the file is saved as: the server's until the owner edits it.
+    @State private var saveAs = ""
+
+    /// Every link in what was pasted, for a paste of several at once. Split on any space, line
+    /// break or comma; only http(s) and magnet count, the rest is the text around them.
+    private var links: [String] {
+        link.split(whereSeparator: { $0.isWhitespace || $0 == "," })
+            .map(String.init)
+            .filter { word in
+                guard let scheme = URL(string: word)?.scheme?.lowercased() else { return false }
+                return scheme == "http" || scheme == "https" || scheme == "magnet"
+            }
+    }
+
+    private var several: Bool { links.count > 1 }
 
     var body: some View {
         NavigationStack {
@@ -150,9 +165,35 @@ struct AddSheet: View {
                     status
                 }
                 .card()
-                if case .ready(let result) = probe {
+                if several {
                     Section {
-                        LabeledContent("Save as", value: result.fileName)
+                        ForEach(Array(links.enumerated()), id: \.offset) { _, each in
+                            LabeledContent(URL(string: each)?.lastPathComponent.removingPercentEncoding ?? each,
+                                           value: URL(string: each)?.host() ?? "")
+                        }
+                    } header: {
+                        Text("\(links.count) links").textCase(nil)
+                    } footer: {
+                        Text("Each is checked when its turn comes, and any that fails waits under Needs attention.")
+                    }
+                    .card()
+                } else if case .ready(let result) = probe {
+                    Section {
+                        LabeledContent("Save as") {
+                            HStack(spacing: 6) {
+                                TextField("Name", text: $saveAs)
+                                    .multilineTextAlignment(.trailing)
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                                    .submitLabel(.done)
+                                // The one fact here the owner can change says so.
+                                Image(systemName: "pencil")
+                                    .font(.footnote.weight(.medium))
+                                    .foregroundStyle(Palette.slate)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                        .onAppear { if saveAs.isEmpty { saveAs = result.fileName } }
                         if let host = URL(string: link)?.host() { LabeledContent("From", value: host) }
                         LabeledContent("Size", value: result.length.map(Format.bytes) ?? "Unknown until it arrives")
                         if let length = result.length, let free = freeSpace {
@@ -219,7 +260,9 @@ struct AddSheet: View {
                 Button(action: download) {
                     // The cost sits beside the verb, quieter, as Harbour's key: "Download  2.3 GB".
                     Group {
-                        if let cost = downloadCost {
+                        if several {
+                            Text("Download \(links.count)")
+                        } else if let cost = downloadCost {
                             Text("Download  ") + Text(cost).fontWeight(.medium).foregroundStyle(Palette.onKey.opacity(0.62))
                         } else {
                             Text("Download")
@@ -227,7 +270,7 @@ struct AddSheet: View {
                     }
                     .frame(maxWidth: .infinity)
                 }
-                .accessibilityLabel(downloadCost.map { "Download \($0)" } ?? "Download")
+                .accessibilityLabel(several ? "Download \(links.count)" : downloadCost.map { "Download \($0)" } ?? "Download")
                 .buttonStyle(.primary)
                 .disabled(!canDownload)
                 .padding(.horizontal, 20)
@@ -237,7 +280,9 @@ struct AddSheet: View {
             }
             .onChange(of: link) { _, new in check(new) }
             .onAppear {
-                if link.isEmpty, UIPasteboard.general.hasURLs, let url = UIPasteboard.general.url { link = url.absoluteString }
+                if link.isEmpty, UIPasteboard.general.hasURLs, let urls = UIPasteboard.general.urls {
+                    link = urls.map(\.absoluteString).joined(separator: " ")
+                }
             }
         }
     }
@@ -269,6 +314,7 @@ struct AddSheet: View {
     }
 
     private var canDownload: Bool {
+        if several { return true }
         if case .ready = probe { return true }
         return false
     }
@@ -280,6 +326,8 @@ struct AddSheet: View {
 
     private func check(_ text: String) {
         probing?.cancel()
+        saveAs = ""
+        if several { probe = .empty; return }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: trimmed), let scheme = url.scheme?.lowercased() else { probe = .empty; return }
         if scheme == "magnet" || url.pathExtension.lowercased() == "torrent" { probe = .torrent; return }
@@ -302,8 +350,13 @@ struct AddSheet: View {
     }
 
     private func download() {
+        if several {
+            let refused = model.addAll(links)
+            if refused.isEmpty { dismiss() } else { probe = .refused("Ferry could not add \(refused.count == 1 ? "1 link" : "\(refused.count) links"); the rest are in the queue.") }
+            return
+        }
         do {
-            try model.add(link, sha256: checksum)
+            try model.add(link, sha256: checksum, fileName: saveAs)
             dismiss()
         } catch StoreError.invalidChecksum {
             probe = .refused("A SHA-256 is 64 letters and digits; check the one you pasted.")
@@ -360,6 +413,18 @@ struct SettingsSheet: View {
 }
 
 struct AboutView: View {
+    /// GRDB's LICENSE, word for word from the pinned 7.12.0 checkout: MIT asks for the whole notice
+    /// in every copy. Copy it again when the pin moves.
+    private static let grdbLicence = """
+        Copyright (C) 2015-2025 Gwendal Roué
+
+        Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+        The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+        THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+        """
+
     @State private var showsLicences = false
     private var version: String {
         let info = Bundle.main.infoDictionary
@@ -405,7 +470,7 @@ struct AboutView: View {
                 if showsLicences {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("GRDB.swift").font(.legible(.subheadline, weight: .medium)).foregroundStyle(Palette.ink)
-                        Text("Copyright (C) 2015-2025 Gwendal Roué. Released under the MIT License.")
+                        Text(Self.grdbLicence)
                             .font(.legible(.footnote))
                             .foregroundStyle(Palette.slate)
                     }

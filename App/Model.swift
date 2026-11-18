@@ -219,12 +219,21 @@ final class AppModel {
 
     // MARK: - Actions
 
-    func add(_ text: String, sha256: String?) throws {
+    func add(_ text: String, sha256: String?, fileName: String? = nil) throws {
         guard let store else { return }
         let checksum = sha256?.trimmingCharacters(in: .whitespacesAndNewlines)
-        try store.add(url: text, sha256: (checksum?.isEmpty ?? true) ? nil : checksum)
+        try store.add(url: text, sha256: (checksum?.isEmpty ?? true) ? nil : checksum, fileName: fileName)
         refresh()
         runner?.start()
+    }
+
+    /// Adds each link through the store's gate; returns the ones it refused.
+    func addAll(_ links: [String]) -> [String] {
+        guard let store else { return links }
+        let refused = links.filter { (try? store.add(url: $0)) == nil }
+        refresh()
+        runner?.start()
+        return refused
     }
 
     func pause(_ id: Int64) {

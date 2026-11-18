@@ -152,13 +152,50 @@ final class FerryUITests: XCTestCase {
         field.typeText("\(server)/small/Report-Q3.pdf?mb=1")
         let download = app.buttons["Download 1 MB"]
         XCTAssertTrue(download.waitForExistence(timeout: 10), "the link check never finished")
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Report-Q3.pdf'")).firstMatch.exists)
+        XCTAssertEqual(app.textFields["Name"].value as? String, "Report-Q3.pdf", "the file's name is not shown")
         shot("add-ready")
         download.tap()
         // Downloads run one at a time in order, so the new link waits at the end of Up next.
         XCTAssertTrue(app.buttons["Show all 5"].waitForExistence(timeout: 5), "the link was not queued")
         app.buttons["Show all 5"].tap()
         XCTAssertTrue(app.staticTexts["Report-Q3.pdf"].waitForExistence(timeout: 5))
+    }
+
+    func testAddSavesUnderTheNameTheOwnerTypes() {
+        launch()
+        app.buttons["Add"].firstMatch.tap()
+        let field = app.textFields["Link"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("\(server)/small/Report-Q3.pdf?mb=1")
+        XCTAssertTrue(app.buttons["Download 1 MB"].waitForExistence(timeout: 10), "the link check never finished")
+        let name = app.textFields["Name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        XCTAssertEqual(name.value as? String, "Report-Q3.pdf", "Save as did not start with the server's name")
+        name.tap()
+        name.press(forDuration: 1.0)
+        if app.menuItems["Select All"].waitForExistence(timeout: 2) { app.menuItems["Select All"].tap() }
+        name.typeText("Quarter-3.pdf")
+        app.buttons["Download 1 MB"].tap()
+        XCTAssertTrue(app.buttons["Show all 5"].waitForExistence(timeout: 5), "the link was not queued")
+        app.buttons["Show all 5"].tap()
+        XCTAssertTrue(app.staticTexts["Quarter-3.pdf"].waitForExistence(timeout: 5), "the chosen name was not kept")
+    }
+
+    func testPastingSeveralLinksAddsEachOne() {
+        launch()
+        app.buttons["Add"].firstMatch.tap()
+        let field = app.textFields["Link"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("\(server)/small/One.zip?mb=1 \(server)/small/Two.zip?mb=1")
+        XCTAssertTrue(app.staticTexts["2 links"].waitForExistence(timeout: 5), "two links were not recognised")
+        shot("add-several")
+        app.buttons["Download 2"].tap()
+        XCTAssertTrue(app.buttons["Show all 6"].waitForExistence(timeout: 5), "both links were not queued")
+        app.buttons["Show all 6"].tap()
+        XCTAssertTrue(app.staticTexts["One.zip"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Two.zip"].exists)
     }
 
     func testAddRefusesAWebPage404() {
