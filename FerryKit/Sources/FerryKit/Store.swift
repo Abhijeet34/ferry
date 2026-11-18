@@ -32,6 +32,10 @@ public struct DownloadRecord: Codable, Sendable, Equatable, Identifiable, Fetcha
     public var host: String?
     /// The server's reply to a failed request, capped at `Store.replyLimit` bytes.
     public var serverReply: String?
+    /// While a server is unreachable or busy, the download waits in the queue until this time.
+    public var retryAt: Date? = nil
+    /// Automatic retries in a row since the download last made progress or the owner acted.
+    public var autoRetries: Int = 0
 
     public mutating func didInsert(_ inserted: InsertionSuccess) {
         id = inserted.rowID
@@ -193,6 +197,12 @@ public final class Store: Sendable {
                 t.column("fileName")
                 t.column("host")
                 t.column("url")
+            }
+        }
+        migrator.registerMigration("v5") { db in
+            try db.alter(table: "download") { t in
+                t.add(column: "retryAt", .datetime)
+                t.add(column: "autoRetries", .integer).notNull().defaults(to: 0)
             }
         }
         return migrator
@@ -405,6 +415,13 @@ public final class Store: Sendable {
 
     /// Changes one download in a transaction; a missing download is not an error, because the
     /// owner may have removed it while it ran.
+    /// The network is back: downloads waiting out a retry delay are tried now, from a fresh count.
+    public func clearRetryWaits(now: Date = Date()) throws {
+        try writer.write { db in
+            try db.execute(sql: "UPDATE download SET retryAt = NULL, autoRetries = 0, updatedAt = ? WHERE state = 'queued' AND retryAt IS NOT NULL", arguments: [now])
+        }
+    }
+
     public func update(_ downloadID: Int64, now: Date = Date(), _ change: (inout DownloadRecord) -> Void) throws {
         try writer.write { db in
             guard var record = try DownloadRecord.fetchOne(db, key: downloadID) else { return }
