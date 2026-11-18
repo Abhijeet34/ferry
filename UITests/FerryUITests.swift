@@ -216,4 +216,28 @@ final class FerryUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Needs attention"].exists, "a server that is down was treated as a permanent failure")
         shot("queue-server-down")
     }
+
+    func testTheMonthHeaderJumpsToAnOlderMonth() {
+        // 400 downloads, one every 5 hours, reach back about 83 days, across three or four months.
+        app.launchArguments = ["-ferryReset", "YES", "-ferrySeedFinished", "400", "-removeChoice", "ask"]
+        app.launch()
+        tab("Finished")
+        XCTAssertTrue(app.staticTexts["Archive-00000.zip"].waitForExistence(timeout: 20))
+        let header = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Month, '")).firstMatch
+        XCTAssertTrue(header.waitForExistence(timeout: 5), "no month header over a list spanning months")
+        shot("finished-months")
+        header.tap()
+        // Menu items read "August 2026 · 23"; rows also contain " · ", so match the whole form.
+        let items = app.buttons.matching(NSPredicate(format: "label MATCHES %@", "^[A-Z][a-z]+ [0-9]{4} · [0-9]+$"))
+        XCTAssertTrue(items.firstMatch.waitForExistence(timeout: 5))
+        let oldest = items.allElementsBoundByIndex.last
+        XCTAssertNotNil(oldest)
+        shot("finished-month-menu")
+        oldest?.tap()
+        XCTAssertTrue(app.staticTexts["Archive-00399.zip"].waitForExistence(timeout: 10) || app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Archive-003'")).firstMatch.waitForExistence(timeout: 5), "the jump did not reach the oldest month")
+        XCTAssertFalse(app.staticTexts["Archive-00000.zip"].isHittable)
+        let moved = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Month, ' AND NOT (label CONTAINS 'November')")).firstMatch
+        XCTAssertTrue(moved.waitForExistence(timeout: 5), "the header did not follow the list to the older month")
+        shot("finished-after-jump")
+    }
 }

@@ -1,5 +1,6 @@
 import BackgroundTasks
 import FerryKit
+import GRDB
 import Foundation
 import Network
 import Synchronization
@@ -109,6 +110,15 @@ final class BackgroundRunner {
                 }
             }
         }
+        // Finished downloads spread one every few hours back in time, for long-list checks.
+        let seed = defaults.integer(forKey: "ferrySeedFinished")
+        if seed > 0 {
+            do {
+                try seedFinished(seed)
+            } catch {
+                note("seed-failed \(error)")
+            }
+        }
         // A link whose checksum cannot match, for the mismatch screens in the UI tests.
         if let url = defaults.string(forKey: "ferryAddMismatch") {
             do {
@@ -138,6 +148,21 @@ final class BackgroundRunner {
                 measurementEnded = true
                 note("end window=\(Int(seconds))")
                 finishTask(success: true)
+            }
+        }
+    }
+
+    private func seedFinished(_ count: Int) throws {
+        let now = Date()
+        try store.writer.write { db in
+            for index in 0..<count {
+                let finished = now.addingTimeInterval(-Double(index + 1) * 5 * 3600)
+                let name = "Archive-\(String(format: "%05d", index)).zip"
+                let size = Int64(1_000_000 + index * 7919)
+                try db.execute(sql: """
+                    INSERT INTO download (url, kind, state, fileName, totalBytes, receivedBytes, priority, createdAt, updatedAt, startedAt, finishedAt, attempts, host)
+                    VALUES (?, 'http', 'completed', ?, ?, ?, 0, ?, ?, ?, ?, 1, 'mirror.example.org')
+                    """, arguments: ["https://mirror.example.org/files/\(name)", name, size, size, finished, finished, finished.addingTimeInterval(-30), finished])
             }
         }
     }
