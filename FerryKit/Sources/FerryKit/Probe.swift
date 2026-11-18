@@ -19,6 +19,8 @@ public enum DownloadError: Error, Equatable {
     case io(errno: Int32)
     /// The finished file's SHA-256 differs from the one the owner supplied.
     case checksumMismatch(expected: String, actual: String)
+    /// Keep anyway was asked of a download that is not a failed checksum match.
+    case checksumNotMismatched
 }
 
 public enum Probe {

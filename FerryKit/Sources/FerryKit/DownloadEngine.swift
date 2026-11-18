@@ -1,14 +1,17 @@
 import Foundation
 
 /// Runs the store's HTTP downloads one at a time, highest priority first, until the queue is
-/// empty or `stop()` is called. Each download is written to `.partial/<id>` inside `directory`
-/// and moved to its probed, sanitized name only once complete, so Files.app never shows a
-/// half-written file under its real name.
+/// empty or `stop()` is called. Each download is written to `<id>` inside `partials`, a private
+/// folder outside `directory`, and moved into `directory` under its probed, sanitized name only
+/// once it is complete and, when a SHA-256 was supplied, matches it. Files and other apps never
+/// see a half-written or unverified file.
 public actor DownloadEngine {
     public struct Progress: Sendable, Equatable {
         public var downloadID: Int64
         public var receivedBytes: Int64
         public var totalBytes: Int64?
+        /// Bytes of the finished file hashed so far; nil while bytes are still arriving.
+        public var checkedBytes: Int64?
     }
 
     public struct Options: Sendable {
@@ -23,6 +26,8 @@ public actor DownloadEngine {
 
     private let store: Store
     public nonisolated let directory: URL
+    /// Private: under Application Support in the app, never inside `directory`.
+    public nonisolated let partials: URL
     private let options: Options
     private let onProgress: @Sendable (Progress) -> Void
     private let onEvent: @Sendable (String) -> Void
@@ -35,19 +40,73 @@ public actor DownloadEngine {
     public init(
         store: Store,
         directory: URL,
+        partials: URL,
         options: Options = Options(),
         onProgress: @escaping @Sendable (Progress) -> Void = { _ in },
         onEvent: @escaping @Sendable (String) -> Void = { _ in }
     ) {
         self.store = store
         self.directory = directory
+        self.partials = partials
         self.options = options
+        Self.adoptLegacyPartials(from: directory.appending(path: ".partial"), into: partials)
         self.onProgress = onProgress
         self.onEvent = onEvent
     }
 
     public nonisolated func partialFile(for downloadID: Int64) -> URL {
-        directory.appending(path: ".partial/\(downloadID)")
+        partials.appending(path: "\(downloadID)")
+    }
+
+    /// Builds before this one kept partial files in `.partial` inside the visible folder; they
+    /// move once, keeping their checkpoints valid. Best effort: a file that cannot move restarts.
+    private static func adoptLegacyPartials(from legacy: URL, into partials: URL) {
+        let manager = FileManager.default
+        guard let names = try? manager.contentsOfDirectory(atPath: legacy.path) else { return }
+        try? manager.createDirectory(at: partials, withIntermediateDirectories: true)
+        for name in names {
+            try? manager.moveItem(at: legacy.appending(path: name), to: partials.appending(path: name))
+        }
+        try? manager.removeItem(at: legacy)
+    }
+
+    /// Download again after a checksum mismatch: the unverified file and its checkpoint are
+    /// deleted, so the next run fetches every byte instead of re-checking the same ones.
+    public func downloadAgain(_ id: Int64) async throws {
+        if runningID == id { await stop() }
+        try removePartial(id)
+        try store.replaceSegments([], for: id)
+        try store.update(id) {
+            $0.state = .queued
+            $0.lastError = nil
+            $0.receivedBytes = 0
+        }
+    }
+
+    /// Keep anyway: the owner accepts a file that does not match its checksum. It moves into
+    /// `directory` and completes, and `lastError` keeps the mismatch so Ferry never calls it verified.
+    @discardableResult
+    public func keepUnverified(_ id: Int64) throws -> String {
+        guard let record = try store.download(id), record.state == .failed,
+              record.lastError?.contains("checksumMismatch") == true else {
+            throw DownloadError.checksumNotMismatched
+        }
+        let final = try moveToFinalName(partialFile(for: id), preferred: record.fileName ?? FileName.fallback)
+        try store.replaceSegments([], for: id)
+        try store.update(id) {
+            $0.state = .completed
+            $0.finishedAt = Date()
+            $0.fileName = final
+        }
+        return final
+    }
+
+    private nonisolated func removePartial(_ id: Int64) throws {
+        do {
+            try FileManager.default.removeItem(at: partialFile(for: id))
+        } catch CocoaError.fileNoSuchFile {
+            // Already gone is the state wanted.
+        }
     }
 
     /// Starts working through the queue unless it already is; returns at once.
@@ -123,6 +182,7 @@ public actor DownloadEngine {
                 retryBaseDelay: options.retryBaseDelay,
                 sha256: record.sha256,
                 progress: { bytes in onProgress(Progress(downloadID: id, receivedBytes: bytes, totalBytes: total)) },
+                checking: { hashed in onProgress(Progress(downloadID: id, receivedBytes: total ?? hashed, totalBytes: total, checkedBytes: hashed)) },
                 checkpoint: { checkpoint in
                     // The download goes on, but a resume would repeat everything since the last
                     // saved checkpoint, so the failure is reported rather than dropped.

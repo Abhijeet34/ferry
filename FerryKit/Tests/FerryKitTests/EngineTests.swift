@@ -28,11 +28,12 @@ struct EngineTests {
         options.connections = 4
         options.retryBaseDelay = .milliseconds(10)
         options.checkpointInterval = .milliseconds(20)
-        return DownloadEngine(store: store, directory: downloads, options: options, onProgress: onProgress)
+        return DownloadEngine(store: store, directory: downloads, partials: dir.appendingPathComponent("Partials"), options: options, onProgress: onProgress)
     }
 
     private func visibleFiles(_ engine: DownloadEngine) throws -> [String] {
-        try FileManager.default.contentsOfDirectory(atPath: engine.directory.path).filter { !$0.hasPrefix(".") }.sorted()
+        // Hidden names count too: nothing unfinished may sit in the visible folder under any name.
+        try FileManager.default.contentsOfDirectory(atPath: engine.directory.path).filter { $0 != ".DS_Store" }.sorted()
     }
 
     @Test func theQueueRunsByPriorityAndNamesFilesFromTheServer() async throws {
@@ -247,7 +248,7 @@ struct EngineTests {
         try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
         var options = DownloadEngine.Options()
         options.checkpointInterval = .milliseconds(20)
-        let engine = DownloadEngine(store: store, directory: downloads, options: options, onEvent: { event in
+        let engine = DownloadEngine(store: store, directory: downloads, partials: dir.appendingPathComponent("Partials"), options: options, onEvent: { event in
             events.withLock { $0.append(event) }
         })
 
@@ -272,5 +273,112 @@ struct EngineTests {
             }
             try await Task.sleep(for: .milliseconds(20))
         }
+    }
+
+    // MARK: - Checksum safety (PLAN.md Phase 3a, item 10)
+
+    private let wrongSHA = String(repeating: "0", count: 64)
+
+    @Test func aFileThatFailsItsChecksumNeverReachesTheVisibleFolder() async throws {
+        let dir = try Fixtures.tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let served = try await serve(size: 3 * Self.mib, in: dir)
+        defer { served.server.stop() }
+        let store = try Store.inMemory()
+        let id = try #require(try store.add(url: served.url.absoluteString, sha256: wrongSHA).id)
+        let engine = try engine(store, in: dir)
+        await engine.start()
+        await engine.idle()
+
+        let record = try #require(try store.download(id))
+        #expect(record.state == .failed)
+        #expect(record.lastError?.contains("checksumMismatch") == true)
+        #expect(try visibleFiles(engine).isEmpty)
+        #expect(FileManager.default.fileExists(atPath: engine.partialFile(for: id).path))
+        #expect(!engine.partialFile(for: id).path.hasPrefix(engine.directory.path))
+    }
+
+    @Test func theCheckReportsHashedBytesUpToTheWholeFile() async throws {
+        let dir = try Fixtures.tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let size = 9 * Self.mib + 3
+        let served = try await serve(size: size, in: dir)
+        defer { served.server.stop() }
+        let store = try Store.inMemory()
+        try store.add(url: served.url.absoluteString, sha256: served.sha256)
+        let checked = Mutex<[Int64]>([])
+        let engine = try engine(store, in: dir) { progress in
+            if let bytes = progress.checkedBytes { checked.withLock { $0.append(bytes) } }
+        }
+        await engine.start()
+        await engine.idle()
+
+        let seen = checked.withLock { $0 }
+        #expect(seen.first == 0)
+        #expect(seen.last == Int64(size))
+        #expect(seen == seen.sorted())
+        #expect(try visibleFiles(engine) == ["file.bin"])
+    }
+
+    @Test func keepAnywayMovesTheFileInButNeverCallsItVerified() async throws {
+        let dir = try Fixtures.tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let served = try await serve(size: 2 * Self.mib, in: dir)
+        defer { served.server.stop() }
+        let store = try Store.inMemory()
+        let id = try #require(try store.add(url: served.url.absoluteString, sha256: wrongSHA).id)
+        let engine = try engine(store, in: dir)
+        await engine.start()
+        await engine.idle()
+
+        let name = try await engine.keepUnverified(id)
+        let record = try #require(try store.download(id))
+        #expect(record.state == .completed)
+        #expect(record.lastError?.contains("checksumMismatch") == true)
+        #expect(try visibleFiles(engine) == [name])
+        #expect(try Fixtures.sha256(engine.directory.appending(path: name)) == served.sha256)
+        #expect(!FileManager.default.fileExists(atPath: engine.partialFile(for: id).path))
+    }
+
+    @Test func keepAnywayRefusesADownloadThatDidNotFailItsCheck() async throws {
+        let store = try Store.inMemory()
+        let id = try #require(try store.add(url: "https://example.org/a.bin").id)
+        let dir = try Fixtures.tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let engine = try engine(store, in: dir)
+        await #expect(throws: DownloadError.checksumNotMismatched) { try await engine.keepUnverified(id) }
+    }
+
+    @Test func downloadAgainDeletesTheUnverifiedFileAndFetchesEveryByte() async throws {
+        let dir = try Fixtures.tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let served = try await serve(size: 2 * Self.mib, in: dir)
+        defer { served.server.stop() }
+        let store = try Store.inMemory()
+        let id = try #require(try store.add(url: served.url.absoluteString, sha256: wrongSHA).id)
+        let engine = try engine(store, in: dir)
+        await engine.start()
+        await engine.idle()
+
+        try await engine.downloadAgain(id)
+        let record = try #require(try store.download(id))
+        #expect(record.state == .queued)
+        #expect(record.lastError == nil)
+        #expect(record.receivedBytes == 0)
+        #expect(try store.segments(for: id).isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: engine.partialFile(for: id).path))
+    }
+
+    @Test func partialFilesFromTheVisibleFolderMoveToThePrivateOne() throws {
+        let dir = try Fixtures.tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let downloads = dir.appendingPathComponent("Downloads")
+        let legacy = downloads.appendingPathComponent(".partial")
+        try FileManager.default.createDirectory(at: legacy, withIntermediateDirectories: true)
+        try Data("half".utf8).write(to: legacy.appendingPathComponent("7"))
+
+        let engine = try engine(try Store.inMemory(), in: dir)
+        #expect(try Data(contentsOf: engine.partialFile(for: 7)) == Data("half".utf8))
+        #expect(try visibleFiles(engine).isEmpty)
     }
 }
