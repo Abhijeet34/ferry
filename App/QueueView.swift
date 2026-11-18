@@ -175,41 +175,16 @@ struct DownloadRow: View {
     let model: AppModel
     @AppStorage("removeChoice") private var removeChoice = RemoveChoice.ask
     @Environment(\.dynamicTypeSize) private var size
+    @Environment(\.downloadPicks) private var picks
 
     var body: some View {
-        let reading = model.reading(for: record)
-        // At accessibility sizes the trailing figure moves under the name, which needs the width.
-        let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 10))
-        NavigationLink(value: record.id ?? -1) {
-            layout {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(record.displayName)
-                        .font(.legible(.body, weight: .medium))
-                        .foregroundStyle(Palette.ink)
-                        // At accessibility sizes a one-line name keeps only a few letters.
-                        .lineLimit(size.isAccessibilitySize ? 3 : 1)
-                        .truncationMode(.middle)
-                    meta(reading)
-                        .font(.legible(.footnote))
-                        .foregroundStyle(record.state == .failed ? Palette.fault : Palette.slate)
-                        .lineLimit(size.isAccessibilitySize ? 3 : 1)
-                        .monospacedDigit()
-                        .contentTransition(.identity)
-                        .labelStyle(TightLabel())
-                    if record.state == .active, let total = reading.total, total > 0 {
-                        FerryLine(fraction: Double(reading.received) / Double(total))
-                    }
-                }
-                if !size.isAccessibilitySize { Spacer(minLength: 0) }
-                if record.state == .active, let percent = reading.percent {
-                    Text("\(percent)%").font(.legible(.subheadline, weight: .medium)).monospacedDigit().contentTransition(.identity)
-                        .foregroundStyle(Palette.ink)
-                }
-                if record.state == .completed, let total = record.totalBytes {
-                    Text(Format.bytes(total)).font(.legible(.subheadline)).foregroundStyle(Palette.slate)
-                }
+        // While picking, a tap ticks the row; a link's chevron would promise a detail it does not open.
+        Group {
+            if picks != nil {
+                label
+            } else {
+                NavigationLink(value: record.id ?? -1) { label }
             }
-            .frame(minHeight: 44)
         }
         .swipeActions(edge: .trailing) {
             // No destructive role: it would animate the row away before the owner has chosen.
@@ -226,6 +201,41 @@ struct DownloadRow: View {
             Divider()
             Button("Remove…", systemImage: "trash", role: .destructive) { askToRemove() }
         }
+    }
+
+    private var label: some View {
+        let reading = model.reading(for: record)
+        // At accessibility sizes the trailing figure moves under the name, which needs the width.
+        let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 10))
+        return layout {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(record.displayName)
+                    .font(.legible(.body, weight: .medium))
+                    .foregroundStyle(Palette.ink)
+                    // At accessibility sizes a one-line name keeps only a few letters.
+                    .lineLimit(size.isAccessibilitySize ? 3 : 1)
+                    .truncationMode(.middle)
+                meta(reading)
+                    .font(.legible(.footnote))
+                    .foregroundStyle(record.state == .failed ? Palette.fault : Palette.slate)
+                    .lineLimit(size.isAccessibilitySize ? 3 : 1)
+                    .monospacedDigit()
+                    .contentTransition(.identity)
+                    .labelStyle(TightLabel())
+                if record.state == .active, let total = reading.total, total > 0 {
+                    FerryLine(fraction: Double(reading.received) / Double(total))
+                }
+            }
+            if !size.isAccessibilitySize { Spacer(minLength: 0) }
+            if record.state == .active, let percent = reading.percent {
+                Text("\(percent)%").font(.legible(.subheadline, weight: .medium)).monospacedDigit().contentTransition(.identity)
+                    .foregroundStyle(Palette.ink)
+            }
+            if record.state == .completed, let total = record.totalBytes {
+                Text(Format.bytes(total)).font(.legible(.subheadline)).foregroundStyle(Palette.slate)
+            }
+        }
+        .frame(minHeight: 44)
     }
 
     @ViewBuilder private var stateAction: some View {
