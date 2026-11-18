@@ -21,7 +21,7 @@ struct EngineTests {
         return Served(server: server, url: try await server.start(), sha256: try Fixtures.sha256(source))
     }
 
-    private func engine(_ store: Store, in dir: URL, retryDelays: [Duration]? = nil, onProgress: @escaping @Sendable (DownloadEngine.Progress) -> Void = { _ in }) throws -> DownloadEngine {
+    private func engine(_ store: Store, in dir: URL, retryDelays: [Duration]? = nil, onProgress: @escaping @Sendable (DownloadEngine.Progress) -> Void = { _ in }, freeSpace: (@Sendable (URL) -> Int64?)? = nil) throws -> DownloadEngine {
         let downloads = dir.appendingPathComponent("Downloads")
         try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
         var options = DownloadEngine.Options()
@@ -29,6 +29,10 @@ struct EngineTests {
         options.retryBaseDelay = .milliseconds(10)
         options.checkpointInterval = .milliseconds(20)
         if let retryDelays { options.retryDelays = retryDelays }
+        if let freeSpace {
+            options.freeSpace = freeSpace
+            options.spaceRecheck = .milliseconds(50)
+        }
         return DownloadEngine(store: store, directory: downloads, partials: dir.appendingPathComponent("Partials"), options: options, onProgress: onProgress)
     }
 
@@ -499,5 +503,48 @@ struct EngineTests {
         #expect(!DownloadEngine.mayPass(DownloadError.httpStatus(403)))
         #expect(!DownloadEngine.mayPass(DownloadError.checksumMismatch(expected: "a", actual: "b")))
         #expect(!DownloadEngine.mayPass(URLError(.badURL)))
+    }
+
+    // MARK: - Disk space
+
+    @Test func aFileThatDoesNotFitWaitsForRoomThenDownloads() async throws {
+        let dir = try Fixtures.tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let served = try await serve(size: 2 * Self.mib, in: dir)
+        defer { served.server.stop() }
+        let store = try Store.inMemory()
+        let id = try #require(try store.add(url: served.url.absoluteString).id)
+        let free = Mutex<Int64>(Int64(Self.mib))
+        let engine = try engine(store, in: dir, freeSpace: { _ in free.withLock { $0 } })
+        await engine.start()
+
+        #expect(try await waitFor { try store.download(id)?.lastError?.contains("notEnoughSpace") == true })
+        let waiting = try #require(try store.download(id))
+        #expect(waiting.state == .queued)
+        #expect(waiting.retryAt != nil)
+        #expect(try visibleFiles(engine).isEmpty)
+        // Only the probe reached the server; no body was fetched into a disk without room.
+        #expect(served.server.seen.requests == 1)
+
+        free.withLock { $0 = Int64(100 * Self.mib) }
+        #expect(try await waitFor { try store.download(id)?.state == .completed })
+        #expect(try Fixtures.sha256(engine.directory.appending(path: "file.bin")) == served.sha256)
+    }
+
+    @Test func waitingForRoomIsNeverCountedAsAFailure() async throws {
+        let dir = try Fixtures.tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let served = try await serve(size: 2 * Self.mib, in: dir)
+        defer { served.server.stop() }
+        let store = try Store.inMemory()
+        let id = try #require(try store.add(url: served.url.absoluteString).id)
+        let engine = try engine(store, in: dir, retryDelays: [.milliseconds(10)], freeSpace: { _ in 1 })
+        await engine.start()
+        // Many rechecks pass; a capped retry would have failed after the first.
+        try await Task.sleep(for: .milliseconds(400))
+        let record = try #require(try store.download(id))
+        #expect(record.state == .queued)
+        #expect(record.autoRetries == 0)
+        await engine.stop()
     }
 }
