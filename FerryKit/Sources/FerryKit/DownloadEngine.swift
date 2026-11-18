@@ -181,13 +181,19 @@ public actor DownloadEngine {
             }
             start()
         } else {
+            // The cut-off download is still the one under way: it stays active, listed under
+            // Downloading, and nextRunnable resumes it first when the route returns.
+            keepActiveOnStop = true
             await stop()
+            keepActiveOnStop = false
         }
     }
 
+    private var keepActiveOnStop = false
+
     private func scheduleWake() {
         wake?.cancel()
-        let waits = ((try? store.downloads()) ?? []).compactMap { $0.kind == .http && $0.state == .queued ? $0.retryAt : nil }
+        let waits = ((try? store.unfinished()) ?? []).compactMap { $0.kind == .http && $0.state == .queued ? $0.retryAt : nil }
         guard let next = waits.min() else { return }
         let delay = max(0, next.timeIntervalSinceNow)
         wake = Task { [weak self] in
@@ -220,7 +226,8 @@ public actor DownloadEngine {
     private func nextRunnable() -> DownloadRecord? {
         // A download left `active` was interrupted by a kill or an expiry; it resumes first.
         let now = Date()
-        let all = ((try? store.downloads()) ?? []).filter { $0.retryAt.map { $0 <= now } ?? true }
+        // Only unfinished rows, through the state index: Finished can hold tens of thousands.
+        let all = ((try? store.unfinished()) ?? []).filter { $0.retryAt.map { $0 <= now } ?? true }
         return all.first { $0.kind == .http && $0.state == .active } ?? all.first { $0.kind == .http && $0.state == .queued }
     }
 
@@ -300,7 +307,8 @@ public actor DownloadEngine {
             }
         } catch is CancellationError {
             current = nil
-            try? store.update(id) { $0.state = .queued }
+            let state: DownloadRecord.State = keepActiveOnStop ? .active : .queued
+            try? store.update(id) { $0.state = state }
         } catch {
             current = nil
             let delays = options.retryDelays

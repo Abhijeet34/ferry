@@ -514,6 +514,30 @@ struct EngineTests {
         #expect(try await waitFor(.seconds(15)) { try store.download(id)?.state == .completed })
     }
 
+    /// The running download stays the running one through a dropped network: it is still listed
+    /// under Downloading, and it resumes before anything that was waiting behind it.
+    @Test func aDownloadCutOffByTheNetworkStaysActiveAndResumesFirst() async throws {
+        let dir = try Fixtures.tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var options = RangeServer.Options()
+        options.firstAnswerDelay = 1
+        let served = try await serve(size: Self.mib, in: dir, options)
+        defer { served.server.stop() }
+        let store = try Store.inMemory()
+        let first = try #require(try store.add(url: served.url.absoluteString).id)
+        let engine = try engine(store, in: dir)
+        await engine.start()
+        #expect(try await waitFor { served.server.seen.requests >= 1 })
+        let second = try #require(try store.add(url: served.url.absoluteString + "?second").id)
+        await engine.setNetworkAvailable(false)
+        #expect(try store.download(first)?.state == .active)
+        #expect(try store.download(second)?.state == .queued)
+
+        await engine.setNetworkAvailable(true)
+        #expect(try await waitFor(.seconds(15)) { try store.download(first)?.state == .completed })
+        #expect(try store.download(second)?.state != .completed)
+    }
+
     @Test func onlyFailuresThatMayPassAreRetried() {
         #expect(DownloadEngine.mayPass(URLError(.notConnectedToInternet)))
         #expect(DownloadEngine.mayPass(URLError(.cannotConnectToHost)))
