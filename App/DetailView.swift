@@ -82,10 +82,11 @@ struct DetailView: View {
                     .foregroundStyle(Palette.fault)
             } else {
                 let arrived = "Arrived \(record.finishedAt.map(Format.clock) ?? "")\(record.sha256 != nil ? " · checksum matches" : "")"
-                // One element that reads its words; VoiceOver otherwise reads the check as "Selected".
+                // The check's own description is "Selected", which would read as a selection state. In a
+                // List row accessibilityHidden on the icon is dropped (measured 2026-11-18), so the
+                // whole line is represented by its words alone.
                 Label(arrived, systemImage: "checkmark.circle.fill")
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(arrived)
+                    .accessibilityRepresentation { Text(arrived) }
                     .font(.legible(.subheadline))
                     .foregroundStyle(Palette.ok)
             }
