@@ -4,7 +4,8 @@ import XCTest
 /// One launch seeds two finished files, one 404, one running and four waiting downloads.
 @MainActor
 final class FerryUITests: XCTestCase {
-    private let server = "http://127.0.0.1:8765"
+    /// scripts/uitest.sh sets FERRY_SERVER to the Mac's LAN address when the tests run on a phone.
+    private let server = ProcessInfo.processInfo.environment["FERRY_SERVER"] ?? "http://127.0.0.1:8765"
     private var app: XCUIApplication!
 
     override func setUp() async throws {
@@ -28,6 +29,13 @@ final class FerryUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.staticTexts["linux-6.18.tar.xz"].waitForExistence(timeout: 20), "the 404 never reached Needs attention")
         XCTAssertTrue(reveal(app.staticTexts["ubuntu-26.04-desktop-arm64.iso"]), "the running download never appeared")
+    }
+
+    /// Opens one of Finished's Earlier folds: Yesterday, Last week or Older.
+    private func fold(_ title: String) {
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 20), "Finished has no \(title) fold")
+        row.tap()
     }
 
     /// Lists build rows lazily, so at large text a row below the fold exists only once scrolled to.
@@ -72,6 +80,9 @@ final class FerryUITests: XCTestCase {
         app.buttons["Show all 4"].tap()
         XCTAssertTrue(app.staticTexts["SF-Symbols-8.dmg"].waitForExistence(timeout: 5))
         shot("queue-show-all")
+        // A row in a pushed list opens its detail; on a phone it once did nothing (2026-11-19).
+        app.staticTexts["SF-Symbols-8.dmg"].tap()
+        XCTAssertTrue(app.staticTexts["Details"].waitForExistence(timeout: 5), "a row in Show all did not open its detail")
     }
 
     func testFailedDetailSaysWhatHappenedAndOffersRetry() {
@@ -154,9 +165,14 @@ final class FerryUITests: XCTestCase {
         XCTAssertTrue(link.waitForExistence(timeout: 20), "Safari did not show the page")
         link.press(forDuration: 1.5)
         safari.buttons["Share…"].firstMatch.tap()
+        // A newly installed share target sits under More until the share sheet learns it.
         let ferry = safari.cells["Ferry"].firstMatch
-        XCTAssertTrue(ferry.waitForExistence(timeout: 10), "Ferry is not in Safari's share sheet")
-        ferry.tap()
+        if !ferry.waitForExistence(timeout: 5) {
+            safari.cells["More"].firstMatch.tap()
+        }
+        let listed = safari.descendants(matching: .any).matching(NSPredicate(format: "label == 'Ferry' AND (elementType == %d OR elementType == %d)", XCUIElement.ElementType.cell.rawValue, XCUIElement.ElementType.button.rawValue)).firstMatch
+        XCTAssertTrue(listed.waitForExistence(timeout: 10), "Ferry is not in Safari's share sheet")
+        listed.tap()
         let download = safari.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Download'")).firstMatch
         XCTAssertTrue(download.waitForExistence(timeout: 15), "the shared link was not checked")
         XCTAssertTrue(safari.staticTexts["Shared-Report.pdf"].exists, "the file's name is not shown")
@@ -351,7 +367,12 @@ final class FerryUITests: XCTestCase {
         app.launchArguments = ["-ferryReset", "YES", "-ferrySeedFinished", "400", "-removeChoice", "ask", "-saveFolderAsked", "YES"]
         app.launch()
         tab("Finished")
-        XCTAssertTrue(app.staticTexts["Archive-00000.zip"].waitForExistence(timeout: 20))
+        // Today in full, older days folded (Harbour frame 06).
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Yesterday'")).firstMatch.waitForExistence(timeout: 20))
+        XCTAssertFalse(app.staticTexts["Archive-00000.zip"].exists, "older days are not folded")
+        shot("finished-folds")
+        fold("Older")
+        XCTAssertTrue(app.staticTexts["Archive-00033.zip"].waitForExistence(timeout: 20))
         let header = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Month, '")).firstMatch
         XCTAssertTrue(header.waitForExistence(timeout: 5), "no month header over a list spanning months")
         shot("finished-months")
@@ -365,7 +386,7 @@ final class FerryUITests: XCTestCase {
         shot("finished-month-menu")
         oldest?.tap()
         XCTAssertTrue(app.staticTexts["Archive-00399.zip"].waitForExistence(timeout: 10) || app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Archive-003'")).firstMatch.waitForExistence(timeout: 5), "the jump did not reach the oldest month")
-        XCTAssertFalse(app.staticTexts["Archive-00000.zip"].isHittable)
+        XCTAssertFalse(app.staticTexts["Archive-00033.zip"].isHittable)
         // The bar names the month jumped to; rows scrolled under the bar once made it name the newer one.
         let moved = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Month, ' AND label CONTAINS %@", oldestMonth)).firstMatch
         shot("finished-after-jump")
@@ -376,6 +397,7 @@ final class FerryUITests: XCTestCase {
         app.launchArguments = ["-ferryReset", "YES", "-ferrySeedFinished", "5", "-removeChoice", "ask", "-saveFolderAsked", "YES"]
         app.launch()
         tab("Finished")
+        fold("Yesterday")
         XCTAssertTrue(app.staticTexts["Archive-00000.zip"].waitForExistence(timeout: 20))
         app.buttons["Select"].tap()
         let remove = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Remove '")).firstMatch
@@ -496,10 +518,10 @@ final class FerryUITests: XCTestCase {
     /// PLAN.md Phase 3a item 2: rows scrolled under the tab bar stay behind the system scroll-edge
     /// effect, so the tab names stay readable; the screenshot is the check.
     func testRowsScrolledUnderTheTabBarLeaveItsNamesReadable() {
-        app.launchArguments = ["-ferryReset", "YES", "-ferrySeedFinished", "60", "-removeChoice", "ask", "-saveFolderAsked", "YES"]
+        app.launchArguments = ["-ferryReset", "YES", "-ferrySeedFinished", "60", "-removeChoice", "ask", "-saveFolderAsked", "YES", "-ferryAdd", "(\"\(server)/small/Today-1.pdf?mb=1\",\"\(server)/small/Today-2.pdf?mb=1\",\"\(server)/small/Today-3.pdf?mb=1\",\"\(server)/small/Today-4.pdf?mb=1\",\"\(server)/small/Today-5.pdf?mb=1\",\"\(server)/small/Today-6.pdf?mb=1\",\"\(server)/small/Today-7.pdf?mb=1\",\"\(server)/small/Today-8.pdf?mb=1\")"]
         app.launch()
         tab("Finished")
-        XCTAssertTrue(app.staticTexts["Archive-00000.zip"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.staticTexts["Today-8.pdf"].waitForExistence(timeout: 30))
         app.swipeUp()
         XCTAssertTrue(app.buttons["Queue"].firstMatch.isHittable, "the tab bar went under the rows")
         shot("scroll-edge-tab-bar")
@@ -511,6 +533,7 @@ final class FerryUITests: XCTestCase {
         app.launchArguments = ["-ferryReset", "YES", "-ferrySeedFinished", "3", "-removeChoice", "ask", "-saveFolderAsked", "YES"]
         app.launch()
         tab("Finished")
+        fold("Yesterday")
         XCTAssertTrue(app.staticTexts["Archive-00001.zip"].waitForExistence(timeout: 20))
         app.staticTexts["Archive-00001.zip"].tap()
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Arrived'")).firstMatch.waitForExistence(timeout: 5))

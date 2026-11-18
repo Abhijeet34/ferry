@@ -207,6 +207,8 @@ extension EnvironmentValues {
     @Entry var downloadPicks: Binding<Set<Int64?>>? = nil
     /// The words being searched for, so a row can set the match in ink.
     @Entry var searchMatch: String = ""
+    /// Set on a list pushed over a tab's own, such as Show all or a Finished fold.
+    @Entry var listIsPushed = false
 }
 
 /// A List bound to the tab's selection, so a row opens its detail beside the list when there
@@ -214,14 +216,23 @@ extension EnvironmentValues {
 struct SelectableList<Content: View>: View {
     @Environment(\.downloadSelection) private var selection
     @Environment(\.downloadPicks) private var picks
+    @Environment(\.listIsPushed) private var pushed
+    @Environment(\.horizontalSizeClass) private var width
     @ViewBuilder let content: Content
 
     var body: some View {
         // One List whether picking or not: swapping in another List while picking brought the
         // TabView's search field onto Finished (iOS 27.2, measured 2026-11-18).
         // The selection fill takes the tint; ink there would hide the row's ink name.
-        List(selection: picks == nil ? selection : .constant(nil)) { content }
+        // On a phone the split view acts on the selection only from the tab's root list, so a
+        // pushed list's rows push their detail themselves (see DownloadRow). Side by side, the
+        // selection fills the detail column from any list.
+        List(selection: picks != nil ? .constant(nil) : pushed && width == .compact ? nil : selection) { content }
             .tint(Palette.selected)
+            // A calm, even backing under the tab bar, as Instagram keeps its bar: with the soft
+            // edge, rows refracted through the glass in big ripples as they scrolled (owner,
+            // 2026-11-19).
+            .scrollEdgeEffectStyle(.hard, for: .bottom)
     }
 }
 

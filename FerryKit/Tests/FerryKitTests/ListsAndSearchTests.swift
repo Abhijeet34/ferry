@@ -199,10 +199,28 @@ struct ListsAndSearchTests {
 
         let months = try store.finishedMonths(calendar: calendar)
         #expect(months.map(\.count) == [3, 1, 2])
+        #expect(months.map(\.bytes) == [3, 1, 2])
         #expect(months.map { calendar.component(.month, from: $0.month) } == [1, 12, 11])
 
         let sinceDecember = try store.finished(since: months[1].month)
         #expect(sinceDecember.compactMap(\.fileName) == ["jan-c", "jan-b", "jan-a", "dec-a"])
+    }
+
+    @Test func finishedTotalsCountOnlyTheirPeriod() throws {
+        let store = try Store.inMemory()
+        let day: TimeInterval = 86_400
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        try seedFinished(store, names: ["old"], start: now.addingTimeInterval(-10 * day))
+        try seedFinished(store, names: ["yesterday-a", "yesterday-b"], start: now.addingTimeInterval(-day))
+        try seedFinished(store, names: ["today"], start: now)
+        try store.add(url: "https://cdn.example.org/waiting.iso")
+
+        let yesterday = try store.finishedTotals(in: now.addingTimeInterval(-1.5 * day)..<now.addingTimeInterval(-0.5 * day))
+        #expect(yesterday.count == 2)
+        #expect(yesterday.bytes == 2)
+        let older = try store.finishedTotals(in: .distantPast..<now.addingTimeInterval(-7 * day))
+        #expect(older.count == 1)
+        #expect(try store.finishedTotals(in: now.addingTimeInterval(day)..<now.addingTimeInterval(2 * day)).count == 0)
     }
 
     /// The screen reads unfinished downloads every second; with thousands finished it must read

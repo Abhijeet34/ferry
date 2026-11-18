@@ -124,6 +124,7 @@ struct ShortSection: View {
                 if rows.count > limit {
                     NavigationLink {
                         SectionList(title: title, rows: rows, model: model)
+                            .environment(\.listIsPushed, true)
                     } label: {
                         Text("Show all \(rows.count)")
                             .font(.legible(.subheadline, weight: .medium))
@@ -179,8 +180,12 @@ enum Summary {
     }
 
     static func count(_ rows: [DownloadRecord]) -> String {
-        let files = rows.count == 1 ? "1 file" : "\(rows.count) files"
-        let bytes = Self.bytes(rows)
+        text(count: rows.count, bytes: bytes(rows))
+    }
+
+    /// "4 files, 4.9 GB": every count names its unit (PLAN, Phase 2).
+    static func text(count: Int, bytes: Int64) -> String {
+        let files = count == 1 ? "1 file" : "\(count) files"
         return bytes > 0 ? "\(files), \(Format.bytes(bytes))" : files
     }
 }
@@ -194,6 +199,8 @@ struct DownloadRow: View {
     @Environment(\.downloadSelection) private var selection
     @Environment(\.downloadPicks) private var picks
     @Environment(\.searchMatch) private var match
+    @Environment(\.listIsPushed) private var pushed
+    @Environment(\.horizontalSizeClass) private var width
 
     /// In search results the match is in ink and the rest of the name in slate, so the eye lands
     /// on why the row is there; elsewhere the whole name is ink.
@@ -230,7 +237,7 @@ struct DownloadRow: View {
                 .accessibilityAddTraits(picked ? .isSelected : [])
                 .listRowBackground(picked ? Palette.selected : Palette.raised)
             } else {
-                NavigationLink(value: record.id ?? -1) { label }
+                rowLink
                     // Harbour's rows end in their own control or a size, never a chevron.
                     .navigationLinkIndicatorVisibility(.hidden)
                     // Set here, so the row beside an open detail keeps its selection fill.
@@ -259,6 +266,16 @@ struct DownloadRow: View {
             // Outside the ink: a destructive item draws its icon in the system red with its words.
             Button("Remove…", systemImage: "trash", role: .destructive) { askToRemove() }
                 .tint(Palette.fault)
+        }
+    }
+
+    /// A row in a pushed list on a phone pushes its detail itself: the split view dropped the
+    /// selection there, so rows in Show all and Finished's folds did nothing (2026-11-19).
+    @ViewBuilder private var rowLink: some View {
+        if pushed, width == .compact, let id = record.id {
+            NavigationLink { DetailView(id: id, model: model) } label: { label }
+        } else {
+            NavigationLink(value: record.id ?? -1) { label }
         }
     }
 

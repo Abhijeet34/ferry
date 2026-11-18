@@ -12,7 +12,8 @@ final class FerryPerformanceTests: XCTestCase {
         app.launchArguments = ["-ferryReset", "YES", "-ferrySeedFinished", "20000", "-removeChoice", "ask", "-saveFolderAsked", "YES"]
         app.launch()
         app.buttons["Finished"].firstMatch.tap()
-        XCTAssertTrue(app.staticTexts["Archive-00000.zip"].waitForExistence(timeout: 60))
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Older'")).firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Archive-00033.zip"].waitForExistence(timeout: 60))
         let list = app.collectionViews.firstMatch
         let options = XCTMeasureOptions()
         options.iterationCount = 5

@@ -121,8 +121,13 @@ final class AppModel {
     }
 
     /// Months with finished downloads, newest first, for the Finished month list.
-    func finishedMonths() -> [(month: Date, count: Int)] {
+    func finishedMonths() -> [(month: Date, count: Int, bytes: Int64)] {
         (try? store?.finishedMonths()) ?? []
+    }
+
+    /// Files and bytes finished in `period`; nothing when the store cannot be read.
+    func finishedTotals(in period: Range<Date>) -> (count: Int, bytes: Int64) {
+        (try? store?.finishedTotals(in: period)) ?? (0, 0)
     }
 
     /// Loads Finished down to the start of `month`, so a jump can scroll to rows never paged in.

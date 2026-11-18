@@ -341,18 +341,35 @@ public final class Store: Sendable {
         }
     }
 
-    /// Each month with finished downloads, newest first, with how many finished in it. Reads only
-    /// finish times, which the Finished index covers, so 20,000 rows cost one index walk.
-    public func finishedMonths(calendar: Calendar = .current) throws -> [(month: Date, count: Int)] {
-        let times = try writer.read { db in
-            try Date.fetchAll(db, sql: "SELECT finishedAt FROM download WHERE state = 'completed' AND finishedAt IS NOT NULL ORDER BY finishedAt DESC")
+    /// Each month with finished downloads, newest first, with how many finished in it and their
+    /// bytes, for the month header ("412 files, 1.3 TB"). Walks the Finished index in order.
+    public func finishedMonths(calendar: Calendar = .current) throws -> [(month: Date, count: Int, bytes: Int64)] {
+        let rows = try writer.read { db in
+            try Row.fetchAll(db, sql: "SELECT finishedAt, totalBytes FROM download WHERE state = 'completed' AND finishedAt IS NOT NULL ORDER BY finishedAt DESC")
         }
-        var months: [(month: Date, count: Int)] = []
-        for time in times {
-            guard let month = calendar.dateInterval(of: .month, for: time)?.start else { continue }
-            if months.last?.month == month { months[months.count - 1].count += 1 } else { months.append((month, 1)) }
+        var months: [(month: Date, count: Int, bytes: Int64)] = []
+        for row in rows {
+            guard let time: Date = row[0], let month = calendar.dateInterval(of: .month, for: time)?.start else { continue }
+            let bytes: Int64 = row[1] ?? 0
+            if months.last?.month == month {
+                months[months.count - 1].count += 1
+                months[months.count - 1].bytes += bytes
+            } else {
+                months.append((month, 1, bytes))
+            }
         }
         return months
+    }
+
+    /// How many downloads finished in `period`, and their bytes, for Finished's Earlier rows.
+    public func finishedTotals(in period: Range<Date>) throws -> (count: Int, bytes: Int64) {
+        try writer.read { db in
+            let row = try Row.fetchOne(db, sql: """
+                SELECT count(*), coalesce(sum(totalBytes), 0) FROM download
+                WHERE state = 'completed' AND finishedAt >= ? AND finishedAt < ?
+                """, arguments: [period.lowerBound, period.upperBound])
+            return (row?[0] ?? 0, row?[1] ?? 0)
+        }
     }
 
     /// Every finished download from `date` to now, newest first, for a jump to an older month.

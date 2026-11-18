@@ -170,10 +170,12 @@ final class BackgroundRunner {
     }
 
     private func seedFinished(_ count: Int) throws {
-        let now = Date()
+        // From the start of today back, so each row's fold never depends on the hour: rows 0 to 3
+        // are Yesterday, 4 to 32 Last week, 33 on Older.
+        let today = Calendar.current.startOfDay(for: Date())
         try store.writer.write { db in
             for index in 0..<count {
-                let finished = now.addingTimeInterval(-Double(index + 1) * 5 * 3600)
+                let finished = today.addingTimeInterval(-Double(index + 1) * 5 * 3600)
                 let name = "Archive-\(String(format: "%05d", index)).zip"
                 let size = Int64(1_000_000 + index * 7919)
                 try db.execute(sql: """

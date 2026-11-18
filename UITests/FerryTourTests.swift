@@ -4,7 +4,8 @@ import XCTest
 /// no assertions beyond reaching each screen. Run with `TEST_RUNNER_FERRY_TOUR=1`.
 @MainActor
 final class FerryTourTests: XCTestCase {
-    private let server = "http://127.0.0.1:8765"
+    /// scripts/uitest.sh sets FERRY_SERVER to the Mac's LAN address when the tests run on a phone.
+    private let server = ProcessInfo.processInfo.environment["FERRY_SERVER"] ?? "http://127.0.0.1:8765"
     private let app = XCUIApplication()
 
     private func shot(_ name: String) {
@@ -36,6 +37,8 @@ final class FerryTourTests: XCTestCase {
             sleep(2)
             shot("\(mode)-02-detail-downloading")
             app.buttons["BackButton"].firstMatch.tap()
+            // The 404 reaches Needs attention only once the server has answered.
+            XCTAssertTrue(app.staticTexts["linux-6.18.tar.xz"].waitForExistence(timeout: 20))
             app.staticTexts["linux-6.18.tar.xz"].tap()
             sleep(1)
             shot("\(mode)-03-detail-failed")
@@ -46,6 +49,11 @@ final class FerryTourTests: XCTestCase {
                 sleep(2)
             }
             shot("\(mode)-04-finished")
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Older'")).firstMatch.tap()
+            sleep(2)
+            shot("\(mode)-04b-finished-older")
+            app.buttons["BackButton"].firstMatch.tap()
+            sleep(1)
             app.staticTexts["Field-Notes-2026.pdf"].firstMatch.tap()
             sleep(1)
             shot("\(mode)-05-detail-finished")
@@ -60,10 +68,15 @@ final class FerryTourTests: XCTestCase {
                 app.buttons["Cancel"].tap()
                 sleep(1)
             }
-            app.buttons["About Ferry"].tap()
+            // The folder sheet's dismissal must end before About can open.
+            let about = app.buttons["About Ferry"]
+            XCTAssertTrue(about.waitForExistence(timeout: 10))
             sleep(1)
+            about.tap()
+            let licences = app.buttons["Open-source licences"]
+            XCTAssertTrue(licences.waitForExistence(timeout: 10), "About did not open")
             shot("\(mode)-07-about")
-            app.buttons["Open-source licences"].tap()
+            licences.tap()
             sleep(1)
             shot("\(mode)-08-licences")
             app.buttons["BackButton"].firstMatch.tap()

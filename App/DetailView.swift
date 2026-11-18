@@ -291,15 +291,18 @@ struct TrailingIcon: LabelStyle {
 }
 
 /// Finished, newest first, by day; older pages load along the index as the list nears its end.
-struct FinishedView: View {
+/// One fold of Finished, such as Yesterday or Older, as its own list (Harbour frame 26): days
+/// grouped, the month bar with its files and size, Select, and paging along the index.
+struct FinishedHistory: View {
+    let title: String
+    let period: Range<Date>
     let model: AppModel
-    @Binding var settings: Bool
     /// Rows on screen now. Not view state: rows cross the bar many times a second while
     /// scrolling, and only a change of month needs Finished drawn again.
     @State private var visible = VisibleRows()
     /// The month of the newest row on screen, which is the topmost one in this newest-first list.
     @State private var shownMonth: Date?
-    @State private var months: [(month: Date, count: Int)] = []
+    @State private var months: [(month: Date, count: Int, bytes: Int64)] = []
     @State private var selecting = false
     @State private var picks: Set<Int64?> = []
     @State private var confirmingRemove = false
@@ -307,28 +310,37 @@ struct FinishedView: View {
     @State private var barBottom: CGFloat = 0
     @AppStorage("removeChoice") private var removeChoice = RemoveChoice.ask
 
+    /// The loaded rows in this fold; rows load newest first, so newer ones are paged past.
+    private var rows: [DownloadRecord] {
+        model.finished.filter { period.contains($0.finishedAt ?? $0.updatedAt) }
+    }
+
     var body: some View {
         ScrollViewReader { proxy in
             list
                 .environment(\.downloadPicks, selecting ? $picks : nil)
                 .safeAreaInset(edge: .top, spacing: 0) {
-                    if months.count > 1, let month = shownMonth ?? model.finished.first.flatMap(Self.month) {
+                    if months.count > 1, let month = shownMonth ?? rows.first.flatMap(Self.month) {
                         monthMenu(current: month, proxy: proxy)
                             .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { barBottom = $0 }
                     }
                 }
         }
-        .task(id: model.finished.count) { months = model.finishedMonths() }
+        .task(id: model.finished.count) {
+            // Months this fold reaches into, including the one it starts partway through.
+            let first = Self.month(period.lowerBound) ?? period.lowerBound
+            months = model.finishedMonths().filter { $0.month >= first && $0.month < period.upperBound }
+            // Newer rows come first in the pages, so read on until this fold's rows arrive.
+            if rows.isEmpty, !model.finishedComplete { model.loadMoreFinished() }
+        }
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 if selecting {
-                    let all = Set(model.finished.map(\.id))
+                    let all = Set(rows.map(\.id))
                     Button(picks == all ? "Select none" : "Select all") { picks = picks == all ? [] : all }
-                } else {
-                    Button("Settings", systemImage: "gearshape") { settings = true }
                 }
             }
-            if !model.finished.isEmpty {
+            if !rows.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(selecting ? "Done" : "Select") {
                         selecting.toggle()
@@ -337,8 +349,9 @@ struct FinishedView: View {
                 }
             }
         }
-        // While picking, the tab bar gives way to Share and Remove for the selection.
-        .toolbar(selecting ? .hidden : .automatic, for: .tabBar)
+        // A pushed list keeps the tabs out of the way, as Show all does; Select's bar takes the edge.
+        .toolbar(.hidden, for: .tabBar)
+        .navigationBarBackButtonHidden(selecting)
         .safeAreaInset(edge: .bottom) {
             if selecting { selectionBar }
         }
@@ -353,7 +366,7 @@ struct FinishedView: View {
     }
 
     private var pickedRecords: [DownloadRecord] {
-        model.finished.filter { picks.contains($0.id) }
+        rows.filter { picks.contains($0.id) }
     }
 
     /// Share and Remove for what is picked, as round glass keys, with its size between them.
@@ -429,6 +442,14 @@ struct FinishedView: View {
         .accessibilityLabel("Month, \(current.formatted(.dateTime.month(.wide).year()))")
         .accessibilityHint("Jumps to another month")
         .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(alignment: .trailing) {
+            if let entry = months.first(where: { $0.month == current }) {
+                Text(Summary.text(count: entry.count, bytes: entry.bytes))
+                    .font(.legible(.subheadline))
+                    .foregroundStyle(Palette.slate)
+                    .monospacedDigit()
+            }
+        }
         .padding(.horizontal, 20)
         .background(Palette.ground)
     }
@@ -436,7 +457,7 @@ struct FinishedView: View {
     private func jump(to month: Date, proxy: ScrollViewProxy) {
         model.loadFinished(through: month)
         let end = Calendar.current.date(byAdding: .month, value: 1, to: month) ?? month
-        guard let target = model.finished.first(where: { ($0.finishedAt ?? .distantPast) < end })?.id else { return }
+        guard let target = rows.first(where: { ($0.finishedAt ?? .distantPast) < end })?.id else { return }
         // The rows just loaded are laid out on the next pass; scroll once they exist.
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(50))
@@ -459,7 +480,7 @@ struct FinishedView: View {
                                 rowShown(record, shown)
                             }
                             .onAppear {
-                                if record.id == model.finished.last?.id { model.loadMoreFinished() }
+                                if record.id == rows.last?.id { model.loadMoreFinished() }
                             }
                             .onDisappear { rowShown(record, false) }
                     }
@@ -473,11 +494,14 @@ struct FinishedView: View {
         .scrollContentBackground(.hidden)
         .background(Palette.ground)
         .overlay {
-            if model.finished.isEmpty {
-                ContentUnavailableView("Nothing finished yet", systemImage: "checkmark.circle", description: Text("Files you download appear here when they arrive."))
+            if rows.isEmpty, model.finishedComplete {
+                ContentUnavailableView("Nothing here now", systemImage: "checkmark.circle", description: Text("These downloads were removed."))
             }
         }
-        .navigationTitle("Finished")
+        .navigationTitle(title)
+        // In the bar: the month bar below is this list's heading, and a large title under it
+        // was covered by the bar (2026-11-19).
+        .navigationBarTitleDisplayMode(.inline)
     }
 
     private var days: [(title: String, rows: [DownloadRecord])] {
@@ -486,7 +510,7 @@ struct FinishedView: View {
         let calendar = Calendar.current
         var groups: [(title: String, rows: [DownloadRecord])] = []
         var groupDay: Date?
-        for record in model.finished {
+        for record in rows {
             let date = record.finishedAt ?? record.updatedAt
             // Rows are newest first, so a day's rows are adjacent: name a day once, not each row.
             if let day = groupDay, calendar.isDate(date, inSameDayAs: day) {
