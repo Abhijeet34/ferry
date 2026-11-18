@@ -135,13 +135,6 @@ final class AppModel {
     /// Why a queued download is not moving, or nil when it is simply next in line.
     func waitReason(for record: DownloadRecord) -> String? {
         guard record.state == .queued else { return nil }
-        // Checked before the server reason: a space wait also sets retryAt.
-        if let raw = record.lastError, record.retryAt != nil {
-            if let needed = raw.firstMatch(of: /notEnoughSpace\(needed: (\d+)\)/).flatMap({ Int64($0.1) }) {
-                return "Waiting for space · free up \(Format.bytes(needed)) to start"
-            }
-            if raw.contains("io(errno: 28)") { return "Waiting for space · free some up to continue" }
-        }
         if !online { return "Waiting for a connection" }
         if let retryAt = record.retryAt, retryAt > Date() { return "Server not answering · tries again at \(Format.clock(retryAt))" }
         return nil

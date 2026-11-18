@@ -22,13 +22,11 @@ public actor DownloadEngine {
         public var checkpointInterval: Duration = .seconds(1)
         /// Waits after a failure that may pass, such as no route or a busy server; the download
         /// fails for good only after the last one.
-        /// How often a download waiting for disk space looks again; it waits with no limit.
-        public var spaceRecheck: Duration = .seconds(60)
+        public var retryDelays: [Duration] = [.seconds(5), .seconds(15), .seconds(45), .seconds(120), .seconds(300), .seconds(300), .seconds(300), .seconds(300)]
         /// Bytes free for `directory`; the default asks the volume, a test supplies its own.
         public var freeSpace: @Sendable (URL) -> Int64? = { url in
             try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage
         }
-        public var retryDelays: [Duration] = [.seconds(5), .seconds(15), .seconds(45), .seconds(120), .seconds(300), .seconds(300), .seconds(300), .seconds(300)]
 
         public init() {}
     }
@@ -237,7 +235,8 @@ public actor DownloadEngine {
             let onProgress = self.onProgress
             let onEvent = self.onEvent
             let total = try store.download(id)?.totalBytes
-            // A file that cannot fit waits for room instead of failing partway through.
+            // A file that cannot fit stops before any of it is fetched, not partway through with the
+            // disk full. Waiting for room is Phase 3b's stored waitingForSpace state (PLAN.md).
             if let total, let free = options.freeSpace(directory) {
                 let needed = total - ((try? store.checkpoint(for: id)).flatMap { $0 }.map { checkpoint in
                     checkpoint.ranges.reduce(Int64(0)) { $0 + ($1.flushed - $1.start) }
@@ -289,20 +288,10 @@ public actor DownloadEngine {
             let delays = options.retryDelays
             let tries = ((try? store.download(id))?.autoRetries ?? 0) + 1
             let waits = Self.mayPass(error) && tries <= delays.count
-            // No room: wait and look again, with no limit, since space comes back when the owner frees it.
-            let noRoom: Bool
-            switch error as? DownloadError {
-            case .notEnoughSpace?, .io(errno: ENOSPC)?: noRoom = true
-            default: noRoom = false
-            }
-            let recheck = options.spaceRecheck.components
             do {
                 try store.update(id) {
                     $0.lastError = String(describing: error)
-                    if noRoom {
-                        $0.state = .queued
-                        $0.retryAt = Date().addingTimeInterval(Double(recheck.seconds) + Double(recheck.attoseconds) / 1e18)
-                    } else if waits {
+                    if waits {
                         let delay = delays[tries - 1].components
                         $0.state = .queued
                         $0.autoRetries = tries

@@ -217,15 +217,18 @@ final class FerryUITests: XCTestCase {
         shot("queue-server-down")
     }
 
-    func testAFileTooBigForTheDiskWaitsForSpaceAndSaysHowMuch() {
-        // The disk reports 1 MB free, so the 420 MB file can never start.
+    func testAFileTooBigForTheDiskStopsAndSaysHowMuchRoomItNeeds() {
+        // The disk reports 1 MB free, so the 420 MB file stops before any of it is fetched.
         app.launchArguments = ["-ferryReset", "YES", "-ferryFreeSpace", "1000000", "-ferryAdd", "(\"\(server)/big/Blender-5.2-macos.dmg?mb=420\")", "-removeChoice", "ask"]
         app.launch()
-        XCTAssertTrue(app.staticTexts["Blender-5.2-macos.dmg"].waitForExistence(timeout: 20))
-        let waiting = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Waiting for space · free up'")).firstMatch
-        XCTAssertTrue(waiting.waitForExistence(timeout: 15), "a full disk did not say it was waiting for space")
-        XCTAssertFalse(app.staticTexts["Needs attention"].exists, "a full disk was treated as a permanent failure")
-        shot("queue-waiting-for-space")
+        XCTAssertTrue(app.staticTexts["Needs attention"].waitForExistence(timeout: 20), "a file too big for the disk did not stop")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Needs ' AND label ENDSWITH ' more space'")).firstMatch.exists)
+        shot("queue-not-enough-space")
+        app.staticTexts["Blender-5.2-macos.dmg"].tap()
+        XCTAssertTrue(app.staticTexts["Not enough space"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Free up ' AND label CONTAINS 'Nothing was downloaded'")).firstMatch.exists)
+        XCTAssertTrue(app.buttons["Retry"].exists)
+        shot("detail-not-enough-space")
     }
 
     func testTheMonthHeaderJumpsToAnOlderMonth() {

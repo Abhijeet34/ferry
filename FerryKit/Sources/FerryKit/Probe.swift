@@ -19,7 +19,7 @@ public enum DownloadError: Error, Equatable {
     case io(errno: Int32)
     /// The finished file's SHA-256 differs from the one the owner supplied.
     case checksumMismatch(expected: String, actual: String)
-    /// The file needs `needed` more bytes than the disk has free; the download waits for room.
+    /// The file needs `needed` more bytes than the disk has free, found before fetching any of it.
     case notEnoughSpace(needed: Int64)
     /// Keep anyway was asked of a download that is not a failed checksum match.
     case checksumNotMismatched
