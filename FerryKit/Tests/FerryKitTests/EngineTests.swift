@@ -912,4 +912,56 @@ struct EngineTests {
         let record = try store.add(url: "https://example.com/a.iso", startAfter: Date().addingTimeInterval(-60))
         #expect(record.startAfter == nil)
     }
+
+    // MARK: - Start later with Ferry closed
+
+    @Test func aScheduledDownloadIsPreparedThenHandedOffToStartAtItsTime() async throws {
+        let dir = try Fixtures.tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let size = 4 * Self.mib
+        let served = try await serve(size: size, in: dir)
+        defer { served.server.stop() }
+        let store = try Store.inMemory()
+        let at = Date().addingTimeInterval(3600)
+        let id = try #require(try store.add(url: served.url.absoluteString, startAfter: at).id)
+        let engine = try engine(store, in: dir)
+
+        // Prepared: the file at full size and a checkpoint of empty ranges, and no body fetched.
+        let checkpoint = try #require(try await engine.prepareForLater(id))
+        #expect(checkpoint.length == Int64(size))
+        #expect(checkpoint.receivedBytes == 0)
+        #expect(try store.download(id)?.totalBytes == Int64(size))
+        #expect(served.server.seen.requests == 1)
+        // Asked again, it reuses what it made rather than asking the server.
+        #expect(try await engine.prepareForLater(id) == checkpoint)
+        #expect(served.server.seen.requests == 1)
+
+        let handoff = RangeHandoff(store: store, configuration: .ephemeral, partialFile: { engine.partialFile(for: $0) }, chunkSize: Int64(Self.mib))
+        await engine.lend([id])
+        #expect(try handoff.handOff(downloadID: id, url: served.url, earliestBegin: at, cellular: false) == 4)
+        // Every chunk carries the time; a foreground session runs them at once regardless.
+        #expect(await handoff.beginDates().allSatisfy { $0 == at })
+        await handoff.idle()
+
+        // Lent, the engine leaves it alone even once its time has come.
+        try store.update(id) { $0.startAfter = Date().addingTimeInterval(-1) }
+        await engine.start()
+        await engine.idle()
+        #expect(try store.download(id)?.state == .queued)
+        // Taken back, it finds every byte on disk and only finalises.
+        await engine.takeBack()
+        #expect(try await waitFor { try store.download(id)?.state == .completed })
+        // Ferry fetched none of it, so it claims no time or speed for it.
+        #expect(try store.download(id)?.startedAt == nil)
+        #expect(try Fixtures.sha256(engine.directory.appending(path: "file.bin")) == served.sha256)
+    }
+
+    @Test func onlyAScheduledDownloadIsPrepared() async throws {
+        let store = try Store.inMemory()
+        let dir = try Fixtures.tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let id = try #require(try store.add(url: "https://example.invalid/a.iso").id)
+        let engine = try engine(store, in: dir)
+        #expect(try await engine.prepareForLater(id) == nil)
+    }
 }

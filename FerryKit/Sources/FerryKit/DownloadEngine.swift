@@ -65,6 +65,9 @@ public actor DownloadEngine {
     private var transfers: [Int64: SegmentedDownload] = [:]
     /// Being stopped on their own (Pause, Remove): not started again until the change is saved.
     private var halting: Set<Int64> = []
+    /// Downloads handed to the background session to start later; the engine leaves them alone
+    /// until taken back, so the same bytes are never fetched twice.
+    private var lent: Set<Int64> = []
     private var idleWaiters: [CheckedContinuation<Void, Never>] = []
     private var stopping = false
     private let rateLimit: RateLimit
@@ -206,6 +209,53 @@ public actor DownloadEngine {
         }
     }
 
+    /// Readies a download set to start later so the background session can fetch it with Ferry
+    /// closed: checks the link, makes its file at full size, and saves a checkpoint of empty
+    /// ranges, which is what a hand-off needs. Returns nil when it cannot be handed off: not
+    /// scheduled, or a server without ranges and a strong validator, since each chunk must be
+    /// refused rather than spliced if the file changes before the time.
+    public func prepareForLater(_ id: Int64) async throws -> Checkpoint? {
+        guard let record = try store.download(id), record.kind == .http, record.state == .queued,
+              let after = record.startAfter, after > Date(), let url = URL(string: record.url) else { return nil }
+        let file = partialFile(for: id)
+        if let saved = try store.checkpoint(for: id), FileManager.default.fileExists(atPath: file.path) { return saved }
+        let session = URLSession(configuration: options.configuration)
+        defer { session.finishTasksAndInvalidate() }
+        let probe = try await Probe.run(url, session: session)
+        guard probe.acceptsRanges, let length = probe.length, length > 0, Validator.ifRange(probe.validator) != nil,
+              let validator = probe.validator else { return nil }
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let fd = open(file.path, O_RDWR | O_CREAT | O_TRUNC, 0o644)
+        guard fd >= 0 else { throw DownloadError.io(errno: errno) }
+        defer { close(fd) }
+        guard ftruncate(fd, off_t(length)) == 0 else { throw DownloadError.io(errno: errno) }
+        // As many ranges as connections, as a fresh download splits it, so taking it back runs
+        // at full width.
+        let count = Int64(max(1, min(options.connections, 16)))
+        let step = (length + count - 1) / count
+        let ranges = stride(from: Int64(0), to: length, by: Int(step)).map {
+            Checkpoint.ByteRange(start: $0, end: min($0 + step, length), flushed: $0)
+        }
+        let checkpoint = Checkpoint(length: length, validator: validator, ranges: ranges)
+        try store.saveCheckpoint(checkpoint, for: id)
+        try store.update(id) {
+            $0.fileName = $0.fileName ?? probe.fileName
+            $0.totalBytes = length
+        }
+        return checkpoint
+    }
+
+    public var lentIDs: Set<Int64> { lent }
+
+    /// Lends downloads to the background session; the engine will not start them.
+    public func lend(_ ids: Set<Int64>) { lent.formUnion(ids) }
+
+    /// Takes every lent download back, once the session's chunks for it are done or cancelled.
+    public func takeBack() {
+        lent.removeAll()
+        start()
+    }
+
     /// The downloads running now, for a hand-off when the app loses time.
     public var runningIDs: [Int64] { Array(runs.keys) }
 
@@ -294,7 +344,7 @@ public actor DownloadEngine {
         // A download left `active` was interrupted by a kill or an expiry; it resumes first.
         let now = Date()
         // Only unfinished rows, through the state index: Finished can hold tens of thousands.
-        let busy = Set(runs.keys).union(halting)
+        let busy = Set(runs.keys).union(halting).union(lent)
         let free = options.freeSpace(directory)
         let all = ((try? store.unfinished()) ?? []).filter { record in
             guard !busy.contains(record.id ?? -1), record.retryAt.map({ $0 <= now }) ?? true else { return false }
@@ -381,7 +431,13 @@ public actor DownloadEngine {
             try store.replaceSegments([], for: id)
             try store.update(id) {
                 $0.state = .completed
-                $0.finishedAt = Date()
+                let now = Date()
+                $0.finishedAt = now
+                // The detail's "Took" reads startedAt to finishedAt, so it is the transfer itself
+                // and only when this run fetched the whole file. A resumed or handed-off file
+                // spans pauses or arrived in the background: 300 MB fetched by iOS overnight
+                // read "under a second at 3000 MB/s" (iPhone 13, 2026-11-19), so it says nothing.
+                $0.startedAt = stats.resumedBytes == 0 ? now.addingTimeInterval(-stats.seconds) : nil
                 $0.fileName = placed.name
                 $0.folder = placed.folder
                 $0.folderMissed = placed.missed

@@ -52,7 +52,9 @@ public final class RangeHandoff: NSObject, URLSessionDownloadDelegate, @unchecke
     /// be refused rather than spliced if the file changed, and only a strong one can go in
     /// If-Range; a weak-ETag download stays with the engine, which checks every reply's ETag.
     @discardableResult
-    public func handOff(downloadID: Int64, url: URL, userAgent: String? = nil) throws -> Int {
+    /// `earliestBegin` holds every chunk until then, for a download set to start later;
+    /// `cellular` false keeps them to Wi-Fi, as the owner's setting asks.
+    public func handOff(downloadID: Int64, url: URL, userAgent: String? = nil, earliestBegin: Date? = nil, cellular: Bool = true) throws -> Int {
         guard let checkpoint = try store.checkpoint(for: downloadID),
               let validator = Validator.ifRange(checkpoint.validator) else { return 0 }
         var count = 0
@@ -64,14 +66,17 @@ public final class RangeHandoff: NSObject, URLSessionDownloadDelegate, @unchecke
                 request.setValue("bytes=\(offset)-\(end - 1)", forHTTPHeaderField: "Range")
                 request.setValue(validator, forHTTPHeaderField: "If-Range")
                 if let userAgent { request.setValue(userAgent, forHTTPHeaderField: "User-Agent") }
+                request.allowsCellularAccess = cellular
                 let task = session.downloadTask(with: request)
+                if let earliestBegin { task.earliestBeginDate = earliestBegin }
                 task.taskDescription = Chunk(downloadID: downloadID, start: offset, end: end).description
                 task.resume()
                 offset = end
                 count += 1
             }
         }
-        onEvent("handoff id=\(downloadID) chunks=\(count) remaining=\(checkpoint.length - checkpoint.receivedBytes)")
+        onEvent("handoff id=\(downloadID) chunks=\(count) remaining=\(checkpoint.length - checkpoint.receivedBytes)"
+            + (earliestBegin.map { " after=\($0.formatted(.iso8601))" } ?? ""))
         return count
     }
 
@@ -86,6 +91,11 @@ public final class RangeHandoff: NSObject, URLSessionDownloadDelegate, @unchecke
         unstarted.forEach { $0.cancel() }
         onEvent("handoff-kept \(tasks.count - unstarted.count) cancelled-unstarted \(unstarted.count)")
         return tasks.count - unstarted.count
+    }
+
+    /// Each chunk's start time, for tests: iOS honours it only on a background session.
+    func beginDates() async -> [Date?] {
+        await session.allTasks.map(\.earliestBeginDate)
     }
 
     /// Cancels every chunk still in flight; finished chunks are already in the store.
