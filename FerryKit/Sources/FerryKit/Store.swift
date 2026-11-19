@@ -85,6 +85,19 @@ public enum StoreError: Error, Equatable {
     case databaseTooRecent
 }
 
+/// Words for the owner: the Add and Share sheets show these after "Ferry could not add this
+/// link.", where the default text was "FerryKit.StoreError error 0".
+extension StoreError: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .unsupportedURL: "Only web links (http or https) and magnet links can be added."
+        case .invalidChecksum: "A checksum is 64 letters and numbers."
+        case .appGroupUnavailable: "Ferry's storage is not available. Restart Ferry and try again."
+        case .databaseTooRecent: "A newer version of Ferry made this list. Update Ferry to open it."
+        }
+    }
+}
+
 /// The one database the app, its extensions and widgets share.
 public final class Store: Sendable {
     public let writer: any DatabaseWriter

@@ -17,7 +17,7 @@ public enum QueueHold: Equatable, Sendable {
     /// What a waiting row says.
     public var text: String {
         switch self {
-        case .lowPower: "Paused for Low Power Mode"
+        case .lowPower: "Waiting for Low Power Mode to end"
         case .noConnection: "Waiting for a connection"
         case .waitingForWiFi: "Waiting for Wi-Fi"
         }
