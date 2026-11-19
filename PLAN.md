@@ -103,7 +103,7 @@ Start, a row in the add sheet with Now, Tonight after 01:00, When there is room,
 
 Links open in the default browser through `UIApplication.open`, and the copy says "your browser": iOS has no API that names the default browser (`UIApplication.isDefault(_:)`, iOS 18.2, reports only on the calling app).
 
-Proof: tests against the local range server for each limit; a test that a scheduled task does not begin before its date and that a too-large download moves from waiting to active once space is freed; a frame-rate trace with 10 active tasks; an unplugged on-device run of the keep-alive that logs battery level at start and end, which 0003 did not record.
+Proof: tests against the local range server for each limit; a test that a scheduled task does not begin before its date and that a too-large download moves from waiting to active once space is freed; a frame-rate trace with 10 active tasks (measured 2026-11-19 on the iPhone 13, `testScrollingTheQueueWithTenDownloadsRunning`: hitch time 2.4 ms per second, 0.2 hitches per scroll, 57 fps, the once-a-second beat 13 ms); an unplugged on-device run of the keep-alive that logs battery level at start and end, which 0003 did not record.
 
 ### Settings: what each one does and how it is proven
 

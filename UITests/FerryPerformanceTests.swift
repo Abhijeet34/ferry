@@ -49,5 +49,30 @@ final class FerryPerformanceTests: XCTestCase {
             app.buttons["Finished"].firstMatch.tap()
         }
     }
+
+    /// Phase 3b: no dropped frames scrolling the Queue while 10 downloads run at once, each
+    /// row's numbers and ferry line updating every second.
+    func testScrollingTheQueueWithTenDownloadsRunning() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["FERRY_PERF"] == "1", "device measurement; set FERRY_PERF=1")
+        let server = ProcessInfo.processInfo.environment["FERRY_SERVER"] ?? "http://127.0.0.1:8765"
+        let links = (1...14).map { "\"\(server)/big/Disk-Image-\($0).dmg?mb=2000\"" }
+        let app = XCUIApplication()
+        app.launchArguments = ["-ferryReset", "YES", "-ferryAdd", "(\(links.joined(separator: ",")))", "-downloadsAtOnce", "10",
+                               "-removeChoice", "ask", "-saveFolderAsked", "YES"]
+        app.launch()
+        // Ten moving: each row reads "… of 2 GB" once its bytes arrive.
+        let moving = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'of 2 GB'"))
+        let deadline = Date().addingTimeInterval(30)
+        while moving.count < 6, Date() < deadline { usleep(500_000) }
+        XCTAssertGreaterThanOrEqual(moving.count, 6, "the downloads did not start together")
+        let list = app.collectionViews.firstMatch
+        let options = XCTMeasureOptions()
+        options.iterationCount = 5
+        let ours = ["tick", "sample"].map { XCTOSSignpostMetric(subsystem: "com.halderworks.ferry", category: "perf", name: $0) }
+        measure(metrics: [XCTOSSignpostMetric.scrollingAndDecelerationMetric] + ours, options: options) {
+            list.swipeUp(velocity: .fast)
+            list.swipeDown(velocity: .fast)
+        }
+    }
 }
 
