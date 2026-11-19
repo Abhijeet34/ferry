@@ -138,6 +138,58 @@ final class FerryUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Queue"].firstMatch.isHittable)
     }
 
+    /// The owner's report (2026-11-19): Remove from the press-and-hold menu, Undo shows, then
+    /// "Something went wrong" once Undo's five seconds end. Every choice, every state.
+    func testRemoveFromTheMenuEndsWithoutAnError() {
+        launch()
+        let cases: [(tab: String, row: String, choice: String)] = [
+            ("Queue", "Xcode_27.1.xip", "Remove download"),
+            ("Queue", "ubuntu-26.04-desktop-arm64.iso", "Remove download"),
+            ("Queue", "linux-6.18.tar.xz", "Remove download"),
+            ("Finished", "IMG_4410.HEIC", "Remove download and file"),
+            ("Finished", "Field-Notes-2026.pdf", "Remove from list, keep file"),
+        ]
+        for item in cases {
+            tab(item.tab)
+            let row = app.staticTexts[item.row]
+            XCTAssertTrue(reveal(row), "\(item.row) not shown")
+            row.press(forDuration: 1.0)
+            let remove = app.buttons["Remove…"].firstMatch
+            XCTAssertTrue(remove.waitForExistence(timeout: 5), "no Remove in the menu for \(item.row)")
+            remove.tap()
+            let choice = app.buttons[item.choice]
+            XCTAssertTrue(choice.waitForExistence(timeout: 5), "no '\(item.choice)' for \(item.row)")
+            choice.tap()
+            XCTAssertTrue(app.buttons["Undo"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.buttons["Undo"].waitForNonExistence(timeout: 10))
+            sleep(1)
+            XCTAssertFalse(app.alerts.firstMatch.exists, "after removing \(item.row): \(app.alerts.firstMatch.staticTexts.allElementsBoundByIndex.map(\.label))")
+            if app.alerts.firstMatch.exists { app.alerts.buttons["OK"].tap() }
+        }
+    }
+
+    /// A finished file already gone from its folder, deleted in Files say, is removed without
+    /// complaint: what the owner asked for is already true.
+    func testRemovingAFileAlreadyGoneRaisesNoError() {
+        // Seeded rows have no file on disk, as on the owner's phone (2026-11-19).
+        app.launchArguments = ["-ferryReset", "YES", "-ferrySeedFinished", "5", "-removeChoice", "ask", "-saveFolderAsked", "YES"]
+        app.launch()
+        tab("Finished")
+        fold("Yesterday")
+        let row = app.staticTexts["Archive-00000.zip"]
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        row.press(forDuration: 1.0)
+        app.buttons["Remove…"].firstMatch.tap()
+        let both = app.buttons["Remove download and file"]
+        XCTAssertTrue(both.waitForExistence(timeout: 5))
+        both.tap()
+        XCTAssertTrue(app.buttons["Undo"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Undo"].waitForNonExistence(timeout: 10))
+        sleep(1)
+        XCTAssertFalse(app.alerts.firstMatch.exists, "\(app.alerts.firstMatch.staticTexts.allElementsBoundByIndex.map(\.label))")
+        XCTAssertFalse(app.staticTexts["Archive-00000.zip"].exists)
+    }
+
     func testRemoveFinishedFileThenUndo() {
         launch()
         tab("Finished")

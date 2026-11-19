@@ -353,13 +353,18 @@ final class AppModel {
                 // Best effort: a partial file left behind is only wasted space, not a wrong result.
                 try? FileManager.default.removeItem(at: runner.engine.partialFile(for: id))
                 if pending.deleteFile, let url = fileURL(for: record) {
-                    try FileManager.default.removeItem(at: url)
+                    do {
+                        try FileManager.default.removeItem(at: url)
+                    } catch CocoaError.fileNoSuchFile {
+                        // Already deleted, in Files say: what the owner asked for is already true.
+                    }
                 }
             } catch {
                 failed.append("\(record.displayName): \(error.localizedDescription)")
             }
         }
-        if !failed.isEmpty { notice = "Ferry could not remove \(failed.joined(separator: "; "))." }
+        // The system's own reason already ends in a full stop.
+        if !failed.isEmpty { notice = "Ferry could not remove \(failed.joined(separator: " "))" }
         refresh()
     }
 
