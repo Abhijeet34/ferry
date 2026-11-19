@@ -161,6 +161,69 @@ final class FerryUITests: XCTestCase {
         stepper.buttons["Increment"].tap()
         app.buttons["Done"].firstMatch.tap()
         XCTAssertTrue(reveal(moving("900 MB")), "raising the limit did not start the fourth")
+        XCTAssertGreaterThan(moved(moving("900 MB"), over: 3), 1, "the fourth shows a size but receives nothing")
+        // Lowered to two, nothing is cut off: the four running carry on to their end.
+        app.buttons["Settings"].firstMatch.tap()
+        XCTAssertTrue(stepper.waitForExistence(timeout: 5))
+        stepper.buttons["Decrement"].tap()
+        stepper.buttons["Decrement"].tap()
+        app.buttons["Done"].firstMatch.tap()
+        sleep(3)
+        // The large ones: the 420 MB file can finish and leave the Queue during the test.
+        for size in ["6.2 GB", "3.1 GB", "900 MB"] {
+            XCTAssertTrue(reveal(moving(size)), "lowering the limit stopped the \(size) download")
+            XCTAssertGreaterThan(moved(moving(size), over: 2), 0.5, "the \(size) download stopped receiving")
+        }
+    }
+
+    /// "When you remove a download" in Settings: Keep the file and Delete the file both skip the
+    /// question, and only Delete frees the space, as Settings' own storage line shows.
+    func testTheRemoveChoiceKeepsOrDeletesTheFileWithoutAsking() {
+        let files = ["Keep-Me.pdf", "Delete-Me.pdf"].map { "\"\(server)/small/\($0)?mb=8\"" }
+        app.launchArguments = ["-ferryReset", "YES", "-ferryAdd", "(\(files.joined(separator: ",")))", "-saveFolderAsked", "YES"]
+        // No -removeChoice here: a launch argument outranks what Settings saves, so the choice
+        // made below would never take.
+        app.launch()
+        tab("Finished")
+        XCTAssertTrue(app.staticTexts["Delete-Me.pdf"].waitForExistence(timeout: 30))
+        XCTAssertTrue(app.staticTexts["Keep-Me.pdf"].waitForExistence(timeout: 30))
+        let full = ferryUses(choosing: "Keep the file")
+        XCTAssertGreaterThanOrEqual(full, 16, "the two files are not in Ferry's folder")
+        // Settings rounds sizes over 10 MB to whole megabytes.
+        removeWithoutAsking("Keep-Me.pdf")
+        XCTAssertEqual(ferryUses(choosing: "Delete the file"), full, accuracy: 0.5, "Keep the file freed space")
+        removeWithoutAsking("Delete-Me.pdf")
+        XCTAssertEqual(ferryUses(choosing: nil), full / 2, accuracy: 1, "Delete the file did not free the file's 8.4 MB")
+    }
+
+    /// Opens Settings, optionally picks a removal choice, and reads Ferry's folder size in MB.
+    private func ferryUses(choosing choice: String?) -> Double {
+        app.buttons["Settings"].firstMatch.tap()
+        let usage = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Ferry uses'")).firstMatch
+        XCTAssertTrue(usage.waitForExistence(timeout: 5))
+        sleep(1)
+        let megabytes = megabytes(String(usage.label.dropFirst("Ferry uses ".count)))
+        if let choice {
+            let picker = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'When you remove a download'")).firstMatch
+            XCTAssertTrue(reveal(picker))
+            picker.tap()
+            app.buttons[choice].firstMatch.tap()
+            XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", choice)).firstMatch.waitForExistence(timeout: 5))
+        }
+        app.buttons["Done"].firstMatch.tap()
+        return megabytes
+    }
+
+    /// Swipes a Finished row away and checks no question was asked and the removal went through.
+    private func removeWithoutAsking(_ name: String) {
+        app.staticTexts[name].swipeLeft()
+        app.buttons["Remove"].firstMatch.tap()
+        XCTAssertFalse(app.buttons["Remove from list, keep file"].waitForExistence(timeout: 2), "it asked despite the setting")
+        let undo = app.buttons["Undo"]
+        XCTAssertTrue(undo.waitForExistence(timeout: 5))
+        // Removal happens when Undo's five seconds run out.
+        XCTAssertTrue(undo.waitForNonExistence(timeout: 15))
+        XCTAssertFalse(app.cells.staticTexts[name].exists, "\(name) is still listed")
     }
 
     /// Speed limit: chosen in Settings, the Queue says so and its speed settles at the limit.
@@ -184,6 +247,39 @@ final class FerryUITests: XCTestCase {
         let megabytes = parts.last == "KB/s" ? value / 1000 : value
         XCTAssertLessThanOrEqual(megabytes, 1.15, "the queue runs at \(speed) under a 1 MB/s limit")
         shot("queue-speed-limit")
+        // The bytes themselves, not the meter: about 10 MB in 10 s.
+        let ubuntu = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'of 6.2 GB'")).firstMatch
+        XCTAssertTrue(reveal(ubuntu))
+        XCTAssertLessThanOrEqual(moved(ubuntu, over: 10), 12.5, "the download received more than the limit allows")
+        // Kept across a quit: the limit still holds after opening Ferry again.
+        app.terminate()
+        app.launchArguments = ["-saveFolderAsked", "YES", "-downloadsAtOnce", "1"]
+        app.launch()
+        XCTAssertTrue(line.waitForExistence(timeout: 15), "the limit was lost on relaunch")
+        XCTAssertTrue(reveal(ubuntu))
+        sleep(4)
+        XCTAssertLessThanOrEqual(moved(ubuntu, over: 10), 12.5, "after relaunch the download ran past the limit")
+        // Off again: the Queue drops the limit and the speed climbs past it.
+        app.buttons["Settings"].firstMatch.tap()
+        picker.tap()
+        app.buttons["No limit"].firstMatch.tap()
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(line.waitForNonExistence(timeout: 10), "the Queue still says a limit is on")
+        let free = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'MB/s ·'")).firstMatch
+        let climbed = Date().addingTimeInterval(15)
+        var now = 0.0
+        while now <= 2, Date() < climbed {
+            now = Double(free.label.split(separator: " ").first ?? "") ?? 0
+            usleep(500_000)
+        }
+        XCTAssertGreaterThan(now, 2, "with no limit the queue stays at \(free.label)")
+    }
+
+    /// The bytes a row reports over `seconds`, in MB: the setting's effect, not its control.
+    private func moved(_ row: XCUIElement, over seconds: UInt32) -> Double {
+        let before = megabytes(row.label)
+        sleep(seconds)
+        return megabytes(row.label) - before
     }
 
     /// Megabytes in a row's "123 MB of 3.1 GB" line.
@@ -250,6 +346,25 @@ final class FerryUITests: XCTestCase {
         XCTAssertGreaterThan(megabytes(ubuntu.label), before + 20, "it did not move on past \(before) MB by itself")
     }
 
+    /// Ferry in the background: a running download keeps moving while the owner is on the Home
+    /// Screen, under iOS's progress banner, rather than waiting for Ferry to be opened again.
+    func testADownloadKeepsGoingWhileFerryIsInTheBackground() {
+        launch()
+        let ubuntu = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'of 6.2 GB'")).firstMatch
+        XCTAssertTrue(ubuntu.waitForExistence(timeout: 20))
+        let started = Date().addingTimeInterval(30)
+        while megabytes(ubuntu.label) < 50, Date() < started { usleep(250_000) }
+        let before = megabytes(ubuntu.label)
+        XCUIDevice.shared.press(.home)
+        sleep(15)
+        app.activate()
+        XCTAssertTrue(ubuntu.waitForExistence(timeout: 10))
+        // Read at once, before the foreground's own seconds add much: 15 s away at the test
+        // server's speed is hundreds of MB; a suspended download adds none.
+        let after = megabytes(ubuntu.label)
+        XCTAssertGreaterThan(after - before, 100, "away for 15 s it moved \(after - before) MB, from \(before) to \(after)")
+    }
+
     /// Flips one Settings switch and returns to the Queue.
     private func flip(_ name: String) {
         app.buttons["Settings"].firstMatch.tap()
@@ -267,9 +382,14 @@ final class FerryUITests: XCTestCase {
         let waiting = app.staticTexts["Waiting for Wi-Fi"].firstMatch
         XCTAssertTrue(waiting.waitForExistence(timeout: 10), "the download did not wait for Wi-Fi")
         shot("waiting-for-wifi")
+        let held = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'of 6.2 GB'")).firstMatch
+        XCTAssertTrue(held.waitForExistence(timeout: 5))
+        XCTAssertEqual(moved(held, over: 4), 0, accuracy: 0.05, "bytes kept arriving while it waits for Wi-Fi")
         flip("Use cellular data")
         XCTAssertTrue(waiting.waitForNonExistence(timeout: 10), "the download still waits with cellular allowed")
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'of 6.2 GB'")).firstMatch.waitForExistence(timeout: 15))
+        let row = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'of 6.2 GB'")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        XCTAssertGreaterThan(moved(row, over: 3), 1, "with cellular allowed it shows a size but receives nothing")
     }
 
     /// Pause in Low Power Mode: on while the phone is in it, the queue pauses and says why; off, it resumes.
@@ -280,8 +400,13 @@ final class FerryUITests: XCTestCase {
         let paused = app.staticTexts["Paused for Low Power Mode"].firstMatch
         XCTAssertTrue(paused.waitForExistence(timeout: 10), "Low Power Mode did not pause the queue")
         shot("paused-low-power")
+        let row = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'of 6.2 GB'")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertEqual(moved(row, over: 4), 0, accuracy: 0.05, "bytes kept arriving in Low Power Mode")
         flip("Pause in Low Power Mode")
         XCTAssertTrue(paused.waitForNonExistence(timeout: 10), "the queue stayed paused with the setting off")
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        XCTAssertGreaterThan(moved(row, over: 3), 1, "with the setting off it shows a size but receives nothing")
     }
 
     func testSearchWithNothingInFerryShowsNoFilterHeading() {
