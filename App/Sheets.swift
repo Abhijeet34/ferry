@@ -23,11 +23,13 @@ struct SearchView: View {
                             .font(.legible(.subheadline))
                         }
                         .frame(minHeight: 44)
+                        .accessibilityHint(token.hint)
                         // Harbour's compact rows: the 44-point target is the row, with no inset around it.
                         .listRowInsets(.vertical, 0)
                     }
                 } header: {
-                    Text("Show only").textCase(nil).font(.legible(.subheadline, weight: .semibold))
+                    // A whole word: "Show only" read as half a sentence above the rows (2026-11-19).
+                    Text("Filters").textCase(nil).font(.legible(.subheadline, weight: .semibold))
                 }
                 .card()
             } else {
@@ -111,6 +113,17 @@ struct FilterToken: Identifiable, Hashable {
         case .seeding: "Seeding"
         case .finishedToday: "Finished today"
         case .torrents: "Torrents"
+        }
+    }
+    /// What choosing it does, said by VoiceOver after the row's name.
+    var hint: String {
+        switch filter {
+        case .downloading: "Shows only downloads under way."
+        case .paused: "Shows only paused downloads."
+        case .needsAttention: "Shows only downloads that need you."
+        case .seeding: "Shows only torrents being shared."
+        case .finishedToday: "Shows only what finished today."
+        case .torrents: "Shows only torrents."
         }
     }
     static let all = Store.Filter.allCases.map(FilterToken.init)

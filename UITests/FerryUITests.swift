@@ -146,6 +146,7 @@ final class FerryUITests: XCTestCase {
         tab("Search")
         XCTAssertTrue(app.buttons["Needs attention"].waitForExistence(timeout: 5) || app.staticTexts["Needs attention"].exists)
         shot("search-filters")
+        XCTAssertTrue(app.staticTexts["Filters"].exists, "the filters have no plain heading")
         let field = app.searchFields.firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         field.tap()
