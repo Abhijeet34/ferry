@@ -961,7 +961,8 @@ final class FerryUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Cancel"].waitForExistence(timeout: 10), "Ferry's folder did not open")
         XCTAssertEqual(app.state, .runningForeground, "showing the folder left Ferry")
         app.buttons["Cancel"].tap()
-        XCTAssertFalse(app.buttons["Took"].exists, "a fixed value is a control")
+        XCTAssertTrue(app.staticTexts["Time downloading"].exists, "a finished file does not say how long it took")
+        XCTAssertFalse(app.buttons["Time downloading"].exists, "a fixed value is a control")
         app.buttons["BackButton"].firstMatch.tap()
 
         tab("Queue")

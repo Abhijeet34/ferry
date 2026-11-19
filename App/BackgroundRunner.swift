@@ -212,8 +212,8 @@ final class BackgroundRunner {
                 let name = "Archive-\(String(format: "%05d", index)).zip"
                 let size = Int64(1_000_000 + index * 7919)
                 try db.execute(sql: """
-                    INSERT INTO download (url, kind, state, fileName, totalBytes, receivedBytes, priority, createdAt, updatedAt, startedAt, finishedAt, attempts, host)
-                    VALUES (?, 'http', 'completed', ?, ?, ?, 0, ?, ?, ?, ?, 1, 'mirror.example.org')
+                    INSERT INTO download (url, kind, state, fileName, totalBytes, receivedBytes, priority, createdAt, updatedAt, startedAt, finishedAt, attempts, host, activeSeconds)
+                    VALUES (?, 'http', 'completed', ?, ?, ?, 0, ?, ?, ?, ?, 1, 'mirror.example.org', 30)
                     """, arguments: ["https://mirror.example.org/files/\(name)", name, size, size, finished, finished, finished.addingTimeInterval(-30), finished])
             }
         }

@@ -190,10 +190,12 @@ struct DetailView: View {
                     .font(.legible(.footnote))
                     .foregroundStyle(Palette.slate)
             }
-            // A file kept anyway finished when the owner chose, not when its bytes arrived.
-            if !record.checksumMismatch, let started = record.startedAt, let finished = record.finishedAt, let total = record.totalBytes {
-                let seconds = max(0.1, finished.timeIntervalSince(started))
-                LabeledContent("Took", value: "\(Format.duration(seconds)) at \(Format.speed(Double(total) / seconds))")
+            // Time spent fetching, without pauses or a scheduled wait, by Ferry or by iOS while
+            // Ferry was closed; the speed is the average over that time. Files from before it was
+            // counted have none and show nothing rather than a guess.
+            if record.activeSeconds > 0, let total = record.totalBytes {
+                let seconds = max(0.1, record.activeSeconds)
+                LabeledContent("Time downloading", value: "\(Format.duration(seconds)) · \(Format.speed(Double(total) / seconds)) average")
             }
         }
         if record.state == .failed {
