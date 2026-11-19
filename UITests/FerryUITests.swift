@@ -154,7 +154,7 @@ final class FerryUITests: XCTestCase {
         XCTAssertTrue(moving("420 MB").waitForExistence(timeout: 20), "Blender is not downloading beside them")
         XCTAssertFalse(moving("900 MB").exists, "a fourth started past the limit")
         shot("three-at-once")
-        app.buttons["Settings"].firstMatch.tap()
+        openSettings()
         let stepper = app.steppers.firstMatch
         XCTAssertTrue(stepper.waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Downloads at once"].exists)
@@ -163,7 +163,7 @@ final class FerryUITests: XCTestCase {
         XCTAssertTrue(reveal(moving("900 MB")), "raising the limit did not start the fourth")
         XCTAssertGreaterThan(moved(moving("900 MB"), over: 3), 1, "the fourth shows a size but receives nothing")
         // Lowered to two, nothing is cut off: the four running carry on to their end.
-        app.buttons["Settings"].firstMatch.tap()
+        openSettings()
         XCTAssertTrue(stepper.waitForExistence(timeout: 5))
         stepper.buttons["Decrement"].tap()
         stepper.buttons["Decrement"].tap()
@@ -198,7 +198,7 @@ final class FerryUITests: XCTestCase {
 
     /// Opens Settings, optionally picks a removal choice, and reads Ferry's folder size in MB.
     private func ferryUses(choosing choice: String?) -> Double {
-        app.buttons["Settings"].firstMatch.tap()
+        openSettings()
         let usage = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Ferry uses'")).firstMatch
         XCTAssertTrue(usage.waitForExistence(timeout: 5))
         sleep(1)
@@ -229,7 +229,7 @@ final class FerryUITests: XCTestCase {
     /// Speed limit: chosen in Settings, the Queue says so and its speed settles at the limit.
     func testASpeedLimitHoldsTheQueueToIt() {
         launch()
-        app.buttons["Settings"].firstMatch.tap()
+        openSettings()
         let picker = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Speed limit'")).firstMatch
         XCTAssertTrue(picker.waitForExistence(timeout: 5))
         picker.tap()
@@ -260,7 +260,7 @@ final class FerryUITests: XCTestCase {
         sleep(4)
         XCTAssertLessThanOrEqual(moved(ubuntu, over: 10), 12.5, "after relaunch the download ran past the limit")
         // Off again: the Queue drops the limit and the speed climbs past it.
-        app.buttons["Settings"].firstMatch.tap()
+        openSettings()
         picker.tap()
         app.buttons["No limit"].firstMatch.tap()
         app.buttons["Done"].firstMatch.tap()
@@ -365,9 +365,21 @@ final class FerryUITests: XCTestCase {
         XCTAssertGreaterThan(after - before, 100, "away for 15 s it moved \(after - before) MB, from \(before) to \(after)")
     }
 
+    /// iOS's progress banner covers the top corners for several seconds after a run starts and
+    /// takes the tap; XCUITest cannot see it, so tap until the sheet is up (iPhone 13, 2026-11-19).
+    private func openSettings() {
+        let button = app.buttons["Settings"].firstMatch
+        let done = app.buttons["Done"].firstMatch
+        for _ in 0..<8 {
+            button.tap()
+            if done.waitForExistence(timeout: 2) { return }
+        }
+        XCTFail("Settings did not open")
+    }
+
     /// Flips one Settings switch and returns to the Queue.
     private func flip(_ name: String) {
-        app.buttons["Settings"].firstMatch.tap()
+        openSettings()
         let toggle = app.switches[name].firstMatch
         XCTAssertTrue(toggle.waitForExistence(timeout: 5), "no \(name) switch")
         // The switch itself, not the row's middle, which only reads the label.
@@ -572,7 +584,7 @@ final class FerryUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.buttons["Settings"].firstMatch.waitForExistence(timeout: 10))
         XCTAssertFalse(app.staticTexts["Where should downloads go?"].waitForExistence(timeout: 3), "the question came back after a relaunch")
-        app.buttons["Settings"].firstMatch.tap()
+        openSettings()
         XCTAssertTrue(app.staticTexts["Save to"].waitForExistence(timeout: 5), "Settings has no Save to row")
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Ferry'")).firstMatch.exists, "Save to does not name Ferry's folder")
         shot("settings-save-to")
@@ -696,7 +708,7 @@ final class FerryUITests: XCTestCase {
 
     func testAboutShowsTheBuiltVersion() {
         launch()
-        app.buttons["Settings"].firstMatch.tap()
+        openSettings()
         XCTAssertTrue(app.buttons["When you remove a download"].waitForExistence(timeout: 5) || app.staticTexts["When you remove a download"].exists)
         shot("settings")
         app.buttons["About Ferry"].tap()
@@ -834,7 +846,7 @@ final class FerryUITests: XCTestCase {
     /// fixed value or a field is not a control at all.
     func testEachRowIsTheControlItsGlyphPromises() {
         launch()
-        app.buttons["Settings"].firstMatch.tap()
+        openSettings()
         XCTAssertTrue(app.buttons["About Ferry"].waitForExistence(timeout: 5), "About is not a button")
         // A menu picker's label carries its value: "When you remove a download, Ask".
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'When you remove a download'")).firstMatch.exists, "the Remove choice is not a menu button")
@@ -895,7 +907,7 @@ final class FerryUITests: XCTestCase {
             XCTAssertEqual(unnamed, [], "controls on \(screen) that Voice Control cannot name")
         }
         sweep("Queue")
-        app.buttons["Settings"].firstMatch.tap()
+        openSettings()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
         sweep("Settings")
         app.buttons["About Ferry"].tap()
