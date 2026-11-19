@@ -191,7 +191,7 @@ struct AddSheet: View {
         var title: String {
             switch self {
             case .now: "Now"
-            case .tonight: "Tonight, after 01:00"
+            case .tonight: "Tonight, after \(Format.clock(Calendar.current.date(bySettingHour: 1, minute: 0, second: 0, of: .now) ?? .now))"
             case .room: "When there is room"
             case .later: "Choose a time…"
             }
@@ -292,14 +292,14 @@ struct AddSheet: View {
                         }
                         .pickerStyle(.menu)
                         if start == .later {
-                            DatePicker("Time", selection: $startTime, in: Date.now..., displayedComponents: [.date, .hourAndMinute])
+                            DatePicker("Start at", selection: $startTime, in: Date.now..., displayedComponents: [.date, .hourAndMinute])
                         }
                     }
                     .card()
                     if let existing {
                         Section {
                             // The check's own description is "Selected"; the line is represented by its words.
-                            let already = "You already have this, from \(existing.finishedAt.map(Format.clock) ?? "earlier")"
+                            let already = "You already downloaded this, \(existing.finishedAt.map { Format.day($0) } ?? "earlier")"
                             Label(already, systemImage: "checkmark.circle.fill")
                                 .accessibilityRepresentation { Text(already) }
                                 .foregroundStyle(Palette.slate)
@@ -310,7 +310,7 @@ struct AddSheet: View {
                         // Folded until asked for: Harbour's sheet is the facts and the key, and most
                         // links have no published checksum.
                         if showsChecksum || !checksum.isEmpty {
-                            TextField("SHA-256", text: $checksum)
+                            TextField("Checksum (SHA-256)", text: $checksum)
                                 .font(.legible(.footnote).monospaced())
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
@@ -401,16 +401,16 @@ struct AddSheet: View {
                   systemImage: "exclamationmark.triangle")
                 .foregroundStyle(Palette.fault)
         case .ready(let result):
-            Label(result.acceptsRanges ? "Link works · resumes after a drop" : "Link works · starts over if it drops", systemImage: "checkmark")
+            Label(result.acceptsRanges ? "Link works · resumes if the connection drops" : "Link works · starts over if the connection drops", systemImage: "checkmark")
                 .foregroundStyle(Palette.ok)
         case .notAFile:
             VStack(alignment: .leading, spacing: 4) {
                 Label("This link opens a web page, not a file.", systemImage: "exclamationmark.triangle").foregroundStyle(Palette.fault)
-                Text("The server sent back a page for people to read. Open it in your browser, find the download button, and copy that link instead.")
+                Text("Open it in your browser, find the download button, and copy that link instead.")
                     .foregroundStyle(Palette.slate)
             }
         case .refused(let why): Label(why, systemImage: "exclamationmark.triangle").foregroundStyle(Palette.fault)
-        case .torrent: Label("Torrents and magnet links arrive with the torrent engine.", systemImage: "info.circle").foregroundStyle(Palette.slate)
+        case .torrent: Label("Ferry can't download torrents or magnet links yet.", systemImage: "info.circle").foregroundStyle(Palette.slate)
         }
     }
 
@@ -452,7 +452,7 @@ struct AddSheet: View {
                 probe = result.isWebPage ? .notAFile : .ready(result)
             } catch {
                 guard !Task.isCancelled else { return }
-                probe = .refused(Fault(String(describing: error)).headline)
+                probe = .refused(Fault.linkCheck(error))
             }
         }
     }
@@ -460,14 +460,20 @@ struct AddSheet: View {
     private func download() {
         if several {
             let refused = model.addAll(links)
-            if refused.isEmpty { dismiss() } else { probe = .refused("Ferry could not add \(refused.count == 1 ? "1 link" : "\(refused.count) links"); the rest are in the queue.") }
+            if refused.isEmpty {
+                dismiss()
+            } else if refused.count == links.count {
+                probe = .refused("Ferry could not add these links. Check that each starts with http or https.")
+            } else {
+                probe = .refused("Ferry could not add \(refused.count) of \(links.count) links. The others are in the queue.")
+            }
             return
         }
         do {
             try model.add(link, sha256: checksum, fileName: saveAs, startAfter: startAfter, waitsForRoom: start == .room)
             dismiss()
         } catch StoreError.invalidChecksum {
-            probe = .refused("A SHA-256 is 64 letters and digits; check the one you pasted.")
+            probe = .refused("A checksum is 64 letters and numbers. Check the one you pasted.")
         } catch {
             probe = .refused("Ferry could not add this link. \(error.localizedDescription)")
         }
@@ -492,6 +498,9 @@ struct SettingsSheet: View {
                         .listRowBackground(Color.clear)
                         .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
                 }
+                // Harbour frame 07: every group under a heading, at most one short note each.
+                // Three notes in a row, one per control, read as one block with the next heading
+                // (owner, 2026-11-19).
                 Section {
                     SaveFolderRow()
                     Stepper(value: $atOnce, in: DownloadsAtOnce.range) {
@@ -499,36 +508,33 @@ struct SettingsSheet: View {
                             Text("\(atOnce)").monospacedDigit().foregroundStyle(Palette.ink)
                         }
                     }
-                    .font(.legible(.subheadline))
                     .onChange(of: atOnce) { model.downloadsAtOnceChanged() }
-                } header: {
-                    Text("Downloads")
-                } footer: {
-                    Text("The rest wait in Up next. Lowering it lets running ones finish first.")
-                }
-                .card()
-                // Its own section, so each footer speaks for one control (four lines for two read
-                // as a block, 2026-11-19).
-                Section {
+                    .font(.legible(.subheadline))
                     Picker("Speed limit", selection: $speedLimit) {
                         ForEach(SpeedLimit.choices, id: \.self) { Text(SpeedLimit.title($0)).tag($0) }
                     }
                     .pickerStyle(.menu)
                     .font(.legible(.subheadline))
+                } header: {
+                    Text("Downloads")
                 } footer: {
-                    Text("Shared by all downloads. One that iOS finishes in the background runs at full speed.")
+                    Text("The rest wait in Up next. All of them share the speed limit.")
                 }
                 .card()
                 Section {
-                    Toggle("Use cellular data", isOn: $useCellular)
-                        .onChange(of: useCellular) { model.queueRulesChanged() }
-                    Toggle("Pause in Low Power Mode", isOn: $pauseInLowPower)
-                        .onChange(of: pauseInLowPower) { model.queueRulesChanged() }
+                    Group {
+                        Toggle("Use cellular data", isOn: $useCellular)
+                            .onChange(of: useCellular) { model.queueRulesChanged() }
+                        Toggle("Wait in Low Power Mode", isOn: $pauseInLowPower)
+                            .onChange(of: pauseInLowPower) { model.queueRulesChanged() }
+                    }
+                    .font(.legible(.subheadline))
+                    .tint(Palette.ok)
+                } header: {
+                    Text("Network and battery")
                 } footer: {
-                    Text("Downloads wait and carry on by themselves when Wi-Fi returns or Low Power Mode ends.")
+                    Text("Waiting downloads carry on by themselves.")
                 }
-                .font(.legible(.subheadline))
-                .tint(Palette.ok)
                 .card()
                 Section("Removing") {
                     Picker("When you remove a download", selection: $removeChoice) {
@@ -549,6 +555,8 @@ struct SettingsSheet: View {
                 .card()
             }
             .factList()
+            // Room between a group's note and the next heading, so each group reads on its own.
+            .listSectionSpacing(28)
             .scrollContentBackground(.hidden)
             .background(Palette.ground)
             .navigationTitle("Settings")
@@ -703,7 +711,7 @@ struct StorageBar: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Ferry uses \(usage.map { Format.bytes($0.ferry) } ?? "nothing yet")")
+                .accessibilityLabel(usage.map { "Ferry uses \(Format.bytes($0.ferry))" } ?? "Measuring")
                 .accessibilityHint("Shows Ferry's folder")
             }
             .monospacedDigit()

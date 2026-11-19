@@ -346,7 +346,7 @@ struct TabStrip: View {
             Label(title, systemImage: symbol)
         }
         .accessibilityLabel(title)
-        .accessibilityValue(badge > 0 ? "\(badge) to come" : "")
+        .accessibilityValue(badge > 0 ? "\(badge) in the queue" : "")
         .accessibilityAddTraits(tab == value ? [.isSelected, .isButton] : .isButton)
         .accessibilityAction {
             tab = value

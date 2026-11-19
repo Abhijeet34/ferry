@@ -93,7 +93,7 @@ struct FinishedView: View {
         let week = calendar.date(byAdding: .day, value: -7, to: today) ?? yesterday
         return [
             Fold(title: "Yesterday", period: yesterday..<today),
-            Fold(title: "Last week", period: week..<yesterday),
+            Fold(title: "Previous 7 days", period: week..<yesterday),
             Fold(title: "Older", period: .distantPast..<week),
         ]
     }

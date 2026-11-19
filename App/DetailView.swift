@@ -87,7 +87,7 @@ struct DetailView: View {
         .confirmSheet(
             "Keep a file that does not match?",
             isPresented: $confirmingKeep,
-            message: "Ferry cannot tell whether it was damaged or changed. It moves to the Ferry folder and stays marked as not matching.",
+            message: "Ferry cannot tell whether it was damaged or changed. It moves to your downloads folder and stays marked as not matching.",
             choices: [ConfirmChoice(title: "Keep anyway", role: .destructive) { model.keepAnyway(id) }]
         )
     }
@@ -97,11 +97,11 @@ struct DetailView: View {
         case .completed:
             if record.checksumMismatch {
                 // Kept anyway: never shown as verified.
-                Label("Kept \(record.finishedAt.map(Format.clock) ?? "") · does not match its checksum", systemImage: "exclamationmark.triangle")
+                Label("Kept \(record.finishedAt.map { Format.day($0) } ?? "") · does not match its checksum", systemImage: "exclamationmark.triangle")
                     .font(.legible(.subheadline))
                     .foregroundStyle(Palette.fault)
             } else {
-                let arrived = "Arrived \(record.finishedAt.map(Format.clock) ?? "")\(record.sha256 != nil ? " · checksum matches" : "")"
+                let arrived = "Arrived \(record.finishedAt.map { Format.day($0) } ?? "")\(record.sha256 != nil ? " · checksum matches" : "")"
                 // The check's own description is "Selected", which would read as a selection state. In a
                 // List row accessibilityHidden on the icon is dropped (measured 2026-11-18), so the
                 // whole line is represented by its words alone.
@@ -128,7 +128,7 @@ struct DetailView: View {
                 .padding(.top, 10)
         case .active where model.checking[id] != nil:
             // Bytes are all here; the file stays private until the hash matches.
-            Label("Checking checksum · \(model.checking[id] ?? 0)%", systemImage: "checkmark.shield")
+            Label("Checking the file · \(model.checking[id] ?? 0)%", systemImage: "checkmark.shield")
                 .font(.legible(.headline, weight: .semibold))
                 .foregroundStyle(Palette.ink)
                 .monospacedDigit()
@@ -172,7 +172,7 @@ struct DetailView: View {
                 return "\(Format.bytes(reading.received))\(of) · starts after \(after.timeIntervalSinceNow < 86_400 ? Format.clock(after) : Format.day(after))"
             }
             return "\(Format.bytes(reading.received))\(of) · waiting for room"
-        default: return "\(Format.bytes(reading.received))\(of) · \(model.waitReason(for: record) ?? "waiting its turn")"
+        default: return "\(Format.bytes(reading.received))\(of) · \(model.waitReason(for: record) ?? "waiting")"
         }
     }
 
@@ -204,7 +204,7 @@ struct DetailView: View {
                 // Short forms, as Harbour shows them: enough to compare by eye with the site's.
                 LabeledContent("Expected") { Text(Fault.short(hashes.expected)).monospaced() }
                     .accessibilityValue(hashes.expected)
-                LabeledContent("Got") { Text(Fault.short(hashes.actual)).monospaced() }
+                LabeledContent("This file") { Text(Fault.short(hashes.actual)).monospaced() }
                     .accessibilityValue(hashes.actual)
             }
         }
@@ -218,7 +218,7 @@ struct DetailView: View {
             }
             if let host = record.host { LabeledContent("From", value: host) }
             if ranges != nil {
-                LabeledContent("Resumes after a drop") {
+                LabeledContent("Can resume if the connection drops") {
                     Label("Yes", systemImage: "checkmark").labelStyle(TightLabel()).foregroundStyle(Palette.ok)
                 }
             }
@@ -228,12 +228,12 @@ struct DetailView: View {
             }
         }
         if let sha = record.sha256, record.state != .failed {
-            LabeledContent("SHA-256") { Text(sha).lineLimit(1).truncationMode(.middle).monospaced() }
+            LabeledContent("Checksum") { Text(sha).lineLimit(1).truncationMode(.middle).monospaced() }
         }
         let mismatch = record.checksumMismatch
         if record.state == .failed, !mismatch {
             let last = record.updatedAt
-            LabeledContent("Tried", value: record.attempts == 1 ? "once, at \(Format.clock(last))" : "\(record.attempts) times, last at \(Format.clock(last))")
+            LabeledContent("Tried", value: record.attempts == 1 ? "once, \(Format.day(last))" : "\(record.attempts) times, last \(Format.day(last))")
         }
         // A mismatch's facts are the two hashes and the link; when it was added does not help.
         if record.state != .completed, !(record.state == .failed && mismatch) {
@@ -248,7 +248,7 @@ struct DetailView: View {
             if let id = record.id {
                 switch record.state {
                 case .active where model.checking[id] != nil:
-                    primary("Stop") { model.pause(id) }
+                    primary("Pause") { model.pause(id) }
                 case .queued where !model.canStart(record):
                     primary("Start now") { model.resume(id) }
                 case .active, .queued:
@@ -345,7 +345,7 @@ struct FinishedHistory: View {
             ToolbarItem(placement: .topBarLeading) {
                 if selecting {
                     let all = Set(rows.map(\.id))
-                    Button(picks == all ? "Select none" : "Select all") { picks = picks == all ? [] : all }
+                    Button(picks == all ? "Deselect all" : "Select all") { picks = picks == all ? [] : all }
                 }
             }
             if !rows.isEmpty {
@@ -366,9 +366,9 @@ struct FinishedHistory: View {
         .confirmSheet(
             picks.count == 1 ? "Remove 1 download?" : "Remove \(picks.count) downloads?",
             isPresented: $confirmingRemove,
-            message: "A deleted file goes to no bin.",
+            message: "Deleted files skip Recently Deleted. You can undo for a few seconds.",
             footnote: "Change what Remove does in Settings.",
-            choices: [ConfirmChoice(title: "Remove downloads and files", role: .destructive) { removePicks(deleteFile: true) },
+            choices: [ConfirmChoice(title: "Remove and delete files", role: .destructive) { removePicks(deleteFile: true) },
                       ConfirmChoice(title: "Remove from list, keep files") { removePicks(deleteFile: false) }]
         )
     }

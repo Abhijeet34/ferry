@@ -20,6 +20,14 @@ struct Fault {
     /// Download again, or Keep anyway behind a confirmation.
     var checksum: Bool { headline == Self.checksumHeadline }
     static let checksumHeadline = "This file does not match its checksum"
+    static let stoppedHeadline = "The download stopped"
+
+    /// What the Add and Share sheets say when the link check fails: nothing has downloaded yet,
+    /// so "The download stopped" would be untrue there.
+    static func linkCheck(_ error: Error) -> String {
+        let fault = Fault(String(describing: error))
+        return fault.headline == stoppedHeadline ? "Ferry could not reach this link. Check your connection, or open it in your browser." : fault.headline
+    }
 
     init(_ raw: String?) {
         let raw = raw ?? ""
@@ -27,17 +35,17 @@ struct Fault {
         switch status {
         case 404?, 410?:
             self.init("This file is no longer on the server", "No longer on the server",
-                      "Nothing was saved. Retry uses the same link; if the file moved, use its new one.", true)
+                      "Retry tries the same link again. If the file has moved, copy its new link and tap Paste a new link.", true)
         case 401?, 403?:
-            self.init("The server refused the download", "Server refused · \(status ?? 0)",
+            self.init("The server refused the download", "Server refused it",
                       "The link may have expired or need a sign-in. Get a fresh link where you found this one.", true)
         case let code? where code >= 500:
             self.init("The server had a problem", "Server error · \(code)", "This is on the server's side. Retry in a while.", false)
-        case let code?:
-            self.init("The server refused the download", "Server refused · \(code)", "Retry, or get a fresh link where you found this one.", true)
+        case _?:
+            self.init("The server refused the download", "Server refused it", "Retry, or get a fresh link where you found this one.", true)
         case nil where raw.contains("checksumMismatch"):
             self.init(Self.checksumHeadline, "Does not match its checksum",
-                      "It may be damaged or changed on the way. Ferry keeps it out of the Ferry folder so nothing opens it by mistake.", false)
+                      "It may be damaged or changed on the way. Ferry keeps it out of your downloads folder so nothing opens it by mistake.", false)
         case nil where raw.contains("notEnoughSpace"):
             let needed = raw.firstMatch(of: /notEnoughSpace\(needed: (\d+)\)/).flatMap { Int64($0.1) }
             let amount = needed.map(Format.bytes) ?? "some space"
@@ -48,7 +56,7 @@ struct Fault {
         case nil where raw.contains("validatorChanged"):
             self.init("The file changed on the server", "Changed on the server", "Retry starts it again from the beginning.", false)
         default:
-            self.init("The download stopped", "Stopped", "Retry picks up where it left off.", false)
+            self.init(Self.stoppedHeadline, "Stopped", "Retry tries again, from where it stopped if the server allows it.", false)
         }
     }
 

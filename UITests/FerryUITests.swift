@@ -34,7 +34,7 @@ final class FerryUITests: XCTestCase {
         XCTAssertTrue(reveal(app.staticTexts["ubuntu-26.04-desktop-arm64.iso"]), "the running download never appeared")
     }
 
-    /// Opens one of Finished's Earlier folds: Yesterday, Last week or Older.
+    /// Opens one of Finished's Earlier folds: Yesterday, Previous 7 days or Older.
     private func fold(_ title: String) {
         let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 20), "Finished has no \(title) fold")
@@ -407,15 +407,15 @@ final class FerryUITests: XCTestCase {
     /// Pause in Low Power Mode: on while the phone is in it, the queue pauses and says why; off, it resumes.
     func testLowPowerModePausesOnlyWhenAsked() {
         launch(["-ferryPretendLowPower", "YES"])
-        XCTAssertFalse(app.staticTexts["Paused for Low Power Mode"].exists, "paused without being asked")
-        flip("Pause in Low Power Mode")
-        let paused = app.staticTexts["Paused for Low Power Mode"].firstMatch
+        XCTAssertFalse(app.staticTexts["Waiting for Low Power Mode to end"].exists, "paused without being asked")
+        flip("Wait in Low Power Mode")
+        let paused = app.staticTexts["Waiting for Low Power Mode to end"].firstMatch
         XCTAssertTrue(paused.waitForExistence(timeout: 10), "Low Power Mode did not pause the queue")
         shot("paused-low-power")
         let row = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'of 6.2 GB'")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 5))
         XCTAssertEqual(moved(row, over: 4), 0, accuracy: 0.05, "bytes kept arriving in Low Power Mode")
-        flip("Pause in Low Power Mode")
+        flip("Wait in Low Power Mode")
         XCTAssertTrue(paused.waitForNonExistence(timeout: 10), "the queue stayed paused with the setting off")
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         XCTAssertGreaterThan(moved(row, over: 3), 1, "with the setting off it shows a size but receives nothing")
@@ -457,7 +457,7 @@ final class FerryUITests: XCTestCase {
             ("Queue", "Xcode_27.1.xip", "Remove download"),
             ("Queue", "ubuntu-26.04-desktop-arm64.iso", "Remove download"),
             ("Queue", "linux-6.18.tar.xz", "Remove download"),
-            ("Finished", "IMG_4410.HEIC", "Remove download and file"),
+            ("Finished", "IMG_4410.HEIC", "Remove and delete file"),
             ("Finished", "Field-Notes-2026.pdf", "Remove from list, keep file"),
         ]
         for item in cases {
@@ -505,7 +505,7 @@ final class FerryUITests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 20))
         row.press(forDuration: 1.0)
         app.buttons["Remove…"].firstMatch.tap()
-        let both = app.buttons["Remove download and file"]
+        let both = app.buttons["Remove and delete file"]
         XCTAssertTrue(both.waitForExistence(timeout: 5))
         both.tap()
         XCTAssertTrue(app.buttons["Undo"].waitForExistence(timeout: 5))
@@ -554,7 +554,7 @@ final class FerryUITests: XCTestCase {
         let listed = safari.descendants(matching: .any).matching(NSPredicate(format: "label == 'Ferry' AND (elementType == %d OR elementType == %d)", XCUIElement.ElementType.cell.rawValue, XCUIElement.ElementType.button.rawValue)).firstMatch
         XCTAssertTrue(listed.waitForExistence(timeout: 10), "Ferry is not in Safari's share sheet")
         listed.tap()
-        let download = safari.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Download'")).firstMatch
+        let download = safari.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Add to queue'")).firstMatch
         XCTAssertTrue(download.waitForExistence(timeout: 15), "the shared link was not checked")
         XCTAssertTrue(safari.staticTexts["Shared-Report.pdf"].exists, "the file's name is not shown")
         XCTAssertTrue(download.label.contains("1 MB"), "Download does not say the size")
@@ -603,7 +603,7 @@ final class FerryUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Show all 5"].waitForExistence(timeout: 5), "the link was not queued")
 
         app.open(URL(string: "magnet:?xt=urn:btih:dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c&dn=Field-Guide")!)
-        XCTAssertTrue(app.staticTexts["Torrents and magnet links arrive with the torrent engine."].waitForExistence(timeout: 10), "a magnet link did not open in Add")
+        XCTAssertTrue(app.staticTexts["Ferry can't download torrents or magnet links yet."].waitForExistence(timeout: 10), "a magnet link did not open in Add")
     }
 
     /// A copied link fills Add once; closed without downloading, it does not come back each time

@@ -396,7 +396,7 @@ struct DownloadRow: View {
             // What it keeps leads, so a held download never looks as if its progress was lost.
             Label(kept(reading) + (model.waitReason(for: record) ?? ""), systemImage: model.hold?.symbol ?? "wifi.slash")
         case .active where model.checking[record.id ?? -1] != nil:
-            Text("Checking checksum · \(model.checking[record.id ?? -1] ?? 0)%")
+            Text("Checking the file · \(model.checking[record.id ?? -1] ?? 0)%")
         case .active where reading.received == 0:
             // Asking the server for the file; "Zero kB" would read as an empty file.
             Label(record.host.map { "Connecting to \($0)" } ?? "Connecting…", systemImage: "circle.dotted")
@@ -464,11 +464,11 @@ extension View {
         return confirmSheet(
             "Remove \(record?.displayName ?? "this download")?",
             isPresented: shown,
-            message: finished ? "\(size) is in the \(SaveFolder.name(of: record?.folder)) folder. A deleted file goes to no bin."
+            message: finished ? "\(size) is in the \(SaveFolder.name(of: record?.folder)) folder. Deleted files skip Recently Deleted. You can undo for a few seconds."
                 : (record?.receivedBytes ?? 0) > 0 ? "What has arrived so far is deleted." : "Nothing has downloaded yet.",
             footnote: finished ? "Change what Remove does in Settings." : nil,
             choices: finished
-                ? [ConfirmChoice(title: "Remove download and file", role: .destructive) { model.remove(id, deleteFile: true) },
+                ? [ConfirmChoice(title: "Remove and delete file", role: .destructive) { model.remove(id, deleteFile: true) },
                    ConfirmChoice(title: "Remove from list, keep file") { model.remove(id, deleteFile: false) }]
                 : [ConfirmChoice(title: "Remove download", role: .destructive) { model.remove(id, deleteFile: true) }]
         )
@@ -494,7 +494,7 @@ private struct FirstRun: View {
                 .fixedSize()
                 .padding(.top, 10)
             if Clipboard.isFresh {
-                Text("A link is on your clipboard. You see its size before it starts.")
+                Text("A link is on your clipboard. Tap Paste link to check it first.")
                     .font(.legible(.footnote))
                     .foregroundStyle(Palette.slate)
                     .multilineTextAlignment(.center)
@@ -520,7 +520,7 @@ private struct AllDone: View {
             Mark()
                 .frame(height: 48)
                 .accessibilityHidden(true)
-            Text(today.count == 1 ? "It finished" : "All \(today.count) finished")
+            Text(today.count == 1 ? "1 download finished" : "All \(today.count) finished")
                 .font(.legible(.title3, weight: .semibold))
                 .foregroundStyle(Palette.ink)
             Text("\(Format.bytes(bytes)) arrived today\(allMatch ? ", every checksum matching" : "").")

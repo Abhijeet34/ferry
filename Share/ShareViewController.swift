@@ -78,21 +78,21 @@ private struct ShareSheet: View {
             Label("Asking the server about this link…", systemImage: "ellipsis").foregroundStyle(Palette.slate)
         case let .ready(_, result):
             VStack(alignment: .leading, spacing: 0) {
-                Label(result.acceptsRanges ? "Link works · resumes after a drop" : "Link works · starts over if it drops", systemImage: "checkmark")
+                Label(result.acceptsRanges ? "Link works · resumes if the connection drops" : "Link works · starts over if the connection drops", systemImage: "checkmark")
                     .foregroundStyle(Palette.ok)
                     .padding(.bottom, 8)
                 fact("File", result.fileName)
                 if let length = result.length { fact("Size", Format.bytes(length)) }
             }
         case .torrent:
-            Label("Torrents and magnet links arrive with the torrent engine.", systemImage: "info.circle").foregroundStyle(Palette.slate)
+            Label("Ferry can't download torrents or magnet links yet.", systemImage: "info.circle").foregroundStyle(Palette.slate)
         case .notAFile:
             VStack(alignment: .leading, spacing: 4) {
                 Label("This link opens a web page, not a file.", systemImage: "exclamationmark.triangle").foregroundStyle(Palette.fault)
                 Text("Open the page, find its download button, and share that link instead.").foregroundStyle(Palette.slate)
             }
         case .noLink:
-            Label("There is no web or magnet link in what was shared.", systemImage: "exclamationmark.triangle").foregroundStyle(Palette.fault)
+            Label("Ferry found no link in what you shared.", systemImage: "exclamationmark.triangle").foregroundStyle(Palette.fault)
         case let .refused(why):
             Label(why, systemImage: "exclamationmark.triangle").foregroundStyle(Palette.fault)
         case .added:
@@ -118,7 +118,8 @@ private struct ShareSheet: View {
         case let .ready(url, result):
             Button { add(url) } label: {
                 HStack(spacing: 8) {
-                    Text("Download")
+                    // It only queues the link; Ferry downloads it when next opened.
+                    Text("Add to queue")
                     if let length = result.length { Text(Format.bytes(length)).opacity(0.7) }
                 }
                 .frame(maxWidth: .infinity)
@@ -145,7 +146,7 @@ private struct ShareSheet: View {
             let result = try await Probe.run(url, session: session)
             step = result.isWebPage ? .notAFile : .ready(url, result)
         } catch {
-            step = .refused(Fault(String(describing: error)).headline)
+            step = .refused(Fault.linkCheck(error))
         }
     }
 

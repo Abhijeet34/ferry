@@ -521,7 +521,9 @@ final class BackgroundRunner {
     private func lendScheduled() {
         let now = Date()
         let due = ((try? store.unfinished()) ?? []).filter { ($0.startAfter ?? .distantPast) > now && $0.kind == .http && $0.state == .queued }
-        guard !due.isEmpty else { return }
+        // iOS's session cannot be held to a speed limit, and Settings promises every download
+        // shares it; with one set, a scheduled download starts when Ferry next runs after its time.
+        guard !due.isEmpty, SpeedLimit.value == nil else { return }
         let application = UIApplication.shared
         var background = UIBackgroundTaskIdentifier.invalid
         background = application.beginBackgroundTask(withName: "ferry.lend-scheduled") {

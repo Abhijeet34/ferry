@@ -131,8 +131,10 @@ struct SaveFolderRow: View {
                 }
                 Button("Choose a folder…", systemImage: "folder.badge.plus") { picking = true }
             } label: {
+                // Body size, as the system menu pickers beside it set their values.
                 Label(current, systemImage: "chevron.up.chevron.down")
                     .labelStyle(TrailingIcon())
+                    .font(.legible(.body))
             }
         }
         .font(.legible(.subheadline))
@@ -142,7 +144,7 @@ struct SaveFolderRow: View {
                 current = SaveFolder.name(of: SaveFolder.bookmark)
                 failure = nil
             } catch {
-                failure = "Ferry could not use that folder."
+                failure = "Ferry could not use that folder. Choose another."
             }
         }
         if let failure {

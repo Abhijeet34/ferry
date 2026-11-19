@@ -183,7 +183,7 @@ final class AppModel {
         if let retryAt = record.retryAt, retryAt > Date() {
             // Under a minute the wait counts down, a figure that moves; longer, a time to come back to.
             let seconds = Int(retryAt.timeIntervalSinceNow.rounded(.up))
-            return seconds < 60 ? "Server not answering · trying again in \(seconds) s" : "Server not answering · tries again at \(Format.clock(retryAt))"
+            return seconds < 60 ? "Server not answering · trying again in \(seconds) seconds" : "Server not answering · trying again at \(Format.clock(retryAt))"
         }
         return nil
     }
