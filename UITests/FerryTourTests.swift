@@ -15,12 +15,15 @@ final class FerryTourTests: XCTestCase {
         add(attachment)
     }
 
-    /// iOS's own banner can sit over Back for a few seconds; wait until Back can be tapped.
+    /// iOS's progress banner sits over Back for several seconds after a run starts, and the
+    /// tap lands on the banner; XCUITest cannot see another process's view, so tap until the
+    /// screen leaves (iPhone 13, 2026-11-19).
     private func back() {
         let button = app.buttons["BackButton"].firstMatch
-        let deadline = Date().addingTimeInterval(10)
-        while !button.isHittable, Date() < deadline { usleep(250_000) }
-        button.tap()
+        for _ in 0..<8 where button.exists {
+            button.tap()
+            if button.waitForNonExistence(timeout: 2) { return }
+        }
     }
 
     func testTour() throws {
