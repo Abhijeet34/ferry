@@ -58,36 +58,16 @@ struct RootView: View {
     @State private var incoming: String?
     @AppStorage(SaveFolder.askedKey) private var askedSaveFolder = false
 
-    /// With fewer than two downloads there is nothing to search, so no search button.
-    private var canSearch: Bool { model.queue.count + model.finished.count >= 2 }
-
     var body: some View {
         Group {
             if let failure = model.failure {
                 ContentUnavailableView("Ferry could not start", systemImage: "exclamationmark.triangle", description: Text(failure))
             } else {
-                // On the TabView: on iOS 27 only this sets the search button apart and docks its
-                // field at the bottom, as Harbour draws it (measured on the iPhone 17 simulator,
-                // iOS 27.2). Only while there is something to search: with the search tab hidden
-                // iOS docks the field on the Queue instead (measured 2026-11-18). The two branches
-                // are two views, so the TabView is rebuilt when search comes or goes, which also
-                // stops the field lingering on the Queue after the tab appears.
-                if canSearch {
-                    tabs
-                        .searchable(text: $searchText, tokens: $searchTokens, prompt: "Name or site") { token in
-                            Text(token.title)
-                        }
-                        .tabViewSearchActivation(.searchTabSelection)
-                        // Names and hosts are lower case far more often than not.
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                } else {
-                    tabs
-                }
+                tabs
             }
         }
         .safeAreaInset(edge: .bottom) {
-            if model.failure == nil { UndoBar(model: model).padding(.bottom, 60) }
+            if model.failure == nil { UndoBar(model: model).padding(.bottom, 56) }
         }
         .motion(Motion.state, value: model.pendingRemoval?.ids)
         .sheet(isPresented: $adding, onDismiss: { incoming = nil }) {
@@ -139,37 +119,25 @@ struct RootView: View {
         TabView(selection: $tab) {
             Tab(value: AppTab.queue) {
                 stack { QueueView(model: model, adding: $adding, settings: $settings, showFinished: { tab = .finished }) }
-            } label: {
-                Label { Text("Queue") } icon: { Self.outline("arrow.down.circle") }
             }
-            // Downloads still to come; a failed one waits on the owner, not on Ferry.
-            .badge(model.queue.filter { $0.state != .failed }.count)
             Tab(value: AppTab.finished) {
                 stack { FinishedView(model: model, settings: $settings) }
-            } label: {
-                Label { Text("Finished") } icon: { Self.outline("checkmark.circle") }
             }
-            // With fewer than two downloads there is nothing to search, so no button. Hidden
-            // rather than left out: an `if` here stops iOS setting the search button apart.
-            Tab(value: AppTab.search, role: .search) {
+            Tab(value: AppTab.search) {
                 stack { SearchView(model: model, text: $searchText, tokens: $searchTokens) }
             }
-            .hidden(!canSearch)
         }
     }
 
-    /// Harbour's tab icons are outlines. The tab bar swaps any symbol for its filled form while
-    /// the TabView is not searchable, `symbolVariants` and UIKit symbols alike (iOS 27.2, measured
-    /// 2026-11-18), so the outline goes in as a template bitmap it cannot swap.
-    private static func outline(_ name: String) -> Image {
-        let config = UIImage.SymbolConfiguration(pointSize: 17, weight: .regular, scale: .large)
-        guard let symbol = UIImage(systemName: name, withConfiguration: config) else { return Image(systemName: name) }
-        let bitmap = UIGraphicsImageRenderer(size: symbol.size).image { _ in symbol.draw(at: .zero) }
-        return Image(uiImage: bitmap.withRenderingMode(.alwaysTemplate))
-    }
-
+    /// Each tab's own root carries the bar, so a pushed screen covers it as before, and the
+    /// system bar is hidden under it.
     private func stack(@ViewBuilder _ content: () -> some View) -> some View {
-        ListDetail(model: model, list: content())
+        ListDetail(model: model, list: content()
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                // Downloads still to come; a failed one waits on the owner, not on Ferry.
+                TabStrip(tab: $tab, queued: model.queue.filter { $0.state != .failed }.count)
+            }
+            .toolbar(.hidden, for: .tabBar))
     }
 }
 
@@ -240,4 +208,74 @@ struct SelectableList<Content: View>: View {
 
 enum AppTab: Hashable {
     case queue, finished, search
+}
+
+/// Ferry's own tab bar, flat and quiet as Instagram's: the iOS 26 bar is a glass lens that
+/// swells and refracts under the finger, which no API turns off, and the owner found it loud
+/// (2026-11-19). The chosen place is ink and filled; the others are slate outlines.
+struct TabStrip: View {
+    @Binding var tab: AppTab
+    let queued: Int
+    @Environment(\.displayScale) private var scale
+    /// Under the keyboard, as every tab bar sits; in the safe-area inset it would ride above it.
+    @State private var typing = false
+
+    var body: some View {
+        bar
+            .opacity(typing ? 0 : 1)
+            .frame(height: typing ? 0 : nil, alignment: .top)
+            .clipped()
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in typing = true }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in typing = false }
+    }
+
+    private var bar: some View {
+        HStack(spacing: 0) {
+            item(.queue, "Queue", symbol: "arrow.down.circle", badge: queued)
+            item(.finished, "Finished", symbol: "checkmark.circle")
+            item(.search, "Search", symbol: "magnifyingglass")
+        }
+        .padding(.top, 4)
+        .background(Palette.ground)
+        .overlay(alignment: .top) {
+            Rectangle().fill(Palette.rule).frame(height: 1 / scale)
+        }
+    }
+
+    private func item(_ value: AppTab, _ title: String, symbol: String, badge: Int = 0) -> some View {
+        let chosen = tab == value
+        return Button { tab = value } label: {
+            VStack(spacing: 2) {
+                // The magnifier has no filled form; weight alone marks it.
+                Image(systemName: chosen && symbol != "magnifyingglass" ? symbol + ".fill" : symbol)
+                    .font(.system(size: 21, weight: chosen ? .semibold : .regular))
+                    .frame(width: 30, height: 28)
+                    .overlay(alignment: .topTrailing) {
+                        if badge > 0 {
+                            Text("\(badge)")
+                                .font(.system(size: 11, weight: .bold))
+                                .monospacedDigit()
+                                .foregroundStyle(Palette.ground)
+                                .padding(.horizontal, 4)
+                                .frame(minWidth: 17, minHeight: 17)
+                                .background(Palette.ink, in: Capsule())
+                                .overlay(Capsule().stroke(Palette.ground, lineWidth: 2))
+                                .offset(x: 9, y: -3)
+                        }
+                    }
+                Text(title)
+                    .font(.legible(.caption2, weight: chosen ? .semibold : .medium))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(chosen ? Palette.ink : Palette.slate)
+            .frame(maxWidth: .infinity, minHeight: 50)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        // The bar is a navigation strip: big text would push it over the rows it serves.
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        .accessibilityLabel(title)
+        .accessibilityValue(badge > 0 ? "\(badge) to come" : "")
+        .accessibilityAddTraits(chosen ? [.isSelected, .isButton] : .isButton)
+    }
 }

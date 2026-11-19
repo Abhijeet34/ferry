@@ -54,16 +54,15 @@ final class FerryUITests: XCTestCase {
         add(attachment)
     }
 
-    /// While searching, iOS folds the other tabs away; the ✕ beside the field closes search and
-    /// returns to the tab it was opened from, as Harbour draws it.
+    /// While typing, the keyboard covers the tab bar; the ✕ beside the field puts it back.
     private func closeSearch() {
         let field = app.searchFields.firstMatch
-        guard field.exists else { return }
-        let close = app.buttons.allElementsBoundByIndex.first {
+        if field.exists, let close = app.buttons.allElementsBoundByIndex.first(where: {
             $0.isHittable && $0.frame.minX >= field.frame.maxX - 1 && abs($0.frame.midY - field.frame.midY) < 22
+        }) {
+            close.tap()
         }
-        XCTAssertNotNil(close, "no close button beside the search field")
-        close?.tap()
+        XCTAssertTrue(app.buttons["Queue"].firstMatch.waitForExistence(timeout: 5), "the tab bar did not come back after search")
     }
 
     private func tab(_ name: String) {
@@ -133,6 +132,10 @@ final class FerryUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Blender-5.2-macos.dmg"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts["Xcode_27.1.xip"].exists)
         shot("search-results")
+        // The bar sits under the keyboard rather than riding above it.
+        XCTAssertFalse(app.buttons["Queue"].firstMatch.isHittable, "the tab bar rode above the keyboard")
+        closeSearch()
+        XCTAssertTrue(app.buttons["Queue"].firstMatch.isHittable)
     }
 
     func testRemoveFinishedFileThenUndo() {

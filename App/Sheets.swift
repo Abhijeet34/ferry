@@ -7,7 +7,6 @@ struct SearchView: View {
     let model: AppModel
     @Binding var text: String
     @Binding var tokens: [FilterToken]
-    @Environment(\.horizontalSizeClass) private var width
 
     var body: some View {
         SelectableList {
@@ -58,13 +57,21 @@ struct SearchView: View {
         .scrollContentBackground(.hidden)
         .background(Palette.ground)
         .overlay {
-            if (!text.isEmpty || !tokens.isEmpty) && groups.isEmpty {
+            if model.queue.isEmpty && model.finished.isEmpty {
+                ContentUnavailableView("Nothing to search yet", systemImage: "magnifyingglass",
+                                       description: Text("Downloads can be found here by name or site."))
+            } else if (!text.isEmpty || !tokens.isEmpty) && groups.isEmpty {
                 ContentUnavailableView.search(text: text)
             }
         }
         .navigationTitle("Search")
-        // Harbour's search has no title on iPhone: the filters start at the top, the field at the bottom.
-        .toolbar(width == .compact ? .hidden : .automatic, for: .navigationBar)
+        // The field sits under the title, always there, as every other search on the phone.
+        .searchable(text: $text, tokens: $tokens, placement: .navigationBarDrawer(displayMode: .always), prompt: "Name or site") { token in
+            Text(token.title)
+        }
+        // Names and hosts are lower case far more often than not.
+        .textInputAutocapitalization(.never)
+        .autocorrectionDisabled()
 
     }
 

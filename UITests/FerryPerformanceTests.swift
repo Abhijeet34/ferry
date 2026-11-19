@@ -44,7 +44,8 @@ final class FerryPerformanceTests: XCTestCase {
             field.tap()
             field.typeText("Archive-1234")
             XCTAssertTrue(app.staticTexts["Archive-12345.zip"].waitForExistence(timeout: 10))
-            field.buttons.firstMatch.tap()
+            // The ✕ beside the field ends the search and brings the tab bar back.
+            app.buttons.allElementsBoundByIndex.first { $0.isHittable && $0.frame.minX >= field.frame.maxX - 1 && abs($0.frame.midY - field.frame.midY) < 22 }?.tap()
             app.buttons["Finished"].firstMatch.tap()
         }
     }
