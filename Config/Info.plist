@@ -35,5 +35,9 @@
 	<array>
 		<string>com.halderworks.ferry.download.*</string>
 	</array>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Ferry downloads from computers on your network when a link points to one.</string>
 </dict>
 </plist>
