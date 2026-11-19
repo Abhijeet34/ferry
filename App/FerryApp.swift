@@ -8,6 +8,13 @@ struct FerryApp: App {
     @Environment(\.scenePhase) private var phase
     @State private var model = AppModel.shared
 
+    init() {
+        // Large titles in Ferry's ink, as every other heading; the system's were pure black.
+        let ink = UIColor(Palette.ink)
+        UINavigationBar.appearance().largeTitleTextAttributes = [.foregroundColor: ink]
+        UINavigationBar.appearance().titleTextAttributes = [.foregroundColor: ink]
+    }
+
     var body: some Scene {
         WindowGroup {
             RootView(model: model)
@@ -67,7 +74,11 @@ struct RootView: View {
             }
         }
         .safeAreaInset(edge: .bottom) {
-            if model.failure == nil { UndoBar(model: model).padding(.bottom, 56) }
+            if model.failure == nil {
+                // Clear of the floating tab bar (58 points and 2 below it) by 12, so the toast
+                // never touches it (design review, 2026-11-19).
+                UndoBar(model: model).padding(.bottom, 72)
+            }
         }
         .motion(Motion.state, value: model.pendingRemoval?.ids)
         .sheet(isPresented: $adding, onDismiss: { incoming = nil }) {
@@ -217,6 +228,7 @@ struct TabStrip: View {
     @Binding var tab: AppTab
     let queued: Int
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var textSize
     /// Under the keyboard, as every tab bar sits; in the safe-area inset it would ride above it.
     @State private var typing = false
     /// The pill's place on the track, in items: 0 is Queue, 2 is Search, fractions between.
@@ -317,15 +329,22 @@ struct TabStrip: View {
                             .offset(x: 10, y: -4)
                     }
                 }
-            Text(title)
-                .font(.legible(.caption2, weight: lit ? .semibold : .medium))
-                .lineLimit(1)
+            // At the largest sizes the words were cut to "Que… Finis…"; the glyphs stay and a
+            // long press shows the name large, as the system bar does.
+            if !textSize.isAccessibilitySize {
+                Text(title)
+                    .font(.legible(.caption2, weight: lit ? .semibold : .medium))
+                    .lineLimit(1)
+            }
         }
         .foregroundStyle(lit ? Palette.ink : Palette.slate)
         .frame(maxWidth: .infinity, minHeight: 50)
         // The bar is a navigation strip: big text would push it over the rows it serves.
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .accessibilityElement(children: .ignore)
+        .accessibilityShowsLargeContentViewer {
+            Label(title, systemImage: symbol)
+        }
         .accessibilityLabel(title)
         .accessibilityValue(badge > 0 ? "\(badge) to come" : "")
         .accessibilityAddTraits(tab == value ? [.isSelected, .isButton] : .isButton)

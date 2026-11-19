@@ -244,6 +244,20 @@ final class FerryUITests: XCTestCase {
         }
     }
 
+    /// The remove sheet has a visible way back: Cancel closes it and the download stays.
+    func testCancelOnTheRemoveSheetKeepsTheDownload() {
+        launch()
+        let row = app.staticTexts["Xcode_27.1.xip"]
+        XCTAssertTrue(reveal(row))
+        row.press(forDuration: 1.0)
+        app.buttons["Remove…"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Remove download"].waitForExistence(timeout: 5))
+        app.buttons["Cancel"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Remove download"].waitForNonExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Undo"].exists, "Cancel removed the download")
+        XCTAssertTrue(row.exists)
+    }
+
     /// A finished file already gone from its folder, deleted in Files say, is removed without
     /// complaint: what the owner asked for is already true.
     func testRemovingAFileAlreadyGoneRaisesNoError() {

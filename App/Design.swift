@@ -691,6 +691,11 @@ private struct ConfirmSheet: View {
                     }
                     .buttonStyle(.tonal)
                 }
+                // A visible way back, not only the swipe: people look for one (design review).
+                Button("Cancel") { isPresented = false }
+                    .font(.legible(.subheadline, weight: .medium))
+                    .foregroundStyle(Palette.slate)
+                    .frame(maxWidth: .infinity, minHeight: 44)
             }
             if let footnote {
                 Text(footnote)

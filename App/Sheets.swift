@@ -219,8 +219,12 @@ struct AddSheet: View {
                 if several {
                     Section {
                         ForEach(Array(links.enumerated()), id: \.offset) { _, each in
-                            LabeledContent(URL(string: each)?.lastPathComponent.removingPercentEncoding ?? each,
-                                           value: URL(string: each)?.host() ?? "")
+                            // The file's name leads in ink; the site is the quieter fact.
+                            LabeledContent {
+                                Text(URL(string: each)?.host() ?? "").foregroundStyle(Palette.slate)
+                            } label: {
+                                Text(URL(string: each)?.lastPathComponent.removingPercentEncoding ?? each).foregroundStyle(Palette.ink)
+                            }
                         }
                     } header: {
                         Text("\(links.count) links").textCase(nil)

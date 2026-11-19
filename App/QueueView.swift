@@ -181,8 +181,10 @@ enum Summary {
         rows.reduce(0) { $0 + ($1.totalBytes ?? 0) }
     }
 
+    /// The size only when every row's size is known: a sum of the known ones understated the
+    /// section ("3 files, 6.2 GB" with 7 GB waiting, design review 2026-11-19).
     static func count(_ rows: [DownloadRecord]) -> String {
-        text(count: rows.count, bytes: bytes(rows))
+        text(count: rows.count, bytes: rows.allSatisfy { $0.totalBytes != nil } ? bytes(rows) : 0)
     }
 
     /// "4 files, 4.9 GB": every count names its unit (PLAN, Phase 2).
@@ -300,8 +302,9 @@ struct DownloadRow: View {
                     .monospacedDigit()
                     .contentTransition(.identity)
                     .labelStyle(TightLabel())
-                // A paused download keeps its line, grey and still, so its place on the way shows.
-                if record.state == .active || record.state == .paused, let total = reading.total, total > 0 {
+                // A paused or waiting download keeps its line, grey and still, so its place on the
+                // way shows.
+                if record.state == .active || record.state == .paused || (record.state == .queued && reading.received > 0), let total = reading.total, total > 0 {
                     FerryLine(fraction: Double(reading.received) / Double(total), speed: record.state == .active ? reading.bytesPerSecond : nil)
                 }
             }
@@ -309,6 +312,8 @@ struct DownloadRow: View {
             if record.state == .active, let percent = reading.percent {
                 Text("\(percent)%").font(.legible(.subheadline, weight: .medium)).monospacedDigit().contentTransition(.identity)
                     .foregroundStyle(Palette.ink)
+                    // One column width for 1% and 100%, so every row's line ends at one place.
+                    .frame(minWidth: size.isAccessibilitySize ? nil : 44, alignment: .trailing)
             }
             if record.state == .completed, let total = record.totalBytes {
                 Text(Format.bytes(total)).font(.legible(.subheadline)).foregroundStyle(Palette.slate)
@@ -387,7 +392,13 @@ struct DownloadRow: View {
             } else {
                 let next = model.queue.first { $0.state == .queued }?.id == record.id
                 let word = next ? "Starts next" : "Waiting"
-                Text(record.totalBytes.map { "\(word) · \(Format.bytes($0))" } ?? word)
+                // A download that already has bytes says how many, so a slot given to another
+                // never looks as if its progress was lost.
+                if record.receivedBytes > 0, let total = record.totalBytes {
+                    Text("\(word) · \(Format.bytes(record.receivedBytes)) of \(Format.bytes(total))")
+                } else {
+                    Text(record.totalBytes.map { "\(word) · \(Format.bytes($0))" } ?? word)
+                }
             }
         case .paused:
             Label(record.totalBytes.map { "Paused · \(Format.bytes(record.receivedBytes)) of \(Format.bytes($0))" } ?? "Paused", systemImage: "pause.fill")
