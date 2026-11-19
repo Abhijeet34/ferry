@@ -44,6 +44,9 @@ public struct DownloadRecord: Codable, Sendable, Equatable, Identifiable, Fetcha
     public var startAfter: Date? = nil
     /// Starts only once the file fits; until then it waits in Up next instead of failing.
     public var waitsForRoom: Bool = false
+    /// Seconds spent fetching, by Ferry's runs and by iOS's session, without pauses or waits:
+    /// what "Time downloading" and its average speed are measured over.
+    public var activeSeconds: Double = 0
 
     /// The owner's Start choice allows it now: not before its time, and, waiting for room, only
     /// once it fits. A size not known yet lets it run far enough to learn it.
@@ -244,6 +247,11 @@ public final class Store: Sendable {
             try db.alter(table: "download") { t in
                 t.add(column: "startAfter", .datetime)
                 t.add(column: "waitsForRoom", .boolean).notNull().defaults(to: false)
+            }
+        }
+        migrator.registerMigration("v8") { db in
+            try db.alter(table: "download") { t in
+                t.add(column: "activeSeconds", .double).notNull().defaults(to: 0)
             }
         }
         return migrator
@@ -506,6 +514,14 @@ public final class Store: Sendable {
     /// Persists an engine checkpoint: the segment map and the download's length, validator and
     /// received bytes change together, so a reader never sees a map from one file and a
     /// validator from another.
+    /// Adds time spent fetching; one statement, so concurrent runs and chunks cannot lose a sum.
+    public func addActiveSeconds(_ seconds: Double, for downloadID: Int64) throws {
+        guard seconds > 0 else { return }
+        try writer.write { db in
+            try db.execute(sql: "UPDATE download SET activeSeconds = activeSeconds + ? WHERE id = ?", arguments: [seconds, downloadID])
+        }
+    }
+
     public func saveCheckpoint(_ checkpoint: Checkpoint, for downloadID: Int64, now: Date = Date()) throws {
         try writer.write { db in
             try SegmentRecord.filter(Column("downloadID") == downloadID).deleteAll(db)

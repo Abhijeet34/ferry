@@ -247,6 +247,14 @@ public actor DownloadEngine {
 
     public var lentIDs: Set<Int64> { lent }
 
+    private func addActive(since began: Date, for id: Int64) {
+        do {
+            try store.addActiveSeconds(Date().timeIntervalSince(began), for: id)
+        } catch {
+            onEvent("active-seconds-failed id=\(id) \(error)")
+        }
+    }
+
     /// Lends downloads to the background session; the engine will not start them.
     public func lend(_ ids: Set<Int64>) { lent.formUnion(ids) }
 
@@ -426,18 +434,23 @@ public actor DownloadEngine {
             transfers[id] = download
             defer { transfers[id] = nil }
             if stopping || halting.contains(id) { download.cancel() }
-            let stats = try await download.run()
+            // Time fetching counts however the run ends, paused or finished; a lost sum only
+            // lowers the speed shown, so a failed write is noted, not thrown.
+            let began = Date()
+            let stats: DownloadStats
+            do {
+                stats = try await download.run()
+                addActive(since: began, for: id)
+            } catch {
+                addActive(since: began, for: id)
+                throw error
+            }
             let placed = try place(partialFile(for: id), preferred: fileName ?? FileName.fallback)
             try store.replaceSegments([], for: id)
             try store.update(id) {
                 $0.state = .completed
                 let now = Date()
                 $0.finishedAt = now
-                // The detail's "Took" reads startedAt to finishedAt, so it is the transfer itself
-                // and only when this run fetched the whole file. A resumed or handed-off file
-                // spans pauses or arrived in the background: 300 MB fetched by iOS overnight
-                // read "under a second at 3000 MB/s" (iPhone 13, 2026-11-19), so it says nothing.
-                $0.startedAt = stats.resumedBytes == 0 ? now.addingTimeInterval(-stats.seconds) : nil
                 $0.fileName = placed.name
                 $0.folder = placed.folder
                 $0.folderMissed = placed.missed

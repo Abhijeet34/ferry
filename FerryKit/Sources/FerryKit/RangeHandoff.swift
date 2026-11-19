@@ -26,6 +26,9 @@ public final class RangeHandoff: NSObject, URLSessionDownloadDelegate, @unchecke
     private var idleWaiters: [CheckedContinuation<Void, Never>] = []
     private var eventsCompletion: (@Sendable () -> Void)?
     private let onEvent: @Sendable (String) -> Void
+    /// Per download, the end of the time already counted: chunks run side by side, and their
+    /// overlap is counted once. Touched only on the delegate queue.
+    private var countedUntil: [Int64: Date] = [:]
 
     /// - Parameter configuration: `.background(withIdentifier: RangeHandoff.identifier)` in the
     ///   app; tests pass a foreground configuration, since the delegate path is the same.
@@ -184,6 +187,22 @@ public final class RangeHandoff: NSObject, URLSessionDownloadDelegate, @unchecke
             onEvent("handoff-error \(task.taskDescription ?? "?") \(error.localizedDescription)")
         }
         resumeWaitersIfIdle()
+    }
+
+    /// Time this chunk spent fetching, from its first request to its last byte, so a chunk held
+    /// for its start time does not count the wait.
+    public func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+        guard let chunk = task.taskDescription.flatMap(Chunk.init),
+              let start = metrics.transactionMetrics.compactMap(\.fetchStartDate).min(),
+              let end = metrics.transactionMetrics.compactMap(\.responseEndDate).max(), end > start else { return }
+        let from = max(start, countedUntil[chunk.downloadID] ?? start)
+        countedUntil[chunk.downloadID] = max(end, countedUntil[chunk.downloadID] ?? end)
+        guard end > from else { return }
+        do {
+            try store.addActiveSeconds(end.timeIntervalSince(from), for: chunk.downloadID)
+        } catch {
+            onEvent("handoff-active-failed \(chunk) \(error)")
+        }
     }
 
     public func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {

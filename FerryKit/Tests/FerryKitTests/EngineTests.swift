@@ -951,8 +951,10 @@ struct EngineTests {
         // Taken back, it finds every byte on disk and only finalises.
         await engine.takeBack()
         #expect(try await waitFor { try store.download(id)?.state == .completed })
-        // Ferry fetched none of it, so it claims no time or speed for it.
-        #expect(try store.download(id)?.startedAt == nil)
+        // iOS's time fetching it counts, measured from the chunks themselves.
+        let active = try #require(try store.download(id)?.activeSeconds)
+        #expect(active > 0)
+        #expect(active < 30)
         #expect(try Fixtures.sha256(engine.directory.appending(path: "file.bin")) == served.sha256)
     }
 
@@ -963,5 +965,31 @@ struct EngineTests {
         let id = try #require(try store.add(url: "https://example.invalid/a.iso").id)
         let engine = try engine(store, in: dir)
         #expect(try await engine.prepareForLater(id) == nil)
+    }
+
+    // MARK: - Time downloading
+
+    @Test func timeDownloadingLeavesOutAPause() async throws {
+        let dir = try Fixtures.tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var slow = RangeServer.Options()
+        slow.bytesPerSecond = 4 * Self.mib
+        let served = try await serve(size: 8 * Self.mib, in: dir, slow)
+        defer { served.server.stop() }
+        let store = try Store.inMemory()
+        let id = try #require(try store.add(url: served.url.absoluteString).id)
+        let engine = try engine(store, in: dir)
+        let began = Date()
+        await engine.start()
+        try await waitUntil(store, id, hasReceived: Int64(Self.mib))
+        try await engine.halt(id) { $0.state = .paused }
+        // Three seconds paused, which must not count.
+        try await Task.sleep(for: .seconds(3))
+        try await engine.runNow(id) { _ in }
+        #expect(try await waitFor(.seconds(20)) { try store.download(id)?.state == .completed })
+        let wall = Date().timeIntervalSince(began)
+        let active = try #require(try store.download(id)?.activeSeconds)
+        #expect(active > 0.5)
+        #expect(active < wall - 2.5, "counted \(active) s of \(wall) s, the pause included")
     }
 }
