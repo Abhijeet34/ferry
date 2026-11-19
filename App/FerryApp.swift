@@ -209,16 +209,29 @@ enum AppTab: Hashable {
     case queue, finished, search
 }
 
-/// Ferry's own tab bar, a floating glass capsule as Instagram's: the selection is a small pill
-/// that glides between places. The iOS 26 bar swells into a lens under the finger, which no API
-/// turns off, and the owner found it loud (2026-11-19); this glass does not react to touch.
+/// Ferry's own tab bar, a floating glass capsule as Instagram's. The selection is one pill on a
+/// track: a press glides it under the finger, a drag carries it across the places, and lifting
+/// chooses the place it rests on. The iOS 26 bar swells into a lens under the finger, which no
+/// API turns off, and the owner found it loud (2026-11-19); this glass does not react to touch.
 struct TabStrip: View {
     @Binding var tab: AppTab
     let queued: Int
-    @Namespace private var pill
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Under the keyboard, as every tab bar sits; in the safe-area inset it would ride above it.
     @State private var typing = false
+    /// The pill's place on the track, in items: 0 is Queue, 2 is Search, fractions between.
+    @State private var pill: Double = 0
+    /// The item under the finger while it is down.
+    @State private var pressed: Int?
+    @State private var width: CGFloat = 0
+
+    private static let items: [(tab: AppTab, title: String, symbol: String)] = [
+        (.queue, "Queue", "arrow.down.circle"),
+        (.finished, "Finished", "checkmark.circle"),
+        (.search, "Search", "magnifyingglass"),
+    ]
+    private var index: Int { Self.items.firstIndex { $0.tab == tab } ?? 0 }
+    private var settle: Animation? { reduceMotion ? nil : .snappy(duration: 0.26) }
 
     var body: some View {
         bar
@@ -231,10 +244,25 @@ struct TabStrip: View {
 
     private var bar: some View {
         HStack(spacing: 0) {
-            item(.queue, "Queue", symbol: "arrow.down.circle", badge: queued)
-            item(.finished, "Finished", symbol: "checkmark.circle")
-            item(.search, "Search", symbol: "magnifyingglass")
+            ForEach(Self.items.indices, id: \.self) { item($0) }
         }
+        .background(alignment: .leading) {
+            // A tenth of ink reads the same on light and dark glass.
+            Capsule()
+                .fill(Palette.ink.opacity(pressed == nil ? 0.1 : 0.14))
+                .frame(width: width / Double(Self.items.count))
+                .offset(x: pill * width / Double(Self.items.count))
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .contentShape(Capsule())
+        .gesture(track)
+        .onAppear { pill = Double(index) }
+        // A change from elsewhere, such as the Queue's link to Finished.
+        .onChange(of: tab) { _, _ in
+            guard pressed == nil else { return }
+            withAnimation(settle) { pill = Double(index) }
+        }
+        .sensoryFeedback(.selection, trigger: pressed) { old, new in old != nil && new != nil }
         .padding(4)
         .glassEffect(.regular, in: Capsule())
         .frame(maxWidth: 360)
@@ -242,52 +270,68 @@ struct TabStrip: View {
         .padding(.bottom, 2)
     }
 
-    private func item(_ value: AppTab, _ title: String, symbol: String, badge: Int = 0) -> some View {
-        let chosen = tab == value
-        return Button {
-            withAnimation(reduceMotion ? nil : .snappy(duration: 0.28)) { tab = value }
-        } label: {
-            VStack(spacing: 1) {
-                // The magnifier has no filled form; weight alone marks it.
-                Image(systemName: chosen && symbol != "magnifyingglass" ? symbol + ".fill" : symbol)
-                    .font(.system(size: 19, weight: chosen ? .semibold : .regular))
-                    .frame(width: 28, height: 26)
-                    .overlay(alignment: .topTrailing) {
-                        if badge > 0 {
-                            Text("\(badge)")
-                                .font(.system(size: 11, weight: .bold))
-                                .monospacedDigit()
-                                .foregroundStyle(Palette.ground)
-                                .padding(.horizontal, 4)
-                                .frame(minWidth: 17, minHeight: 17)
-                                .background(Palette.ink, in: Capsule())
-                                // A cut ring, so the badge stays apart from the filled glyph.
-                                .padding(1.5)
-                                .background(Palette.raised, in: Capsule())
-                                .offset(x: 10, y: -4)
-                        }
-                    }
-                Text(title)
-                    .font(.legible(.caption2, weight: chosen ? .semibold : .medium))
-                    .lineLimit(1)
-            }
-            .foregroundStyle(chosen ? Palette.ink : Palette.slate)
-            .frame(maxWidth: .infinity, minHeight: 50)
-            .background {
-                if chosen {
-                    // A tenth of ink reads the same on light and dark glass; the fill colour
-                    // vanished on dark glass.
-                    Capsule().fill(Palette.ink.opacity(0.1))
-                        .matchedGeometryEffect(id: "pill", in: pill)
+    private var track: some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { drag in
+                guard width > 0 else { return }
+                let step = width / Double(Self.items.count)
+                let place = min(max(drag.location.x / step - 0.5, 0), Double(Self.items.count - 1))
+                if pressed == nil {
+                    // The first touch glides the pill to the finger; after that it follows it.
+                    withAnimation(settle) { pill = place }
+                } else {
+                    pill = place
                 }
+                pressed = Int(place.rounded())
             }
-            .contentShape(Capsule())
+            .onEnded { _ in
+                let chosen = pressed ?? index
+                pressed = nil
+                // The screen changes at once; only the pill moves, so nothing else animates.
+                tab = Self.items[chosen].tab
+                withAnimation(settle) { pill = Double(chosen) }
+            }
+    }
+
+    private func item(_ i: Int) -> some View {
+        let (value, title, symbol) = Self.items[i]
+        let lit = (pressed ?? index) == i
+        let badge = value == .queue ? queued : 0
+        return VStack(spacing: 1) {
+            // The magnifier has no filled form; weight alone marks it.
+            Image(systemName: lit && symbol != "magnifyingglass" ? symbol + ".fill" : symbol)
+                .font(.system(size: 19, weight: lit ? .semibold : .regular))
+                .frame(width: 28, height: 26)
+                .overlay(alignment: .topTrailing) {
+                    if badge > 0 {
+                        Text("\(badge)")
+                            .font(.system(size: 11, weight: .bold))
+                            .monospacedDigit()
+                            .foregroundStyle(Palette.ground)
+                            .padding(.horizontal, 4)
+                            .frame(minWidth: 17, minHeight: 17)
+                            .background(Palette.ink, in: Capsule())
+                            // A cut ring, so the badge stays apart from the filled glyph.
+                            .padding(1.5)
+                            .background(Palette.raised, in: Capsule())
+                            .offset(x: 10, y: -4)
+                    }
+                }
+            Text(title)
+                .font(.legible(.caption2, weight: lit ? .semibold : .medium))
+                .lineLimit(1)
         }
-        .buttonStyle(.plain)
+        .foregroundStyle(lit ? Palette.ink : Palette.slate)
+        .frame(maxWidth: .infinity, minHeight: 50)
         // The bar is a navigation strip: big text would push it over the rows it serves.
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
         .accessibilityValue(badge > 0 ? "\(badge) to come" : "")
-        .accessibilityAddTraits(chosen ? [.isSelected, .isButton] : .isButton)
+        .accessibilityAddTraits(tab == value ? [.isSelected, .isButton] : .isButton)
+        .accessibilityAction {
+            tab = value
+            pill = Double(i)
+        }
     }
 }

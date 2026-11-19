@@ -123,6 +123,24 @@ final class FerryUITests: XCTestCase {
         shot("detail-finished")
     }
 
+    /// As Instagram's bar: a finger pressed on one place and slid along the bar carries the
+    /// selection with it, and lifting chooses the place it rests on.
+    func testSlidingAlongTheTabBarChoosesWhereTheFingerLifts() {
+        launch()
+        let queue = app.buttons["Queue"].firstMatch
+        let finished = app.buttons["Finished"].firstMatch
+        let search = app.buttons["Search"].firstMatch
+        queue.press(forDuration: 0.2, thenDragTo: search)
+        XCTAssertTrue(app.searchFields.firstMatch.waitForExistence(timeout: 5), "lifting on Search did not open it")
+        XCTAssertTrue(search.isSelected)
+        search.press(forDuration: 0.2, thenDragTo: finished)
+        XCTAssertTrue(app.staticTexts["Earlier"].waitForExistence(timeout: 5) || app.staticTexts["Today"].waitForExistence(timeout: 5), "lifting on Finished did not open it")
+        XCTAssertTrue(finished.isSelected)
+        XCTAssertFalse(search.isSelected)
+        queue.tap()
+        XCTAssertTrue(queue.isSelected, "a plain tap no longer chooses")
+    }
+
     func testSearchListsFiltersThenFindsByName() {
         launch()
         tab("Search")
