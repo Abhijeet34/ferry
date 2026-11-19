@@ -408,7 +408,11 @@ final class BackgroundRunner {
         case 1: title = waiting[0].displayName
         default: title = "\(waiting.count) downloads"
         }
-        let subtitle = total > 0 ? "\(Format.bytes(received)) of \(Format.bytes(total))" : "Downloading"
+        // A total only when every size is known, as in Up next: "37 MB of 6.2 GB" across four
+        // downloads named one file's size (iPhone 13, 2026-11-19).
+        let sized = waiting.allSatisfy { ($0.totalBytes ?? 0) > 0 }
+        let subtitle = sized && total > 0 ? "\(Format.bytes(received)) of \(Format.bytes(total))"
+            : received > 0 ? "\(Format.bytes(received)) so far" : "Starting"
         return (title, subtitle)
     }
 
