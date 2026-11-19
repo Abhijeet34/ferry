@@ -60,6 +60,8 @@ public actor DownloadEngine {
     private let onEvent: @Sendable (String) -> Void
     /// One task per running download, and its transfer once the probe has set it up.
     private var runs: [Int64: Task<Void, Never>] = [:]
+    /// Running downloads in the order they started, for choosing who gives up a slot.
+    private var started: [Int64] = []
     private var transfers: [Int64: SegmentedDownload] = [:]
     /// Being stopped on their own (Pause, Remove): not started again until the change is saved.
     private var halting: Set<Int64> = []
@@ -183,6 +185,24 @@ public actor DownloadEngine {
         if let update { try store.update(id, update) }
     }
 
+    /// Resume means now: the download runs at once, and when every slot is taken the one that
+    /// started last gives up its slot, keeping its bytes, and waits first in Up next. Resuming
+    /// otherwise left it behind whatever took its slot when it was paused (found on the phone,
+    /// 2026-11-19).
+    public func runNow(_ id: Int64, update: @escaping @Sendable (inout DownloadRecord) -> Void) async throws {
+        try store.update(id) {
+            update(&$0)
+            // `active` with no run is what nextRunnable takes first.
+            $0.state = .active
+        }
+        guard online, runs[id] == nil else { return }
+        if runs.count >= max(1, options.downloadsAtOnce()), let youngest = started.last(where: { $0 != id }) {
+            try await halt(youngest) { $0.state = .queued }
+        } else {
+            start()
+        }
+    }
+
     /// The downloads running now, for a hand-off when the app loses time.
     public var runningIDs: [Int64] { Array(runs.keys) }
 
@@ -190,6 +210,7 @@ public actor DownloadEngine {
         guard online, !stopping else { return }
         let limit = max(1, options.downloadsAtOnce())
         while runs.count < limit, let next = nextRunnable(), let id = next.id {
+            started.append(id)
             runs[id] = Task { await self.run(next); self.ended(id) }
         }
         settleIfIdle()
@@ -197,6 +218,7 @@ public actor DownloadEngine {
 
     private func ended(_ id: Int64) {
         runs[id] = nil
+        started.removeAll { $0 == id }
         fill()
         settleIfIdle()
     }

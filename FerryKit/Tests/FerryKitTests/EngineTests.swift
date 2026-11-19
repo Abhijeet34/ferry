@@ -146,12 +146,13 @@ struct EngineTests {
         #expect(try Fixtures.sha256(engine.directory.appending(path: visibleFiles(engine)[0])) == served.sha256)
     }
 
-    /// A limit set while every connection is asking for its whole range slows the download
-    /// within two seconds, holds the rate after that, and the file still arrives intact.
+    /// A limit set while every connection is asking for its whole range slows the download at
+    /// once, holds the rate once the bytes already on their way are paid for, and the file
+    /// still arrives intact.
     @Test func aLimitSetMidDownloadAppliesAtOnceOverAllItsConnections() async throws {
         let dir = try Fixtures.tempDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let served = try await serve(size: 48 * Self.mib, in: dir)
+        let served = try await serve(size: 128 * Self.mib, in: dir)
         defer { served.server.stop() }
         let store = try Store.inMemory()
         _ = try store.add(url: served.url.absoluteString)
@@ -162,10 +163,15 @@ struct EngineTests {
         while received.withLock({ $0 }) < 8 * Int64(Self.mib) { try await Task.sleep(for: .milliseconds(5)) }
         let rate = Int64(4 * Self.mib)
         limit.withLock { $0 = rate }
-        try await Task.sleep(for: .seconds(2))
+        // What was already on its way when the limit came is paid back first, up to three
+        // seconds' worth; the claim is the rate after that.
+        try await Task.sleep(for: .seconds(4))
         let from = received.withLock { $0 }
         try await Task.sleep(for: .seconds(4))
         let measured = Double(received.withLock { $0 } - from) / 4
+        // Still downloading through the window, or a finish inside it reads as a low rate.
+        #expect(await engine.runningIDs.count == 1, "the download finished inside the measured window")
+        limit.withLock { $0 = nil }
         await engine.idle()
 
         #expect(abs(measured - Double(rate)) / Double(rate) < 0.1, "measured \(Int(measured)) B/s against \(rate)")
@@ -184,6 +190,26 @@ struct EngineTests {
         let measured = await rate(of: engine, bytes: 8 * Self.mib)
 
         #expect(abs(measured - Double(limit)) / Double(limit) < 0.1, "measured \(Int(measured)) B/s against \(limit)")
+        #expect(try store.downloads().allSatisfy { $0.state == .completed })
+    }
+
+    @Test func resumingRunsAtOnceAndTheNewestGivesUpItsSlot() async throws {
+        let dir = try Fixtures.tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let served = [try await serve(size: 2 * Self.mib, in: dir, name: "a", slow()),
+                      try await serve(size: 2 * Self.mib, in: dir, name: "b", slow())]
+        defer { served.forEach { $0.server.stop() } }
+        let store = try Store.inMemory()
+        let ids = try served.map { try #require(try store.add(url: $0.url.absoluteString).id) }
+        let engine = try engine(store, in: dir, atOnce: { 1 })
+        await engine.start()
+        try await Task.sleep(for: .milliseconds(200))
+        try await engine.halt(ids[0]) { $0.state = .paused }
+        #expect(await engine.runningIDs == [ids[1]], "the paused slot did not go to the next")
+        try await engine.runNow(ids[0]) { _ in }
+        #expect(await engine.runningIDs == [ids[0]], "resuming did not run the download at once")
+        #expect(try store.download(ids[1])?.state == .queued, "the one that gave up its slot is not waiting")
+        await engine.idle()
         #expect(try store.downloads().allSatisfy { $0.state == .completed })
     }
 
