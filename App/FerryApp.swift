@@ -199,10 +199,9 @@ struct SelectableList<Content: View>: View {
         // selection fills the detail column from any list.
         List(selection: picks != nil ? .constant(nil) : pushed && width == .compact ? nil : selection) { content }
             .tint(Palette.selected)
-            // A calm, even backing under the tab bar, as Instagram keeps its bar: with the soft
-            // edge, rows refracted through the glass in big ripples as they scrolled (owner,
-            // 2026-11-19).
-            .scrollEdgeEffectStyle(.hard, for: .bottom)
+            // Rows fade softly under the floating bar; the hard edge drew a full-width band
+            // that read as a bar of its own (owner, 2026-11-19).
+            .scrollEdgeEffectStyle(.soft, for: .bottom)
     }
 }
 
@@ -210,13 +209,14 @@ enum AppTab: Hashable {
     case queue, finished, search
 }
 
-/// Ferry's own tab bar, flat and quiet as Instagram's: the iOS 26 bar is a glass lens that
-/// swells and refracts under the finger, which no API turns off, and the owner found it loud
-/// (2026-11-19). The chosen place is ink and filled; the others are slate outlines.
+/// Ferry's own tab bar, a floating glass capsule as Instagram's: the selection is a small pill
+/// that glides between places. The iOS 26 bar swells into a lens under the finger, which no API
+/// turns off, and the owner found it loud (2026-11-19); this glass does not react to touch.
 struct TabStrip: View {
     @Binding var tab: AppTab
     let queued: Int
-    @Environment(\.displayScale) private var scale
+    @Namespace private var pill
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Under the keyboard, as every tab bar sits; in the safe-area inset it would ride above it.
     @State private var typing = false
 
@@ -235,21 +235,23 @@ struct TabStrip: View {
             item(.finished, "Finished", symbol: "checkmark.circle")
             item(.search, "Search", symbol: "magnifyingglass")
         }
-        .padding(.top, 4)
-        .background(Palette.ground)
-        .overlay(alignment: .top) {
-            Rectangle().fill(Palette.rule).frame(height: 1 / scale)
-        }
+        .padding(4)
+        .glassEffect(.regular, in: Capsule())
+        .frame(maxWidth: 360)
+        .padding(.horizontal, 24)
+        .padding(.bottom, 2)
     }
 
     private func item(_ value: AppTab, _ title: String, symbol: String, badge: Int = 0) -> some View {
         let chosen = tab == value
-        return Button { tab = value } label: {
-            VStack(spacing: 2) {
+        return Button {
+            withAnimation(reduceMotion ? nil : .snappy(duration: 0.28)) { tab = value }
+        } label: {
+            VStack(spacing: 1) {
                 // The magnifier has no filled form; weight alone marks it.
                 Image(systemName: chosen && symbol != "magnifyingglass" ? symbol + ".fill" : symbol)
-                    .font(.system(size: 21, weight: chosen ? .semibold : .regular))
-                    .frame(width: 30, height: 28)
+                    .font(.system(size: 19, weight: chosen ? .semibold : .regular))
+                    .frame(width: 28, height: 26)
                     .overlay(alignment: .topTrailing) {
                         if badge > 0 {
                             Text("\(badge)")
@@ -259,8 +261,10 @@ struct TabStrip: View {
                                 .padding(.horizontal, 4)
                                 .frame(minWidth: 17, minHeight: 17)
                                 .background(Palette.ink, in: Capsule())
-                                .overlay(Capsule().stroke(Palette.ground, lineWidth: 2))
-                                .offset(x: 9, y: -3)
+                                // A cut ring, so the badge stays apart from the filled glyph.
+                                .padding(1.5)
+                                .background(Palette.raised, in: Capsule())
+                                .offset(x: 10, y: -4)
                         }
                     }
                 Text(title)
@@ -269,7 +273,15 @@ struct TabStrip: View {
             }
             .foregroundStyle(chosen ? Palette.ink : Palette.slate)
             .frame(maxWidth: .infinity, minHeight: 50)
-            .contentShape(Rectangle())
+            .background {
+                if chosen {
+                    // A tenth of ink reads the same on light and dark glass; the fill colour
+                    // vanished on dark glass.
+                    Capsule().fill(Palette.ink.opacity(0.1))
+                        .matchedGeometryEffect(id: "pill", in: pill)
+                }
+            }
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         // The bar is a navigation strip: big text would push it over the rows it serves.
