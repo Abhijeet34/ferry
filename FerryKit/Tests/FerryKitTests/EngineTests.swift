@@ -21,7 +21,7 @@ struct EngineTests {
         return Served(server: server, url: try await server.start(), sha256: try Fixtures.sha256(source))
     }
 
-    private func engine(_ store: Store, in dir: URL, retryDelays: [Duration]? = nil, onProgress: @escaping @Sendable (DownloadEngine.Progress) -> Void = { _ in }, freeSpace: (@Sendable (URL) -> Int64?)? = nil, saveTarget: (@Sendable () -> DownloadEngine.SaveTarget)? = nil) throws -> DownloadEngine {
+    private func engine(_ store: Store, in dir: URL, retryDelays: [Duration]? = nil, onProgress: @escaping @Sendable (DownloadEngine.Progress) -> Void = { _ in }, freeSpace: (@Sendable (URL) -> Int64?)? = nil, saveTarget: (@Sendable () -> DownloadEngine.SaveTarget)? = nil, atOnce: (@Sendable () -> Int)? = nil) throws -> DownloadEngine {
         let downloads = dir.appendingPathComponent("Downloads")
         try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
         var options = DownloadEngine.Options()
@@ -31,12 +31,94 @@ struct EngineTests {
         if let retryDelays { options.retryDelays = retryDelays }
         if let freeSpace { options.freeSpace = freeSpace }
         if let saveTarget { options.saveTarget = saveTarget }
+        if let atOnce { options.downloadsAtOnce = atOnce }
         return DownloadEngine(store: store, directory: downloads, partials: dir.appendingPathComponent("Partials"), options: options, onProgress: onProgress)
     }
 
     private func visibleFiles(_ engine: DownloadEngine) throws -> [String] {
         // Hidden names count too: nothing unfinished may sit in the visible folder under any name.
         try FileManager.default.contentsOfDirectory(atPath: engine.directory.path).filter { $0 != ".DS_Store" }.sorted()
+    }
+
+    /// Samples how many downloads run together until the engine is idle.
+    private func mostAtOnce(_ engine: DownloadEngine) async -> Int {
+        var most = 0
+        while true {
+            let running = await engine.runningIDs.count
+            most = max(most, running)
+            if running == 0 { return most }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    private func slow() -> RangeServer.Options {
+        var options = RangeServer.Options()
+        options.bytesPerSecond = 2 * Self.mib
+        return options
+    }
+
+    @Test func noMoreDownloadsRunTogetherThanTheLimitAndAllFinishIntact() async throws {
+        let dir = try Fixtures.tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let served = [try await serve(size: Self.mib, in: dir, name: "a", slow()),
+                      try await serve(size: Self.mib, in: dir, name: "b", slow()),
+                      try await serve(size: Self.mib, in: dir, name: "c", slow())]
+        defer { served.forEach { $0.server.stop() } }
+        let store = try Store.inMemory()
+        for each in served { _ = try store.add(url: each.url.absoluteString) }
+        let engine = try engine(store, in: dir, atOnce: { 2 })
+        await engine.start()
+        let most = await mostAtOnce(engine)
+        await engine.idle()
+
+        #expect(most == 2)
+        #expect(try store.downloads().allSatisfy { $0.state == .completed })
+        let hashes = try Set(visibleFiles(engine).map { try Fixtures.sha256(engine.directory.appending(path: $0)) })
+        #expect(hashes == Set(served.map(\.sha256)))
+    }
+
+    @Test func aRaisedLimitStartsWaitingDownloadsWithoutARestart() async throws {
+        let dir = try Fixtures.tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let served = [try await serve(size: 2 * Self.mib, in: dir, name: "a", slow()),
+                      try await serve(size: 2 * Self.mib, in: dir, name: "b", slow()),
+                      try await serve(size: 2 * Self.mib, in: dir, name: "c", slow())]
+        defer { served.forEach { $0.server.stop() } }
+        let store = try Store.inMemory()
+        for each in served { _ = try store.add(url: each.url.absoluteString) }
+        let limit = Mutex(1)
+        let engine = try engine(store, in: dir, atOnce: { limit.withLock { $0 } })
+        await engine.start()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(await engine.runningIDs.count == 1)
+        limit.withLock { $0 = 3 }
+        await engine.start()
+        #expect(await engine.runningIDs.count == 3)
+        await engine.idle()
+        #expect(try store.downloads().allSatisfy { $0.state == .completed })
+    }
+
+    @Test func haltingOneLeavesTheOthersRunningAndGivesItsSlotToTheNext() async throws {
+        let dir = try Fixtures.tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let served = [try await serve(size: 2 * Self.mib, in: dir, name: "a", slow()),
+                      try await serve(size: Self.mib, in: dir, name: "b", slow()),
+                      try await serve(size: Self.mib, in: dir, name: "c", slow())]
+        defer { served.forEach { $0.server.stop() } }
+        let store = try Store.inMemory()
+        let ids = try served.map { try #require(try store.add(url: $0.url.absoluteString).id) }
+        let engine = try engine(store, in: dir, atOnce: { 2 })
+        await engine.start()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(Set(await engine.runningIDs) == [ids[0], ids[1]])
+        try await engine.halt(ids[0]) { $0.state = .paused }
+        #expect(Set(await engine.runningIDs) == [ids[1], ids[2]], "the paused slot did not go to the next download")
+        await engine.idle()
+
+        let records = try store.downloads()
+        #expect(records.first { $0.id == ids[0] }?.state == .paused, "the halted download was started again")
+        #expect(records.filter { $0.id != ids[0] }.allSatisfy { $0.state == .completed })
+        #expect(try store.checkpoint(for: ids[0]) != nil, "the halted download lost what it had")
     }
 
     @Test func theQueueRunsByPriorityAndNamesFilesFromTheServer() async throws {

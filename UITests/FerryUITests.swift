@@ -24,7 +24,7 @@ final class FerryUITests: XCTestCase {
             "/big/Archive-Photos-2025.zip?mb=900",
             "/big/SF-Symbols-8.dmg?mb=210",
         ].map { "\"\(server)\($0)\"" }
-        app.launchArguments = ["-ferryReset", "YES", "-ferryAdd", "(\(links.joined(separator: ",")))", "-removeChoice", "ask", "-saveFolderAsked", "YES"]
+        app.launchArguments = ["-ferryReset", "YES", "-ferryAdd", "(\(links.joined(separator: ",")))", "-removeChoice", "ask", "-saveFolderAsked", "YES", "-downloadsAtOnce", "1"]
     }
 
     private func launch(_ extra: [String] = []) {
@@ -142,6 +142,27 @@ final class FerryUITests: XCTestCase {
     }
 
     /// With nothing in Ferry, Search shows its empty state and no heading over an empty list.
+    /// Downloads at once: three run together by default and the fourth waits; raising it to
+    /// four in Settings starts the fourth at once (PLAN.md, Settings table).
+    func testDownloadsAtOnceStartsMoreTogether() {
+        if let flag = app.launchArguments.firstIndex(of: "-downloadsAtOnce") {
+            app.launchArguments.removeSubrange(flag...flag + 1)
+        }
+        launch()
+        let moving = { [app] (size: String) in app!.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "of \(size)")).firstMatch }
+        XCTAssertTrue(moving("3.1 GB").waitForExistence(timeout: 20), "Xcode is not downloading beside Ubuntu")
+        XCTAssertTrue(moving("420 MB").waitForExistence(timeout: 20), "Blender is not downloading beside them")
+        XCTAssertFalse(moving("900 MB").exists, "a fourth started past the limit")
+        shot("three-at-once")
+        app.buttons["Settings"].firstMatch.tap()
+        let stepper = app.steppers.firstMatch
+        XCTAssertTrue(stepper.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Downloads at once"].exists)
+        stepper.buttons["Increment"].tap()
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(reveal(moving("900 MB")), "raising the limit did not start the fourth")
+    }
+
     func testSearchWithNothingInFerryShowsNoFilterHeading() {
         app.launchArguments = ["-ferryReset", "YES", "-saveFolderAsked", "YES"]
         app.launch()
@@ -430,7 +451,7 @@ final class FerryUITests: XCTestCase {
     }
 
     func testAChecksumMismatchOffersDownloadAgainAndKeepAnywayBehindAConfirmation() {
-        app.launchArguments = ["-ferryReset", "YES", "-ferryAddMismatch", "\(server)/small/Disk-Image.dmg?mb=3", "-removeChoice", "ask", "-saveFolderAsked", "YES"]
+        app.launchArguments = ["-ferryReset", "YES", "-ferryAddMismatch", "\(server)/small/Disk-Image.dmg?mb=3", "-removeChoice", "ask", "-saveFolderAsked", "YES", "-downloadsAtOnce", "1"]
         app.launch()
         let row = app.staticTexts["Disk-Image.dmg"]
         XCTAssertTrue(row.waitForExistence(timeout: 20))
@@ -457,7 +478,7 @@ final class FerryUITests: XCTestCase {
     func testAServerThatIsDownWaitsInUpNextInsteadOfFailing() {
         // Nothing listens on this port, so every connection is refused, as with a server that is down.
         let down = "http://127.0.0.1:8799"
-        app.launchArguments = ["-ferryReset", "YES", "-ferryAdd", "(\"\(down)/a/Backup-1.zip\",\"\(down)/a/Backup-2.zip\")", "-removeChoice", "ask", "-saveFolderAsked", "YES"]
+        app.launchArguments = ["-ferryReset", "YES", "-ferryAdd", "(\"\(down)/a/Backup-1.zip\",\"\(down)/a/Backup-2.zip\")", "-removeChoice", "ask", "-saveFolderAsked", "YES", "-downloadsAtOnce", "1"]
         app.launch()
         XCTAssertTrue(app.staticTexts["Backup-1.zip"].waitForExistence(timeout: 20))
         let waiting = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Server not answering'")).firstMatch
@@ -469,7 +490,7 @@ final class FerryUITests: XCTestCase {
 
     func testAFileTooBigForTheDiskStopsAndSaysHowMuchRoomItNeeds() {
         // The disk reports 1 MB free, so the 420 MB file stops before any of it is fetched.
-        app.launchArguments = ["-ferryReset", "YES", "-ferryFreeSpace", "1000000", "-ferryAdd", "(\"\(server)/big/Blender-5.2-macos.dmg?mb=420\")", "-removeChoice", "ask", "-saveFolderAsked", "YES"]
+        app.launchArguments = ["-ferryReset", "YES", "-ferryFreeSpace", "1000000", "-ferryAdd", "(\"\(server)/big/Blender-5.2-macos.dmg?mb=420\")", "-removeChoice", "ask", "-saveFolderAsked", "YES", "-downloadsAtOnce", "1"]
         app.launch()
         XCTAssertTrue(app.staticTexts["Needs attention"].waitForExistence(timeout: 20), "a file too big for the disk did not stop")
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Needs ' AND label ENDSWITH ' more space'")).firstMatch.exists)

@@ -23,7 +23,7 @@ final class FerryTourTests: XCTestCase {
         for appearance in [XCUIDevice.Appearance.light, .dark] {
             XCUIDevice.shared.appearance = appearance
             let mode = appearance == .light ? "light" : "dark"
-            app.launchArguments = ["-ferryReset", "YES", "-ferryAdd", "(\(links.joined(separator: ",")))", "-ferrySeedFinished", "40", "-removeChoice", "ask", "-saveFolderAsked", "YES"]
+            app.launchArguments = ["-ferryReset", "YES", "-ferryAdd", "(\(links.joined(separator: ",")))", "-ferrySeedFinished", "40", "-removeChoice", "ask", "-saveFolderAsked", "YES", "-downloadsAtOnce", "1"]
             app.launch()
             XCTAssertTrue(app.staticTexts["ubuntu-26.04-desktop-arm64.iso"].waitForExistence(timeout: 20))
             sleep(3)

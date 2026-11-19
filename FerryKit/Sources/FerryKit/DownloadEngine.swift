@@ -1,7 +1,7 @@
 import Foundation
 
-/// Runs the store's HTTP downloads one at a time, highest priority first, until the queue is
-/// empty or `stop()` is called. Each download is written to `<id>` inside `partials`, a private
+/// Runs the store's HTTP downloads, highest priority first and up to `downloadsAtOnce` together,
+/// until the queue is empty or `stop()` is called. Each download is written to `<id>` inside `partials`, a private
 /// folder outside `directory`, and moved into `directory` under its probed, sanitized name only
 /// once it is complete and, when a SHA-256 was supplied, matches it. Files and other apps never
 /// see a half-written or unverified file.
@@ -31,6 +31,10 @@ public actor DownloadEngine {
         /// Where a finished file goes, asked each time one finishes so a change applies at once.
         public var saveTarget: @Sendable () -> SaveTarget = { .ferry }
 
+        /// How many downloads run together, asked each time a slot frees or `start()` is called,
+        /// so a change applies without a restart. Below 1 counts as 1.
+        public var downloadsAtOnce: @Sendable () -> Int = { 1 }
+
         public init() {}
     }
 
@@ -51,8 +55,12 @@ public actor DownloadEngine {
     private let options: Options
     private let onProgress: @Sendable (Progress) -> Void
     private let onEvent: @Sendable (String) -> Void
-    private var current: SegmentedDownload?
-    private var loop: Task<Void, Never>?
+    /// One task per running download, and its transfer once the probe has set it up.
+    private var runs: [Int64: Task<Void, Never>] = [:]
+    private var transfers: [Int64: SegmentedDownload] = [:]
+    /// Being stopped on their own (Pause, Remove): not started again until the change is saved.
+    private var halting: Set<Int64> = []
+    private var idleWaiters: [CheckedContinuation<Void, Never>] = []
     private var stopping = false
     private var online = true
     /// Starts the queue again when the earliest retry wait ends.
@@ -96,7 +104,7 @@ public actor DownloadEngine {
     /// Download again after a checksum mismatch: the unverified file and its checkpoint are
     /// deleted, so the next run fetches every byte instead of re-checking the same ones.
     public func downloadAgain(_ id: Int64) async throws {
-        if runningID == id { await stop() }
+        try await halt(id)
         try removePartial(id)
         try store.replaceSegments([], for: id)
         try store.update(id) {
@@ -134,52 +142,66 @@ public actor DownloadEngine {
         }
     }
 
-    /// Starts working through the queue unless it already is; returns at once.
+    /// Starts downloads until the limit is reached or nothing is runnable; returns at once.
+    /// Called again while running, it fills any slot a raised limit opened.
     public func start() {
         guard online else { return }
-        guard loop == nil else {
-            // A start while a stop is still winding the loop down (Pause, Remove, the network
-            // dropping and returning) runs once that loop ends instead of being lost.
-            if stopping { startAfterStop = true }
-            return
-        }
         stopping = false
-        loop = Task { await self.drain() }
+        fill()
     }
 
-    private var startAfterStop = false
-
-    /// Waits until the queue is empty or the engine was stopped.
+    /// Waits until nothing is running: the queue is empty, waiting on retries, or stopped.
     public func idle() async {
-        await loop?.value
+        guard !runs.isEmpty else { return }
+        await withCheckedContinuation { idleWaiters.append($0) }
     }
 
-    /// Cancels the running download after its last checkpoint is saved, and leaves it queued.
+    /// Cancels every running download after its last checkpoint is saved, and leaves each queued.
     public func stop() async {
         stopping = true
-        startAfterStop = false
         wake?.cancel()
         wake = nil
-        current?.cancel()
-        await loop?.value
+        for transfer in transfers.values { transfer.cancel() }
+        for run in Array(runs.values) { await run.value }
     }
 
-    /// The download the engine is running, if any, for a hand-off when the app loses time.
-    public private(set) var runningID: Int64?
-
-    private func drain() async {
+    /// Stops one download, leaves the others running, and applies `update` before anything can
+    /// start it again; a download that is not running is only updated.
+    public func halt(_ id: Int64, update: (@Sendable (inout DownloadRecord) -> Void)? = nil) async throws {
+        halting.insert(id)
         defer {
-            loop = nil
-            runningID = nil
-            if startAfterStop {
-                startAfterStop = false
-                start()
-            }
+            halting.remove(id)
+            if !stopping { fill() }
         }
-        while !stopping, let next = nextRunnable() {
-            await run(next)
+        transfers[id]?.cancel()
+        await runs[id]?.value
+        if let update { try store.update(id, update) }
+    }
+
+    /// The downloads running now, for a hand-off when the app loses time.
+    public var runningIDs: [Int64] { Array(runs.keys) }
+
+    private func fill() {
+        guard online, !stopping else { return }
+        let limit = max(1, options.downloadsAtOnce())
+        while runs.count < limit, let next = nextRunnable(), let id = next.id {
+            runs[id] = Task { await self.run(next); self.ended(id) }
         }
+        settleIfIdle()
+    }
+
+    private func ended(_ id: Int64) {
+        runs[id] = nil
+        fill()
+        settleIfIdle()
+    }
+
+    private func settleIfIdle() {
+        guard runs.isEmpty else { return }
         if !stopping { scheduleWake() }
+        let waiters = idleWaiters
+        idleWaiters = []
+        for waiter in waiters { waiter.resume() }
     }
 
     /// Whether the device has a route; while it has none the queue holds instead of failing.
@@ -238,13 +260,13 @@ public actor DownloadEngine {
         // A download left `active` was interrupted by a kill or an expiry; it resumes first.
         let now = Date()
         // Only unfinished rows, through the state index: Finished can hold tens of thousands.
-        let all = ((try? store.unfinished()) ?? []).filter { $0.retryAt.map { $0 <= now } ?? true }
+        let busy = Set(runs.keys).union(halting)
+        let all = ((try? store.unfinished()) ?? []).filter { ($0.retryAt.map { $0 <= now } ?? true) && !busy.contains($0.id ?? -1) }
         return all.first { $0.kind == .http && $0.state == .active } ?? all.first { $0.kind == .http && $0.state == .queued }
     }
 
     private func run(_ record: DownloadRecord) async {
         guard let id = record.id, let url = URL(string: record.url) else { return }
-        runningID = id
         do {
             try store.update(id) {
                 $0.state = .active
@@ -303,10 +325,10 @@ public actor DownloadEngine {
                     }
                 }
             )
-            current = download
-            if stopping { download.cancel() }
+            transfers[id] = download
+            defer { transfers[id] = nil }
+            if stopping || halting.contains(id) { download.cancel() }
             let stats = try await download.run()
-            current = nil
             let placed = try place(partialFile(for: id), preferred: fileName ?? FileName.fallback)
             try store.replaceSegments([], for: id)
             try store.update(id) {
@@ -323,11 +345,9 @@ public actor DownloadEngine {
         } catch where !online || error is CancellationError {
             // Stopped, or cut off by the route going away, which can surface as a URL error
             // rather than a cancellation: neither is the download's fault, so no retry is spent.
-            current = nil
             let state: DownloadRecord.State = online ? .queued : .active
             try? store.update(id) { $0.state = state }
         } catch {
-            current = nil
             let delays = options.retryDelays
             let tries = ((try? store.download(id))?.autoRetries ?? 0) + 1
             let waits = Self.mayPass(error) && tries <= delays.count

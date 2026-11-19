@@ -430,6 +430,7 @@ struct SettingsSheet: View {
     let model: AppModel
     @Environment(\.dismiss) private var dismiss
     @AppStorage("removeChoice") private var removeChoice = RemoveChoice.ask
+    @AppStorage(DownloadsAtOnce.key) private var atOnce = DownloadsAtOnce.standard
 
     var body: some View {
         NavigationStack {
@@ -439,8 +440,19 @@ struct SettingsSheet: View {
                         .listRowBackground(Color.clear)
                         .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
                 }
-                Section("Downloads") {
+                Section {
                     SaveFolderRow()
+                    Stepper(value: $atOnce, in: DownloadsAtOnce.range) {
+                        LabeledContent("Downloads at once") {
+                            Text("\(atOnce)").monospacedDigit().foregroundStyle(Palette.ink)
+                        }
+                    }
+                    .font(.legible(.subheadline))
+                    .onChange(of: atOnce) { model.downloadsAtOnceChanged() }
+                } header: {
+                    Text("Downloads")
+                } footer: {
+                    Text("The rest wait in Up next. Lowering it lets running downloads finish first.")
                 }
                 .card()
                 Section("Removing") {

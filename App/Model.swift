@@ -195,17 +195,18 @@ final class AppModel {
         defer { signposter.endInterval("tick", interval) }
         let now = (clock.now - started) / .seconds(1)
         online = runner?.online ?? true
-        let live = runner?.liveProgress()
-        if let live, let checked = live.checkedBytes, let total = live.totalBytes, total > 0 {
-            checking = [live.downloadID: Int(checked * 100 / total)]
-        } else {
-            checking = [:]
+        let live = runner?.liveProgress() ?? []
+        var checks: [Int64: Int] = [:]
+        for progress in live {
+            if let checked = progress.checkedBytes, let total = progress.totalBytes, total > 0 {
+                checks[progress.downloadID] = Int(checked * 100 / total)
+            } else if progress.checkedBytes == nil {
+                var meter = meters[progress.downloadID] ?? LiveMeter()
+                meter.record(received: progress.receivedBytes, total: progress.totalBytes, at: now)
+                meters[progress.downloadID] = meter
+            }
         }
-        if let live, live.checkedBytes == nil {
-            var meter = meters[live.downloadID] ?? LiveMeter()
-            meter.record(received: live.receivedBytes, total: live.totalBytes, at: now)
-            meters[live.downloadID] = meter
-        }
+        checking = checks
         // Finished changes only when a download leaves the queue, so the beat re-reads it then.
         let before = Set(queue.compactMap(\.id))
         refresh(finishedToo: false)
@@ -243,11 +244,11 @@ final class AppModel {
     }
 
     func pause(_ id: Int64) {
-        change(id, stopping: true) { $0.state = .paused }
+        change(id) { $0.state = .paused }
     }
 
     func resume(_ id: Int64) {
-        change(id, stopping: false) {
+        change(id) {
             $0.state = .queued
             $0.retryAt = nil
             $0.autoRetries = 0
@@ -305,7 +306,7 @@ final class AppModel {
     }
 
     func retry(_ id: Int64) {
-        change(id, stopping: false) {
+        change(id) {
             $0.state = .queued
             $0.lastError = nil
             $0.retryAt = nil
@@ -330,7 +331,7 @@ final class AppModel {
             self?.commitPendingRemoval()
         }
         pendingRemoval = PendingRemoval(records: records, deleteFile: deleteFile, running: running, task: task)
-        if let running { change(running, stopping: true) { $0.state = .paused } }
+        if let running { change(running) { $0.state = .paused } }
         refresh()
     }
 
@@ -368,20 +369,23 @@ final class AppModel {
         refresh()
     }
 
-    /// The engine runs one download at a time, so changing the running one means stopping the
-    /// queue, recording the change, and starting the queue again.
-    private func change(_ id: Int64, stopping: Bool, _ update: @escaping (inout DownloadRecord) -> Void) {
-        guard let store, let runner else { return }
+    /// Stops only this download if it is running, records the change before anything can start
+    /// it again, and lets the queue fill the slot; the other downloads carry on.
+    private func change(_ id: Int64, _ update: @escaping @Sendable (inout DownloadRecord) -> Void) {
+        guard let runner else { return }
         Task {
-            let running = await runner.engine.runningID
-            if running == id { await runner.engine.stop() }
             do {
-                try store.update(id, update)
+                try await runner.engine.halt(id, update: update)
             } catch {
                 notice = "Ferry could not change the download. \(error.localizedDescription)"
             }
             refresh()
             runner.start()
         }
+    }
+
+    /// A raised limit starts waiting downloads at once; a lowered one lets running ones finish.
+    func downloadsAtOnceChanged() {
+        runner?.start()
     }
 }

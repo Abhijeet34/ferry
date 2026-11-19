@@ -54,6 +54,7 @@ final class BackgroundRunner {
         let logRelay = LogRelay()
         var options = DownloadEngine.Options()
         options.saveTarget = { SaveFolder.target() }
+        options.downloadsAtOnce = { DownloadsAtOnce.value }
         // `-ferryFreeSpace N` pretends the disk has N bytes free, for the space-wait UI test.
         if let free = UserDefaults.standard.object(forKey: "ferryFreeSpace") as? Int64 ?? (UserDefaults.standard.string(forKey: "ferryFreeSpace")).flatMap(Int64.init) {
             options.freeSpace = { _ in free }
@@ -73,8 +74,8 @@ final class BackgroundRunner {
         Task { await sample() }
     }
 
-    /// The running download's freshest byte count, newer than the store's last checkpoint.
-    func liveProgress() -> DownloadEngine.Progress? {
+    /// Each running download's freshest byte count, newer than the store's last checkpoint.
+    func liveProgress() -> [DownloadEngine.Progress] {
         latest.get()
     }
 
@@ -192,6 +193,7 @@ final class BackgroundRunner {
         UserDefaults.standard.removeObject(forKey: SaveFolder.bookmarkKey)
         UserDefaults.standard.removeObject(forKey: SaveFolder.askedKey)
         UserDefaults.standard.removeObject(forKey: Clipboard.offeredKey)
+        UserDefaults.standard.removeObject(forKey: DownloadsAtOnce.key)
         for record in (try? store.downloads()) ?? [] {
             guard let id = record.id else { continue }
             // Best effort: a file that is already gone is the state we want.
@@ -262,13 +264,14 @@ final class BackgroundRunner {
     private func expire() {
         note("continued-expired")
         Task {
-            let running = await engine.runningID
+            let running = await engine.runningIDs
             await engine.stop()
-            if let running, let record = try? store.download(running), let url = URL(string: record.url) {
+            for id in running {
+                guard let record = try? store.download(id), let url = URL(string: record.url) else { continue }
                 do {
-                    if try handoff.handOff(downloadID: running, url: url) > 0 { handedOff = true }
+                    if try handoff.handOff(downloadID: id, url: url) > 0 { handedOff = true }
                 } catch {
-                    note("handoff-failed \(error)")
+                    note("handoff-failed id=\(id) \(error)")
                 }
             }
             // iOS shows a task that ends unsuccessfully as "Task Failed"; with a hand-off the
@@ -318,16 +321,18 @@ final class BackgroundRunner {
     /// a task that stops advancing as stalled (decision 0002), and log a sample.
     private func sample() async {
         while !Task.isCancelled {
-            let progress = latest.get()
+            let live = latest.get()
             // Across the whole queue: the store has every download's saved bytes, including
             // what a hand-off moved, and the engine's live count is fresher for the running one.
             let interval = signposter.beginInterval("sample")
             let sums = (try? store.webByteTotals(finishedSince: runBegan)) ?? (received: 0, total: 0)
             var bytes = sums.received
             let total = sums.total
-            // The running download's live count is ahead of its last saved checkpoint.
-            if let progress, let saved = try? store.download(progress.downloadID), saved.kind == .http, saved.state != .failed {
-                bytes += max(0, progress.receivedBytes - saved.receivedBytes)
+            // Each running download's live count is ahead of its last saved checkpoint.
+            for progress in live {
+                if let saved = try? store.download(progress.downloadID), saved.kind == .http, saved.state != .failed {
+                    bytes += max(0, progress.receivedBytes - saved.receivedBytes)
+                }
             }
             if let task {
                 // Queue-wide, so it only grows: per-download progress fell to zero each time
@@ -338,7 +343,7 @@ final class BackgroundRunner {
                 task.progress.totalUnitCount = max(task.progress.totalUnitCount, total / mib, completed + 1)
                 task.progress.completedUnitCount = completed
                 // Which file, and how many after it, rather than a fixed "Downloading".
-                let subtitle = bannerSubtitle(running: progress?.downloadID)
+                let subtitle = bannerSubtitle(running: await engine.runningIDs.min())
                 if subtitle != shownSubtitle {
                     shownSubtitle = subtitle
                     task.updateTitle("Ferry", subtitle: subtitle)
@@ -416,11 +421,26 @@ final class BackgroundRunner {
     }
 }
 
-/// The engine's last progress report, written from its queues and read by the sampler.
+/// Each download's last progress report, written from the engine's queues and read by the
+/// sampler and the model's beat. A report for one no longer running counts for nothing: the
+/// store's saved bytes have caught up with it.
 private final class LatestProgress: Sendable {
-    private let value = Mutex<DownloadEngine.Progress?>(nil)
-    func set(_ progress: DownloadEngine.Progress) { value.withLock { $0 = progress } }
-    func get() -> DownloadEngine.Progress? { value.withLock { $0 } }
+    private let value = Mutex<[Int64: DownloadEngine.Progress]>([:])
+    func set(_ progress: DownloadEngine.Progress) { value.withLock { $0[progress.downloadID] = progress } }
+    func get() -> [DownloadEngine.Progress] { value.withLock { Array($0.values) } }
+}
+
+/// The owner's "Downloads at once", read by the engine each time a slot frees.
+enum DownloadsAtOnce {
+    static let key = "downloadsAtOnce"
+    /// Three: several small files move together, while each download already opens up to 8
+    /// connections, so more would mostly split the same bandwidth.
+    static let standard = 3
+    static let range = 1...10
+    static var value: Int {
+        let stored = UserDefaults.standard.integer(forKey: key)
+        return stored == 0 ? standard : min(max(stored, range.lowerBound), range.upperBound)
+    }
 }
 
 /// Lets the hand-off, created before the runner finishes initialising, log through it.
