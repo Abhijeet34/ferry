@@ -117,6 +117,29 @@ struct FilterToken: Identifiable, Hashable {
 }
 
 /// New download: paste or type a link, see what the server says, then download.
+/// Each copied link is offered once. A link Add filled in and the owner then left, or one
+/// Ferry copied itself, does not come back each time Add opens; Paste stays one tap away.
+/// iOS gives no time of copying, only a count that changes with each copy, so "until the next
+/// copy" is the rule, and it holds across relaunches (the count resets only on restart).
+enum Clipboard {
+    static let offeredKey = "clipboardOffered"
+
+    /// Reads only the count and whether a link is there, so no paste prompt appears.
+    static var isFresh: Bool {
+        UIPasteboard.general.hasURLs && UIPasteboard.general.changeCount != UserDefaults.standard.integer(forKey: offeredKey)
+    }
+
+    static func offered() {
+        UserDefaults.standard.set(UIPasteboard.general.changeCount, forKey: offeredKey)
+    }
+
+    /// Ferry's own copy is never offered back to it as a new download.
+    static func copy(_ url: URL) {
+        UIPasteboard.general.url = url
+        offered()
+    }
+}
+
 struct AddSheet: View {
     let model: AppModel
     /// A link sent from another app, which takes the place of the clipboard.
@@ -295,9 +318,10 @@ struct AddSheet: View {
             .onAppear {
                 if let incoming {
                     link = incoming
-                } else if link.isEmpty, UIPasteboard.general.hasURLs, let urls = UIPasteboard.general.urls {
+                } else if link.isEmpty, Clipboard.isFresh, let urls = UIPasteboard.general.urls {
                     link = urls.map(\.absoluteString).joined(separator: " ")
                 }
+                Clipboard.offered()
             }
         }
         .presentationDetents([.medium, .large], selection: $detent)

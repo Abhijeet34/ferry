@@ -10,6 +10,9 @@ final class FerryUITests: XCTestCase {
 
     override func setUp() async throws {
         continueAfterFailure = false
+        // Add fills in a fresh copy, and -ferryReset makes every copy fresh again; each test
+        // starts with nothing copied unless it copies itself.
+        UIPasteboard.general.items = []
         app = XCUIApplication()
         let links = [
             "/small/Field-Notes-2026.pdf?mb=4",
@@ -278,6 +281,38 @@ final class FerryUITests: XCTestCase {
 
         app.open(URL(string: "magnet:?xt=urn:btih:dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c&dn=Field-Guide")!)
         XCTAssertTrue(app.staticTexts["Torrents and magnet links arrive with the torrent engine."].waitForExistence(timeout: 10), "a magnet link did not open in Add")
+    }
+
+    /// A copied link fills Add once; closed without downloading, it does not come back each time
+    /// Add opens, and a link Ferry copied itself is never offered as a new download.
+    func testACopiedLinkIsOfferedOnce() {
+        launch()
+        let copied = "\(server)/small/Once.pdf?mb=1"
+        UIPasteboard.general.url = URL(string: copied)
+        XCTAssertTrue(UIPasteboard.general.hasURLs, "the runner could not copy")
+        app.buttons["Add"].firstMatch.tap()
+        // iOS asks before a first paste from another app unless Ferry is allowed to.
+        let allow = app.buttons["Allow Paste"]
+        if allow.waitForExistence(timeout: 3) { allow.tap() }
+        let field = app.textFields["Link"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        XCTAssertEqual(field.value as? String, copied, "a fresh copy was not offered")
+        app.buttons["Cancel"].firstMatch.tap()
+        XCTAssertTrue(field.waitForNonExistence(timeout: 5))
+        app.buttons["Add"].firstMatch.tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        XCTAssertNotEqual(field.value as? String, copied, "the same copy was offered twice")
+        XCTAssertTrue(app.buttons["Paste"].exists, "Paste is not one tap away")
+        app.buttons["Cancel"].firstMatch.tap()
+        XCTAssertTrue(field.waitForNonExistence(timeout: 5))
+        // Ferry's own Copy, from the press-and-hold menu.
+        let row = app.staticTexts["Xcode_27.1.xip"]
+        XCTAssertTrue(reveal(row))
+        row.press(forDuration: 1.0)
+        app.buttons["Copy"].firstMatch.tap()
+        app.buttons["Add"].firstMatch.tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        XCTAssertFalse((field.value as? String ?? "").contains("Xcode"), "Ferry offered back its own copy")
     }
 
     func testAddChecksTheLinkThenDownloads() {

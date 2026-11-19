@@ -257,7 +257,7 @@ struct DownloadRow: View {
             ControlGroup {
                 stateAction
                 if let url = URL(string: record.url) {
-                    Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.url = url }
+                    Button("Copy", systemImage: "doc.on.doc") { Clipboard.copy(url) }
                     ShareLink("Share", item: url)
                 }
             }
@@ -455,8 +455,7 @@ private struct FirstRun: View {
                 .buttonStyle(.primary)
                 .fixedSize()
                 .padding(.top, 10)
-            // hasURLs asks without reading, so no paste prompt appears until Paste link.
-            if UIPasteboard.general.hasURLs {
+            if Clipboard.isFresh {
                 Text("A link is on your clipboard. You see its size before it starts.")
                     .font(.legible(.footnote))
                     .foregroundStyle(Palette.slate)

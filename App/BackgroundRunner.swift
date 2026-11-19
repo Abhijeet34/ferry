@@ -191,6 +191,7 @@ final class BackgroundRunner {
         // an owner's folder are theirs and stay.
         UserDefaults.standard.removeObject(forKey: SaveFolder.bookmarkKey)
         UserDefaults.standard.removeObject(forKey: SaveFolder.askedKey)
+        UserDefaults.standard.removeObject(forKey: Clipboard.offeredKey)
         for record in (try? store.downloads()) ?? [] {
             guard let id = record.id else { continue }
             // Best effort: a file that is already gone is the state we want.
