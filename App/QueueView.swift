@@ -76,7 +76,17 @@ private struct QueueHeader: View {
         var parts: [String] = []
         // Says why the queue is slower than the connection, so a limit is never a mystery.
         if let limit = SpeedLimit.value { parts.append("limit \(Format.speed(Double(limit)))") }
-        if waiting > 0 { parts.append("\(waiting) up next") }
+        // Nothing can start yet: say what the queue waits for, not "1 up next" beside an
+        // empty line, as if something were about to begin.
+        let idle = !model.queue.contains { $0.state == .active || ($0.state == .queued && model.canStart($0)) }
+        let later = model.queue.compactMap { $0.state == .queued ? $0.startAfter : nil }.filter { $0 > .now }.min()
+        let room = model.queue.filter { $0.state == .queued && $0.waitsForRoom && !model.canStart($0) }.count
+        if idle, later != nil || room > 0 {
+            if let later { parts.append("next starts after \(Format.clock(later))") }
+            if room > 0 { parts.append("\(room) waiting for room") }
+        } else if waiting > 0 {
+            parts.append("\(waiting) up next")
+        }
         if let seconds = reading.secondsLeft, model.queue.allSatisfy({ $0.totalBytes != nil }) {
             parts.append("queue finishes about \(Format.clock(Date().addingTimeInterval(seconds)))")
         }
@@ -330,6 +340,8 @@ struct DownloadRow: View {
     private var action: (title: String, icon: String, run: () -> Void)? {
         guard let id = record.id else { return nil }
         return switch record.state {
+        // Held for its time or for room: the owner can start it now, which drops the wait.
+        case .queued where !model.canStart(record): ("Start now", "play.fill", { model.resume(id) })
         case .active, .queued: ("Pause", "pause.fill", { model.pause(id) })
         case .paused: ("Resume", "play.fill", { model.resume(id) })
         case .failed where record.checksumMismatch: ("Download again", "arrow.clockwise", { model.downloadAgain(id) })
@@ -396,8 +408,14 @@ struct DownloadRow: View {
             if let reason = model.waitReason(for: record) {
                 // Each wait wears the glyph of what it waits for, as Harbour's rows do.
                 Label(kept(reading) + reason, systemImage: model.hold?.symbol ?? "arrow.clockwise")
+            } else if let after = record.startAfter, after > .now {
+                Label("Starts after \(after.timeIntervalSinceNow < 86_400 ? Format.clock(after) : Format.day(after))",
+                      systemImage: "clock")
+            } else if record.waitsForRoom, let total = record.totalBytes, let free = model.freeSpace,
+                      total - record.receivedBytes > free {
+                Label("Waiting for room · needs \(Format.bytes(total - record.receivedBytes - free)) more", systemImage: "internaldrive")
             } else {
-                let next = model.queue.first { $0.state == .queued }?.id == record.id
+                let next = model.queue.first { $0.state == .queued && model.canStart($0) }?.id == record.id
                 let word = next ? "Starts next" : "Waiting"
                 // A download that already has bytes says how many, so a slot given to another
                 // never looks as if its progress was lost.

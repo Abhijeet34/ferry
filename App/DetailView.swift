@@ -166,6 +166,12 @@ struct DetailView: View {
             let speed = reading.bytesPerSecond.map { " at \(Format.speed($0))" } ?? ""
             return "\(Format.bytes(reading.received))\(of)\(speed)"
         case .paused: return "\(Format.bytes(reading.received))\(of) · paused"
+        case .queued where model.waitReason(for: record) == nil && !model.canStart(record):
+            // The owner's Start choice, as its row says it.
+            if let after = record.startAfter, after > .now {
+                return "\(Format.bytes(reading.received))\(of) · starts after \(after.timeIntervalSinceNow < 86_400 ? Format.clock(after) : Format.day(after))"
+            }
+            return "\(Format.bytes(reading.received))\(of) · waiting for room"
         default: return "\(Format.bytes(reading.received))\(of) · \(model.waitReason(for: record) ?? "waiting its turn")"
         }
     }
@@ -243,6 +249,8 @@ struct DetailView: View {
                 switch record.state {
                 case .active where model.checking[id] != nil:
                     primary("Stop") { model.pause(id) }
+                case .queued where !model.canStart(record):
+                    primary("Start now") { model.resume(id) }
                 case .active, .queued:
                     primary("Pause") { model.pause(id) }
                 case .paused:

@@ -657,6 +657,101 @@ final class FerryUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Report-Q3.pdf"].waitForExistence(timeout: 5))
     }
 
+    /// Opens Add and types a link, then waits for the check to finish.
+    private func addSheet(_ link: String) {
+        app.buttons["Add"].firstMatch.tap()
+        let field = app.textFields["Link"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText(link)
+        XCTAssertTrue(app.textFields["Name"].waitForExistence(timeout: 10), "the link check never finished")
+    }
+
+    /// Picks from a menu; a tap made while the menu is still opening is lost, so try again until
+    /// `until` shows the choice took.
+    private func choose(_ item: String, from menu: XCUIElement, until: XCUIElement) {
+        for _ in 0..<4 {
+            if !app.buttons[item].firstMatch.exists { menu.tap() }
+            let choice = app.buttons[item].firstMatch
+            if choice.waitForExistence(timeout: 3) { choice.tap() }
+            if until.waitForExistence(timeout: 2) { return }
+        }
+    }
+
+    /// A link added while one downloads starts in a free slot at once, not when the other ends.
+    func testALinkAddedBesideARunningOneStartsAtOnce() {
+        app.launchArguments = ["-ferryReset", "YES", "-ferryAdd", "(\"\(server)/big/ubuntu-26.04-desktop-arm64.iso?mb=6200\")",
+                               "-saveFolderAsked", "YES", "-downloadsAtOnce", "3"]
+        app.launch()
+        let ubuntu = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'of 6.2 GB'")).firstMatch
+        XCTAssertTrue(ubuntu.waitForExistence(timeout: 20))
+        addSheet("\(server)/big/Xcode_27.1.xip?mb=3100")
+        app.buttons["Download 3.1 GB"].tap()
+        let xcode = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'of 3.1 GB'")).firstMatch
+        XCTAssertTrue(xcode.waitForExistence(timeout: 15) && reveal(xcode), "the added link did not start beside the running one")
+        XCTAssertGreaterThan(moved(xcode, over: 3), 1, "the added link shows a size but receives nothing")
+    }
+
+    /// Start, Tonight after 01:00: the key says Add to queue, the row says when, and it waits
+    /// while the queue runs the next one.
+    func testStartTonightWaitsAndTheQueueMovesOnWithoutIt() {
+        app.launchArguments = ["-ferryReset", "YES", "-saveFolderAsked", "YES", "-downloadsAtOnce", "1"]
+        app.launch()
+        addSheet("\(server)/big/Xcode_27.1.xip?mb=3100")
+        let start = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Start'")).firstMatch
+        XCTAssertTrue(reveal(start))
+        let key = app.buttons["Add to queue 3.1 GB"]
+        choose("Tonight, after 01:00", from: start, until: key)
+        XCTAssertTrue(key.exists, "the key does not say Add to queue")
+        shot("add-start-tonight")
+        key.tap()
+        let row = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Starts after'")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "the row does not say when it starts")
+        // The queue moves on past it: one added now starts, the scheduled one does not.
+        addSheet("\(server)/big/Blender-5.2-macos.dmg?mb=420")
+        app.buttons["Download 420 MB"].tap()
+        let blender = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'of 420 MB'")).firstMatch
+        XCTAssertTrue(blender.waitForExistence(timeout: 15), "the queue waited behind the scheduled one")
+        XCTAssertTrue(row.exists, "the scheduled one no longer waits for its time")
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'of 3.1 GB'")).firstMatch.exists, "it started before its time")
+        shot("queue-start-tonight")
+        // Start now, from its detail: it takes the slot at once and forgets its time.
+        app.staticTexts["Xcode_27.1.xip"].tap()
+        let now = app.buttons["Start now"].firstMatch
+        XCTAssertTrue(now.waitForExistence(timeout: 5), "a scheduled download offers no Start now")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'starts after'")).firstMatch.exists, "the detail does not say when it starts")
+        shot("detail-start-tonight")
+        now.tap()
+        XCTAssertTrue(app.buttons["Pause"].firstMatch.waitForExistence(timeout: 10), "Start now did not start it")
+        let detail = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'of 3.1 GB at'")).firstMatch
+        XCTAssertTrue(detail.waitForExistence(timeout: 15), "it shows no bytes arriving after Start now")
+    }
+
+    /// Frame 49: a file that does not fit is offered When there is room; it waits instead of
+    /// failing, and starts by itself once there is room.
+    func testAFileThatDoesNotFitWaitsForRoomThenStartsByItself() {
+        app.launchArguments = ["-ferryReset", "YES", "-saveFolderAsked", "YES", "-downloadsAtOnce", "1", "-ferryFreeSpace", "100000000"]
+        app.launch()
+        addSheet("\(server)/big/Blender-5.2-macos.dmg?mb=420")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Not enough space'")).firstMatch.exists, "no space warning")
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS 'When there is room'")).firstMatch.exists, "Start was not set to wait for room")
+        shot("add-not-enough-space")
+        app.buttons["Add to queue 420 MB"].tap()
+        let waiting = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Waiting for room'")).firstMatch
+        XCTAssertTrue(waiting.waitForExistence(timeout: 15), "the row does not say it waits for room")
+        XCTAssertFalse(app.staticTexts["Needs attention"].exists, "it failed instead of waiting")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '1 waiting for room'")).firstMatch.exists,
+                      "the summary does not say what the queue waits for")
+        shot("queue-waiting-for-room")
+        // Room made: opened again with the disk's real free space, it starts by itself.
+        app.terminate()
+        app.launchArguments = ["-saveFolderAsked", "YES", "-downloadsAtOnce", "1"]
+        app.launch()
+        let moving = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'of 420 MB'")).firstMatch
+        XCTAssertTrue(moving.waitForExistence(timeout: 20), "with room it did not start")
+        XCTAssertGreaterThan(moved(moving, over: 3), 1)
+    }
+
     func testAddSavesUnderTheNameTheOwnerTypes() {
         launch()
         app.buttons["Add"].firstMatch.tap()

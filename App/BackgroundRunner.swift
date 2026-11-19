@@ -16,6 +16,8 @@ final class BackgroundRunner {
     let store: Store
     let engine: DownloadEngine
     let handoff: RangeHandoff
+    /// Bytes free where downloads land, as the engine measures it (a test can pretend).
+    let freeSpace: @Sendable () -> Int64?
     private let latest = LatestProgress()
     private let path = NWPathMonitor()
     /// Whether the device has a route; the engine holds the queue while it has none.
@@ -70,6 +72,8 @@ final class BackgroundRunner {
         if let free = UserDefaults.standard.object(forKey: "ferryFreeSpace") as? Int64 ?? (UserDefaults.standard.string(forKey: "ferryFreeSpace")).flatMap(Int64.init) {
             options.freeSpace = { _ in free }
         }
+        let measure = options.freeSpace
+        freeSpace = { measure(directory) }
         engine = DownloadEngine(store: store, directory: directory, partials: Self.partials, options: options, onProgress: { progress in
             latest.set(progress)
         }, onEvent: { event in
@@ -92,7 +96,13 @@ final class BackgroundRunner {
 
     /// Starts the queue and, while the app is on screen, asks for continued processing time.
     func start() {
-        guard !measurementEnded, !starting else { return }
+        guard !measurementEnded else { return }
+        // A run is under way: the engine fills any free slot from the queue as it stands. Ignored
+        // until the run ended, a link added beside one running download waited for it to finish.
+        if starting {
+            Task { await engine.start() }
+            return
+        }
         starting = true
         Task {
             defer { starting = false }
@@ -255,7 +265,11 @@ final class BackgroundRunner {
 
     /// A web download waiting its turn or running; paused and failed ones wait on the owner.
     private var hasWork: Bool {
-        ((try? store.unfinished()) ?? []).contains { $0.kind == .http && ($0.state == .queued || $0.state == .active) }
+        // One set to start later, or waiting for room, has nothing to do yet.
+        let free = freeSpace()
+        return ((try? store.unfinished()) ?? []).contains {
+            $0.kind == .http && ($0.state == .active || ($0.state == .queued && $0.startAllowed(freeSpace: free)))
+        }
     }
 
     private func attach(_ task: BGContinuedProcessingTask) {
@@ -401,7 +415,10 @@ final class BackgroundRunner {
     /// one, the count when there are several (naming only the first hid the rest, owner,
     /// 2026-11-19), and how far the run has come.
     private func banner(received: Int64, total: Int64) -> (String, String) {
-        let waiting = ((try? store.unfinished()) ?? []).filter { $0.kind == .http && ($0.state == .queued || $0.state == .active) }
+        let free = freeSpace()
+        let waiting = ((try? store.unfinished()) ?? []).filter {
+            $0.kind == .http && ($0.state == .active || ($0.state == .queued && $0.startAllowed(freeSpace: free)))
+        }
         let title: String
         switch waiting.count {
         case 0: title = "Finishing"

@@ -35,6 +35,13 @@ final class AppModel {
     /// False while the device has no route; waiting downloads say so rather than fail.
     private(set) var online = true
     private(set) var hold: QueueHold?
+    /// Bytes free in the save folder's volume, for rows waiting for room.
+    private(set) var freeSpace: Int64?
+
+    /// Whether the queue would take this one now: not before its start time, and only once it fits.
+    func canStart(_ record: DownloadRecord) -> Bool {
+        record.startAllowed(freeSpace: freeSpace)
+    }
     /// The last error an action hit, shown once and cleared.
     var notice: String?
 
@@ -91,6 +98,9 @@ final class AppModel {
             // beat calls this every second.
             let unfinished = try store.unfinished().filter { !hidden.contains($0.id ?? -1) }
             if unfinished != queue { queue = unfinished }
+            // Read once a beat rather than by each row it decides.
+            let free = runner?.freeSpace()
+            if free != freeSpace { freeSpace = free }
             if finishedToo {
                 let limit = max(Self.pageSize, finished.count)
                 let interval = signposter.beginInterval("firstPage")
@@ -228,10 +238,11 @@ final class AppModel {
 
     // MARK: - Actions
 
-    func add(_ text: String, sha256: String?, fileName: String? = nil) throws {
+    func add(_ text: String, sha256: String?, fileName: String? = nil, startAfter: Date? = nil, waitsForRoom: Bool = false) throws {
         guard let store else { return }
         let checksum = sha256?.trimmingCharacters(in: .whitespacesAndNewlines)
-        try store.add(url: text, sha256: (checksum?.isEmpty ?? true) ? nil : checksum, fileName: fileName)
+        try store.add(url: text, sha256: (checksum?.isEmpty ?? true) ? nil : checksum, fileName: fileName,
+                      startAfter: startAfter, waitsForRoom: waitsForRoom)
         refresh()
         runner?.start()
     }
@@ -377,6 +388,8 @@ final class AppModel {
         // The system's own reason already ends in a full stop.
         if !failed.isEmpty { notice = "Ferry could not remove \(failed.joined(separator: " "))" }
         refresh()
+        // A removed file can make room for one waiting for it.
+        runner.start()
     }
 
     /// Stops only this download if it is running, records the change before anything can start
@@ -401,8 +414,6 @@ final class AppModel {
             await runner.reevaluate()
             refresh()
             runner.start()
-            // The runner's start is a no-op while a run is under way; the engine's fills slots.
-            await runner.engine.start()
         }
     }
 
@@ -410,8 +421,5 @@ final class AppModel {
     func downloadsAtOnceChanged() {
         guard let runner else { return }
         runner.start()
-        // The runner's start returns at once while a run is under way, so a raised limit waited
-        // for some download to finish (found on the phone, 2026-11-19); the engine fills now.
-        Task { await runner.engine.start() }
     }
 }

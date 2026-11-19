@@ -178,6 +178,39 @@ struct AddSheet: View {
     @State private var detent = PresentationDetent.medium
     /// The name the file is saved as: the server's until the owner edits it.
     @State private var saveAs = ""
+    @State private var start = StartChoice.now
+    /// The owner picked Start themselves, so a later size check does not change it.
+    @State private var startChosen = false
+    @State private var startTime = Date.now.addingTimeInterval(3600)
+
+    /// Harbour frame 50. Tonight is after 01:00, when a phone on its charger is idle; the copy
+    /// says "after", as iOS may start it a little later than the minute.
+    enum StartChoice: CaseIterable, Identifiable {
+        case now, tonight, room, later
+        var id: Self { self }
+        var title: String {
+            switch self {
+            case .now: "Now"
+            case .tonight: "Tonight, after 01:00"
+            case .room: "When there is room"
+            case .later: "Choose a time…"
+            }
+        }
+    }
+
+    private var startAfter: Date? {
+        switch start {
+        case .tonight: Calendar.current.nextDate(after: .now, matching: DateComponents(hour: 1, minute: 0), matchingPolicy: .nextTime)
+        case .later: startTime
+        case .now, .room: nil
+        }
+    }
+
+    /// The file is larger than the room left, from the link check.
+    private var doesNotFit: Bool {
+        if case .ready(let result) = probe, let length = result.length, let free = model.freeSpace { return length > free }
+        return false
+    }
 
     /// Every link in what was pasted, for a paste of several at once. Split on any space, line
     /// break or comma; only http(s) and magnet count, the rest is the text around them.
@@ -251,8 +284,15 @@ struct AddSheet: View {
                         .onAppear { if saveAs.isEmpty { saveAs = result.fileName } }
                         if let host = URL(string: link)?.host() { LabeledContent("From", value: host) }
                         LabeledContent("Size", value: result.length.map(Format.bytes) ?? "Unknown until it arrives")
-                        if let length = result.length, let free = freeSpace {
-                            LabeledContent("Free after download", value: free >= length ? Format.bytes(free - length) : "Not enough space")
+                        if let length = result.length, let free = model.freeSpace, free >= length {
+                            LabeledContent("Free after download", value: Format.bytes(free - length))
+                        }
+                        Picker("Start", selection: Binding(get: { start }, set: { start = $0; startChosen = true })) {
+                            ForEach(StartChoice.allCases) { Text($0.title).tag($0) }
+                        }
+                        .pickerStyle(.menu)
+                        if start == .later {
+                            DatePicker("Time", selection: $startTime, in: Date.now..., displayedComponents: [.date, .hourAndMinute])
                         }
                     }
                     .card()
@@ -318,14 +358,14 @@ struct AddSheet: View {
                         if several {
                             Text("Download \(links.count)")
                         } else if let cost = downloadCost {
-                            Text("Download  ") + Text(cost).fontWeight(.medium).foregroundStyle(Palette.onKey.opacity(0.62))
+                            Text("\(verb)  ") + Text(cost).fontWeight(.medium).foregroundStyle(Palette.onKey.opacity(0.62))
                         } else {
-                            Text("Download")
+                            Text(verb)
                         }
                     }
                     .frame(maxWidth: .infinity)
                 }
-                .accessibilityLabel(several ? "Download \(links.count)" : downloadCost.map { "Download \($0)" } ?? "Download")
+                .accessibilityLabel(several ? "Download \(links.count)" : downloadCost.map { "\(verb) \($0)" } ?? verb)
                 .buttonStyle(.primary)
                 .disabled(!canDownload)
                 .padding(.horizontal, 20)
@@ -334,6 +374,8 @@ struct AddSheet: View {
                 }
             }
             .onChange(of: link) { _, new in check(new) }
+            // Frame 49: a file that does not fit is offered the wait, not a disabled key.
+            .onChange(of: doesNotFit) { _, tooBig in if tooBig, !startChosen { start = .room } }
             .onChange(of: incoming) { _, new in if let new { link = new } }
             .onAppear {
                 if let incoming {
@@ -354,6 +396,10 @@ struct AddSheet: View {
         switch probe {
         case .empty: EmptyView()
         case .checking: Label("Asking the server about this link…", systemImage: "ellipsis").foregroundStyle(Palette.slate)
+        case .ready(let result) where doesNotFit:
+            Label("Not enough space: needs \(result.length.map(Format.bytes) ?? ""), \(model.freeSpace.map(Format.bytes) ?? "") free",
+                  systemImage: "exclamationmark.triangle")
+                .foregroundStyle(Palette.fault)
         case .ready(let result):
             Label(result.acceptsRanges ? "Link works · resumes after a drop" : "Link works · starts over if it drops", systemImage: "checkmark")
                 .foregroundStyle(Palette.ok)
@@ -372,9 +418,8 @@ struct AddSheet: View {
         model.finished.first { $0.url == link.trimmingCharacters(in: .whitespacesAndNewlines) }
     }
 
-    private var freeSpace: Int64? {
-        try? URL.documentsDirectory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage
-    }
+    /// "Download" starts it; any other Start puts it in the queue to wait (frame 50).
+    private var verb: String { start == .now ? "Download" : "Add to queue" }
 
     private var canDownload: Bool {
         if several { return true }
@@ -419,7 +464,7 @@ struct AddSheet: View {
             return
         }
         do {
-            try model.add(link, sha256: checksum, fileName: saveAs)
+            try model.add(link, sha256: checksum, fileName: saveAs, startAfter: startAfter, waitsForRoom: start == .room)
             dismiss()
         } catch StoreError.invalidChecksum {
             probe = .refused("A SHA-256 is 64 letters and digits; check the one you pasted.")
