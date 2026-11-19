@@ -34,6 +34,7 @@ final class AppModel {
     private(set) var arrivals = 0
     /// False while the device has no route; waiting downloads say so rather than fail.
     private(set) var online = true
+    private(set) var hold: QueueHold?
     /// The last error an action hit, shown once and cleared.
     var notice: String?
 
@@ -166,9 +167,9 @@ final class AppModel {
     /// Why a queued download is not moving, or nil when it is simply next in line.
     func waitReason(for record: DownloadRecord) -> String? {
         // A download the network cut off stays active, so it waits for the route too.
-        if record.state == .active { return online ? nil : "Waiting for a connection" }
+        if record.state == .active { return hold?.text }
         guard record.state == .queued else { return nil }
-        if !online { return "Waiting for a connection" }
+        if let hold { return hold.text }
         if let retryAt = record.retryAt, retryAt > Date() {
             // Under a minute the wait counts down, a figure that moves; longer, a time to come back to.
             let seconds = Int(retryAt.timeIntervalSinceNow.rounded(.up))
@@ -195,6 +196,7 @@ final class AppModel {
         defer { signposter.endInterval("tick", interval) }
         let now = (clock.now - started) / .seconds(1)
         online = runner?.online ?? true
+        hold = runner?.hold
         let live = runner?.liveProgress() ?? []
         var checks: [Int64: Int] = [:]
         for progress in live {
@@ -248,10 +250,18 @@ final class AppModel {
     }
 
     func resume(_ id: Int64) {
-        change(id) {
-            $0.state = .queued
-            $0.retryAt = nil
-            $0.autoRetries = 0
+        guard let runner else { return }
+        Task {
+            do {
+                try await runner.engine.runNow(id) {
+                    $0.retryAt = nil
+                    $0.autoRetries = 0
+                }
+            } catch {
+                notice = "Ferry could not resume the download. \(error.localizedDescription)"
+            }
+            refresh()
+            runner.start()
         }
     }
 
@@ -384,8 +394,24 @@ final class AppModel {
         }
     }
 
+    /// Cellular or Low Power Mode changed in Settings: hold or release the queue now.
+    func queueRulesChanged() {
+        guard let runner else { return }
+        Task {
+            await runner.reevaluate()
+            refresh()
+            runner.start()
+            // The runner's start is a no-op while a run is under way; the engine's fills slots.
+            await runner.engine.start()
+        }
+    }
+
     /// A raised limit starts waiting downloads at once; a lowered one lets running ones finish.
     func downloadsAtOnceChanged() {
-        runner?.start()
+        guard let runner else { return }
+        runner.start()
+        // The runner's start returns at once while a run is under way, so a raised limit waited
+        // for some download to finish (found on the phone, 2026-11-19); the engine fills now.
+        Task { await runner.engine.start() }
     }
 }

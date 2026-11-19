@@ -186,6 +186,104 @@ final class FerryUITests: XCTestCase {
         shot("queue-speed-limit")
     }
 
+    /// Megabytes in a row's "123 MB of 3.1 GB" line.
+    private func megabytes(_ label: String) -> Double {
+        let words = label.split(separator: " ")
+        guard words.count >= 2, let value = Double(words[0].replacingOccurrences(of: ",", with: "")) else { return 0 }
+        return words[1] == "GB" ? value * 1000 : words[1] == "KB" ? value / 1000 : value
+    }
+
+    /// Quit mid-download and open again: the running one carries on from what it had, not from
+    /// zero, and one the owner paused stays paused. Quitting is not a way to stop; Pause is.
+    func testAfterAQuitTheRunningOneCarriesOnAndAPausedOneStaysPaused() {
+        launch()
+        // Paused from its detail, where the key is large; the row's button sits inside the row.
+        app.staticTexts["ubuntu-26.04-desktop-arm64.iso"].tap()
+        app.buttons["Pause"].firstMatch.tap()
+        app.buttons["BackButton"].firstMatch.tap()
+        let xcode = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'of 3.1 GB'")).firstMatch
+        // A new download reads "Connecting" before its first bytes.
+        XCTAssertTrue(xcode.waitForExistence(timeout: 20) && reveal(xcode), "Xcode did not take the freed slot")
+        let deadline = Date().addingTimeInterval(30)
+        while megabytes(xcode.label) < 100, Date() < deadline { usleep(250_000) }
+        let before = megabytes(xcode.label)
+        XCTAssertGreaterThanOrEqual(before, 100)
+        sleep(2)
+        app.terminate()
+
+        app.launchArguments = ["-removeChoice", "ask", "-saveFolderAsked", "YES", "-downloadsAtOnce", "1"]
+        app.launch()
+        let ubuntu = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Paused'")).firstMatch
+        XCTAssertTrue(ubuntu.waitForExistence(timeout: 15), "the paused download did not stay paused")
+        XCTAssertTrue(xcode.waitForExistence(timeout: 20) && reveal(xcode), "the quit download did not carry on")
+        XCTAssertGreaterThanOrEqual(megabytes(xcode.label), before, "it started again from \(xcode.label), not from \(before) MB")
+        shot("after-relaunch")
+    }
+
+    /// The owner's case (2026-11-19): the connection drops mid-download and the app is closed.
+    /// Opened with no connection, the download waits and keeps what it had; opened with one, it
+    /// carries on from there by itself.
+    func testOfflineAndClosedItWaitsThenCarriesOnByItself() {
+        launch()
+        let ubuntu = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'of 6.2 GB'")).firstMatch
+        XCTAssertTrue(ubuntu.waitForExistence(timeout: 20))
+        let deadline = Date().addingTimeInterval(30)
+        while megabytes(ubuntu.label) < 100, Date() < deadline { usleep(250_000) }
+        let before = megabytes(ubuntu.label)
+        sleep(2)
+        app.terminate()
+
+        let again = ["-removeChoice", "ask", "-saveFolderAsked", "YES", "-downloadsAtOnce", "1"]
+        app.launchArguments = again + ["-ferryPretendOffline", "YES"]
+        app.launch()
+        let waiting = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Waiting for a connection'")).firstMatch
+        XCTAssertTrue(waiting.waitForExistence(timeout: 15), "with no connection the download did not say it waits")
+        XCTAssertGreaterThanOrEqual(megabytes(waiting.label), before, "offline it shows \(waiting.label), less than the \(before) MB it had")
+        shot("offline-after-relaunch")
+        app.terminate()
+
+        app.launchArguments = again
+        app.launch()
+        XCTAssertTrue(ubuntu.waitForExistence(timeout: 20), "online again the download did not carry on")
+        let resumed = Date().addingTimeInterval(20)
+        while megabytes(ubuntu.label) <= before + 20, Date() < resumed { usleep(250_000) }
+        XCTAssertGreaterThan(megabytes(ubuntu.label), before + 20, "it did not move on past \(before) MB by itself")
+    }
+
+    /// Flips one Settings switch and returns to the Queue.
+    private func flip(_ name: String) {
+        app.buttons["Settings"].firstMatch.tap()
+        let toggle = app.switches[name].firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5), "no \(name) switch")
+        // The switch itself, not the row's middle, which only reads the label.
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+        app.buttons["Done"].firstMatch.tap()
+    }
+
+    /// Use cellular data: off on cellular, the queue waits for Wi-Fi and says so; on, it carries on.
+    func testCellularOffWaitsForWiFiAndOnCarriesOn() {
+        launch(["-ferryPretendCellular", "YES"])
+        flip("Use cellular data")
+        let waiting = app.staticTexts["Waiting for Wi-Fi"].firstMatch
+        XCTAssertTrue(waiting.waitForExistence(timeout: 10), "the download did not wait for Wi-Fi")
+        shot("waiting-for-wifi")
+        flip("Use cellular data")
+        XCTAssertTrue(waiting.waitForNonExistence(timeout: 10), "the download still waits with cellular allowed")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'of 6.2 GB'")).firstMatch.waitForExistence(timeout: 15))
+    }
+
+    /// Pause in Low Power Mode: on while the phone is in it, the queue pauses and says why; off, it resumes.
+    func testLowPowerModePausesOnlyWhenAsked() {
+        launch(["-ferryPretendLowPower", "YES"])
+        XCTAssertFalse(app.staticTexts["Paused for Low Power Mode"].exists, "paused without being asked")
+        flip("Pause in Low Power Mode")
+        let paused = app.staticTexts["Paused for Low Power Mode"].firstMatch
+        XCTAssertTrue(paused.waitForExistence(timeout: 10), "Low Power Mode did not pause the queue")
+        shot("paused-low-power")
+        flip("Pause in Low Power Mode")
+        XCTAssertTrue(paused.waitForNonExistence(timeout: 10), "the queue stayed paused with the setting off")
+    }
+
     func testSearchWithNothingInFerryShowsNoFilterHeading() {
         app.launchArguments = ["-ferryReset", "YES", "-saveFolderAsked", "YES"]
         app.launch()
@@ -309,7 +407,8 @@ final class FerryUITests: XCTestCase {
         let link = safari.links["Shared-Report.pdf"]
         XCTAssertTrue(link.waitForExistence(timeout: 20), "Safari did not show the page")
         link.press(forDuration: 1.5)
-        safari.buttons["Share…"].firstMatch.tap()
+        // "Share…" on the simulator; the phone's menu names it without the ellipsis.
+        safari.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Share'")).firstMatch.tap()
         // A newly installed share target sits under More until the share sheet learns it.
         let ferry = safari.cells["Ferry"].firstMatch
         if !ferry.waitForExistence(timeout: 5) {
@@ -372,11 +471,12 @@ final class FerryUITests: XCTestCase {
 
     /// A copied link fills Add once; closed without downloading, it does not come back each time
     /// Add opens, and a link Ferry copied itself is never offered as a new download.
-    func testACopiedLinkIsOfferedOnce() {
+    func testACopiedLinkIsOfferedOnce() throws {
         launch()
         let copied = "\(server)/small/Once.pdf?mb=1"
         UIPasteboard.general.url = URL(string: copied)
-        XCTAssertTrue(UIPasteboard.general.hasURLs, "the runner could not copy")
+        // On a phone iOS keeps the clipboard from the test runner ("not available at this time").
+        try XCTSkipUnless(UIPasteboard.general.hasURLs, "the test runner cannot copy on this device")
         app.buttons["Add"].firstMatch.tap()
         // iOS asks before a first paste from another app unless Ferry is allowed to.
         let allow = app.buttons["Allow Paste"]

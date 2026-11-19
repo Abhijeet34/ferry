@@ -15,6 +15,14 @@ final class FerryTourTests: XCTestCase {
         add(attachment)
     }
 
+    /// iOS's own banner can sit over Back for a few seconds; wait until Back can be tapped.
+    private func back() {
+        let button = app.buttons["BackButton"].firstMatch
+        let deadline = Date().addingTimeInterval(10)
+        while !button.isHittable, Date() < deadline { usleep(250_000) }
+        button.tap()
+    }
+
     func testTour() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["FERRY_TOUR"] == "1", "design review only; set FERRY_TOUR=1")
         let links = ["/small/Field-Notes-2026.pdf?mb=4", "/missing/linux-6.18.tar.xz", "/big/ubuntu-26.04-desktop-arm64.iso?mb=6200",
@@ -36,13 +44,13 @@ final class FerryTourTests: XCTestCase {
             app.staticTexts["ubuntu-26.04-desktop-arm64.iso"].tap()
             sleep(2)
             shot("\(mode)-02-detail-downloading")
-            app.buttons["BackButton"].firstMatch.tap()
+            back()
             // The 404 reaches Needs attention only once the server has answered.
             XCTAssertTrue(app.staticTexts["linux-6.18.tar.xz"].waitForExistence(timeout: 20))
             app.staticTexts["linux-6.18.tar.xz"].tap()
             sleep(1)
             shot("\(mode)-03-detail-failed")
-            app.buttons["BackButton"].firstMatch.tap()
+            back()
             // Slow tab switches, for the screen recording of the tab bar's glass.
             for name in ["Finished", "Queue", "Finished"] {
                 app.buttons[name].firstMatch.tap()
@@ -52,12 +60,12 @@ final class FerryTourTests: XCTestCase {
             app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Older'")).firstMatch.tap()
             sleep(2)
             shot("\(mode)-04b-finished-older")
-            app.buttons["BackButton"].firstMatch.tap()
+            back()
             sleep(1)
             app.staticTexts["Field-Notes-2026.pdf"].firstMatch.tap()
             sleep(1)
             shot("\(mode)-05-detail-finished")
-            app.buttons["BackButton"].firstMatch.tap()
+            back()
             app.buttons["Settings"].firstMatch.tap()
             sleep(2)
             shot("\(mode)-06-settings")
@@ -79,7 +87,7 @@ final class FerryTourTests: XCTestCase {
             licences.tap()
             sleep(1)
             shot("\(mode)-08-licences")
-            app.buttons["BackButton"].firstMatch.tap()
+            back()
             app.buttons["Done"].firstMatch.tap()
             app.buttons["Queue"].firstMatch.tap()
             app.buttons["Add"].firstMatch.tap()

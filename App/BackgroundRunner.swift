@@ -19,7 +19,11 @@ final class BackgroundRunner {
     private let latest = LatestProgress()
     private let path = NWPathMonitor()
     /// Whether the device has a route; the engine holds the queue while it has none.
-    private(set) var online = true
+    /// Why the queue holds, or nil while it may run.
+    private(set) var hold: QueueHold?
+    var online: Bool { hold == nil }
+    private var connected = true
+    private var cellular = false
     private var task: BGContinuedProcessingTask?
     /// True from submit until the task finishes, so a second scene activation cannot submit twice.
     private var requested = false
@@ -29,6 +33,12 @@ final class BackgroundRunner {
     private var runBegan = Date()
     /// The subtitle on iOS's progress banner, so it is set only when it changes.
     private var shownSubtitle = ""
+    /// Set from Stop until the next task, so the sampler does not overwrite "Paused".
+    private var stopping = false
+    /// Keeps the store open while Stop saves its pauses: the run ends the task as the engine
+    /// stops, which suspended the store and refused every pause, so the downloads started
+    /// again on return (iPhone 13, 2026-11-19).
+    private var pausingAll = false
     private var handedOff = false
     private var handlingSessionEvents = false
     private var measurementEnded = false
@@ -99,6 +109,8 @@ final class BackgroundRunner {
             await engine.start()
             // iOS shows the request as a "Downloading" banner, so ask only when something will
             // download: opening Ferry with nothing queued showed it anyway (owner, 2026-11-18).
+            // Asked here, while Ferry is plainly in use: a request made as the owner left was
+            // accepted but never run, and the download stopped (iPhone 13, 2026-11-19).
             if hasWork { submitContinuedTask() }
             await engine.idle()
             working = false
@@ -196,6 +208,8 @@ final class BackgroundRunner {
         UserDefaults.standard.removeObject(forKey: Clipboard.offeredKey)
         UserDefaults.standard.removeObject(forKey: DownloadsAtOnce.key)
         UserDefaults.standard.removeObject(forKey: SpeedLimit.key)
+        UserDefaults.standard.removeObject(forKey: QueueRules.cellularKey)
+        UserDefaults.standard.removeObject(forKey: QueueRules.lowPowerKey)
         for record in (try? store.downloads()) ?? [] {
             guard let id = record.id else { continue }
             // Best effort: a file that is already gone is the state we want.
@@ -247,6 +261,7 @@ final class BackgroundRunner {
     private func attach(_ task: BGContinuedProcessingTask) {
         self.task = task
         shownSubtitle = ""
+        stopping = false
         updateSuspension()
         // iOS can hand the task over after the queue already went idle, and start() has then
         // finished; nothing else would end it, and the banner stayed (owner, 2026-11-18).
@@ -264,21 +279,39 @@ final class BackgroundRunner {
 
     /// The system wants the time back: save, hand the running download to the session, finish.
     private func expire() {
-        note("continued-expired")
+        // iOS calls this both for Stop on its banner and for taking the time back, and gives no
+        // way to tell which (Apple forums 818889, 2026). Every expiry seen on the phone was the
+        // owner's Stop, so it pauses: handing off kept downloading after Stop with nothing in
+        // Ferry to resume (owner, iPhone 13, 2026-11-19). If iOS ever does end it, the owner
+        // finds paused rows with Resume, which is honest and one tap away.
+        note("continued-expired state=\(appState)")
+        stopAtOwnersWord()
+    }
+
+    /// Pauses everything that would download, running or waiting, each keeping its bytes and
+    /// showing Resume, and ends the task without a hand-off.
+    private func stopAtOwnersWord() {
+        // Ended with success alone, iOS's banner read as finished. Said before stopping: the
+        // run ends the task as soon as the engine goes idle.
+        stopping = true
+        pausingAll = true
+        task?.updateTitle("Paused", subtitle: "Open Ferry to resume")
         Task {
-            let running = await engine.runningIDs
+            defer {
+                pausingAll = false
+                updateSuspension()
+            }
             await engine.stop()
-            for id in running {
-                guard let record = try? store.download(id), let url = URL(string: record.url) else { continue }
+            for record in (try? store.unfinished()) ?? [] where record.kind == .http && (record.state == .queued || record.state == .active) {
+                guard let id = record.id else { continue }
                 do {
-                    if try handoff.handOff(downloadID: id, url: url) > 0 { handedOff = true }
+                    try store.update(id) { $0.state = .paused }
                 } catch {
-                    note("handoff-failed id=\(id) \(error)")
+                    note("stop-pause-failed id=\(id) \(error)")
                 }
             }
-            // iOS shows a task that ends unsuccessfully as "Task Failed"; with a hand-off the
-            // download goes on, so that would be untrue.
-            finishTask(success: handedOff)
+            AppModel.shared.refresh()
+            finishTask(success: true)
         }
     }
 
@@ -299,8 +332,11 @@ final class BackgroundRunner {
     /// device, 2026-11-17). It is suspended only when nothing is running: in the background,
     /// with no continued-processing task and no session events being handled.
     private func updateSuspension() {
-        let background = UIApplication.shared.applicationState == .background
-        let suspended = background && task == nil && !handlingSessionEvents
+        // The state this runner tracked from the event, not UIApplication's: on the way back to
+        // the foreground iOS still reports background, which left the store suspended while
+        // Ferry was on screen and every checkpoint refused (iPhone 13, 2026-11-19).
+        let background = appState != "active"
+        let suspended = background && task == nil && !handlingSessionEvents && !pausingAll
         Store.setSuspended(suspended)
     }
 
@@ -336,7 +372,7 @@ final class BackgroundRunner {
                     bytes += max(0, progress.receivedBytes - saved.receivedBytes)
                 }
             }
-            if let task {
+            if let task, !stopping {
                 // Queue-wide, so it only grows: per-download progress fell to zero each time
                 // the queue moved on, and iOS expired the task 23 s after the first such drop
                 // (on battery, 2026-11-17).
@@ -344,11 +380,10 @@ final class BackgroundRunner {
                 let completed = max(task.progress.completedUnitCount, bytes / mib)
                 task.progress.totalUnitCount = max(task.progress.totalUnitCount, total / mib, completed + 1)
                 task.progress.completedUnitCount = completed
-                // Which file, and how many after it, rather than a fixed "Downloading".
-                let subtitle = bannerSubtitle(running: await engine.runningIDs.min())
-                if subtitle != shownSubtitle {
-                    shownSubtitle = subtitle
-                    task.updateTitle("Ferry", subtitle: subtitle)
+                let (title, subtitle) = banner(received: bytes, total: total)
+                if title + subtitle != shownSubtitle {
+                    shownSubtitle = title + subtitle
+                    task.updateTitle(title, subtitle: subtitle)
                 }
             }
             queueBytes = bytes
@@ -362,13 +397,19 @@ final class BackgroundRunner {
         }
     }
 
-    private func bannerSubtitle(running id: Int64?) -> String {
+    /// One banner for the whole queue, as iOS shows one per request: the file when there is
+    /// one, the count when there are several (naming only the first hid the rest, owner,
+    /// 2026-11-19), and how far the run has come.
+    private func banner(received: Int64, total: Int64) -> (String, String) {
         let waiting = ((try? store.unfinished()) ?? []).filter { $0.kind == .http && ($0.state == .queued || $0.state == .active) }
-        guard let id, let current = waiting.first(where: { $0.id == id }) else {
-            return waiting.isEmpty ? "Finishing" : "Starting"
+        let title: String
+        switch waiting.count {
+        case 0: title = "Finishing"
+        case 1: title = waiting[0].displayName
+        default: title = "\(waiting.count) downloads"
         }
-        let more = waiting.count - 1
-        return more > 0 ? "\(current.displayName) · \(more) more" : current.displayName
+        let subtitle = total > 0 ? "\(Format.bytes(received)) of \(Format.bytes(total))" : "Downloading"
+        return (title, subtitle)
     }
 
     private var appState = "active"
@@ -378,15 +419,40 @@ final class BackgroundRunner {
 
     private func observeNetwork() {
         path.pathUpdateHandler = { [weak self] update in
-            let available = update.status == .satisfied
+            let connected = update.status == .satisfied
+            let cellular = update.usesInterfaceType(.cellular)
             Task { @MainActor in
-                guard let self, self.online != available else { return }
-                self.online = available
-                self.note("network \(available ? "up" : "down")")
-                await self.engine.setNetworkAvailable(available)
+                guard let self else { return }
+                self.connected = connected
+                self.cellular = cellular
+                self.note("network \(connected ? "up" : "down")\(cellular ? " cellular" : "")")
+                await self.reevaluate()
             }
         }
         path.start(queue: DispatchQueue(label: "com.halderworks.ferry.path"))
+        NotificationCenter.default.addObserver(forName: .NSProcessInfoPowerStateDidChange, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in await self?.reevaluate() }
+        }
+        Task { await reevaluate() }
+    }
+
+    /// Holds or releases the queue from the network, Low Power Mode and the owner's two
+    /// settings, read afresh each time. `-ferryPretendOffline YES`, `-ferryPretendCellular YES`
+    /// and `-ferryPretendLowPower YES` play a phone with no connection, on cellular or in Low
+    /// Power Mode for the UI tests, through this same path.
+    func reevaluate() async {
+        let defaults = UserDefaults.standard
+        let next = QueueHold.decide(
+            connected: connected && !defaults.bool(forKey: "ferryPretendOffline"),
+            cellular: cellular || defaults.bool(forKey: "ferryPretendCellular"),
+            cellularAllowed: QueueRules.useCellular,
+            lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled || defaults.bool(forKey: "ferryPretendLowPower"),
+            pauseInLowPower: QueueRules.pauseInLowPower
+        )
+        guard next != hold else { return }
+        hold = next
+        note("hold \(next.map { "\($0)" } ?? "none")")
+        await engine.setNetworkAvailable(next == nil)
     }
 
     private func observeAppState() {
@@ -445,6 +511,15 @@ enum SpeedLimit {
     static func title(_ choice: Int) -> String {
         choice == 0 ? "No limit" : Format.speed(Double(choice))
     }
+}
+
+/// The owner's two rules for when the queue may run; both apply at once when changed.
+enum QueueRules {
+    static let cellularKey = "useCellular"
+    static let lowPowerKey = "pauseInLowPower"
+    /// On unless turned off: a download manager that waits for Wi-Fi out of the box looks broken.
+    static var useCellular: Bool { UserDefaults.standard.object(forKey: cellularKey) as? Bool ?? true }
+    static var pauseInLowPower: Bool { UserDefaults.standard.bool(forKey: lowPowerKey) }
 }
 
 /// The owner's "Downloads at once", read by the engine each time a slot frees.

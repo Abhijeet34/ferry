@@ -436,6 +436,8 @@ struct SettingsSheet: View {
     @AppStorage("removeChoice") private var removeChoice = RemoveChoice.ask
     @AppStorage(DownloadsAtOnce.key) private var atOnce = DownloadsAtOnce.standard
     @AppStorage(SpeedLimit.key) private var speedLimit = 0
+    @AppStorage(QueueRules.cellularKey) private var useCellular = true
+    @AppStorage(QueueRules.lowPowerKey) private var pauseInLowPower = false
 
     var body: some View {
         NavigationStack {
@@ -471,6 +473,17 @@ struct SettingsSheet: View {
                 } footer: {
                     Text("Shared by all downloads. One that iOS finishes in the background runs at full speed.")
                 }
+                .card()
+                Section {
+                    Toggle("Use cellular data", isOn: $useCellular)
+                        .onChange(of: useCellular) { model.queueRulesChanged() }
+                    Toggle("Pause in Low Power Mode", isOn: $pauseInLowPower)
+                        .onChange(of: pauseInLowPower) { model.queueRulesChanged() }
+                } footer: {
+                    Text("Downloads wait and carry on by themselves when Wi-Fi returns or Low Power Mode ends.")
+                }
+                .font(.legible(.subheadline))
+                .tint(Palette.ok)
                 .card()
                 Section("Removing") {
                     Picker("When you remove a download", selection: $removeChoice) {

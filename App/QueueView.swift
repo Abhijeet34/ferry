@@ -372,10 +372,17 @@ struct DownloadRow: View {
         }
     }
 
+    /// "117 MB of 6.2 GB · " for a download that already has bytes, or nothing.
+    private func kept(_ reading: LiveMeter.Reading) -> String {
+        guard reading.received > 0 else { return "" }
+        return "\(Format.bytes(reading.received))\(reading.total.map { " of \(Format.bytes($0))" } ?? "") · "
+    }
+
     @ViewBuilder private func meta(_ reading: LiveMeter.Reading) -> some View {
         switch record.state {
         case .active where !model.online:
-            Label(model.waitReason(for: record) ?? "", systemImage: "wifi.slash")
+            // What it keeps leads, so a held download never looks as if its progress was lost.
+            Label(kept(reading) + (model.waitReason(for: record) ?? ""), systemImage: model.hold?.symbol ?? "wifi.slash")
         case .active where model.checking[record.id ?? -1] != nil:
             Text("Checking checksum · \(model.checking[record.id ?? -1] ?? 0)%")
         case .active where reading.received == 0:
@@ -388,7 +395,7 @@ struct DownloadRow: View {
         case .queued:
             if let reason = model.waitReason(for: record) {
                 // Each wait wears the glyph of what it waits for, as Harbour's rows do.
-                Label(reason, systemImage: model.online ? "arrow.clockwise" : "wifi.slash")
+                Label(kept(reading) + reason, systemImage: model.hold?.symbol ?? "arrow.clockwise")
             } else {
                 let next = model.queue.first { $0.state == .queued }?.id == record.id
                 let word = next ? "Starts next" : "Waiting"
