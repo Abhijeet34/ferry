@@ -41,6 +41,8 @@ final class BackgroundRunner {
     /// stops, which suspended the store and refused every pause, so the downloads started
     /// again on return (iPhone 13, 2026-11-19).
     private var pausingAll = false
+    /// Keeps the store open while scheduled downloads are readied for the session.
+    private var lending = false
     private var handedOff = false
     private var handlingSessionEvents = false
     private var measurementEnded = false
@@ -113,6 +115,9 @@ final class BackgroundRunner {
             if await handoff.cancelUnstarted() > 0 {
                 await handoff.idle()
             }
+            // Scheduled downloads lent while Ferry was away come back, so the owner can change
+            // them and Ferry starts them at their time while it is running.
+            await engine.takeBack()
             handedOff = false
             working = true
             if task == nil { runBegan = Date() }
@@ -141,11 +146,15 @@ final class BackgroundRunner {
         }
         // One link, or a list such as -ferryAdd '("a", "b")' to seed every state in one launch.
         let urls = defaults.stringArray(forKey: "ferryAdd") ?? defaults.string(forKey: "ferryAdd").map { [$0] } ?? []
+        // `-ferryStartAfter N` schedules those links N seconds out, for the on-device run of a
+        // download that starts with Ferry closed.
+        let after = defaults.integer(forKey: "ferryStartAfter")
+        let startAfter = after > 0 ? Date().addingTimeInterval(Double(after)) : nil
         for url in urls {
             // Several copies make a queue long enough for a 10-minute window.
             for _ in 0..<max(1, defaults.integer(forKey: "ferryAddCount")) {
                 do {
-                    try store.add(url: url)
+                    try store.add(url: url, startAfter: startAfter)
                 } catch {
                     note("add-failed \(error)")
                 }
@@ -350,7 +359,7 @@ final class BackgroundRunner {
         // the foreground iOS still reports background, which left the store suspended while
         // Ferry was on screen and every checkpoint refused (iPhone 13, 2026-11-19).
         let background = appState != "active"
-        let suspended = background && task == nil && !handlingSessionEvents && !pausingAll
+        let suspended = background && task == nil && !handlingSessionEvents && !pausingAll && !lending
         Store.setSuspended(suspended)
     }
 
@@ -498,7 +507,46 @@ final class BackgroundRunner {
                         self.appState = application.isProtectedDataAvailable ? "background" : "locked"
                     }
                     self.note(event)
+                    if event == "enter-background" { self.lendScheduled() }
                     self.updateSuspension()
+                }
+            }
+        }
+    }
+
+    /// Hands each download set to start later to the background session with its time, so it
+    /// starts then with Ferry closed (PLAN.md Phase 3b). Prepared under a short background
+    /// task, as leaving gives only seconds; one that cannot be handed off starts the next time
+    /// Ferry runs after its time.
+    private func lendScheduled() {
+        let now = Date()
+        let due = ((try? store.unfinished()) ?? []).filter { ($0.startAfter ?? .distantPast) > now && $0.kind == .http && $0.state == .queued }
+        guard !due.isEmpty else { return }
+        let application = UIApplication.shared
+        var background = UIBackgroundTaskIdentifier.invalid
+        background = application.beginBackgroundTask(withName: "ferry.lend-scheduled") {
+            application.endBackgroundTask(background)
+        }
+        lending = true
+        Task {
+            defer {
+                lending = false
+                updateSuspension()
+                application.endBackgroundTask(background)
+            }
+            let lent = await engine.lentIDs
+            for record in due {
+                guard let id = record.id, !lent.contains(id), let url = URL(string: record.url) else { continue }
+                do {
+                    guard try await engine.prepareForLater(id) != nil else {
+                        note("lend-skipped id=\(id) no ranges or validator")
+                        continue
+                    }
+                    if try handoff.handOff(downloadID: id, url: url, earliestBegin: record.startAfter, cellular: QueueRules.useCellular) > 0 {
+                        await engine.lend([id])
+                    }
+                } catch {
+                    note("lend-failed id=\(id) \(error)")
                 }
             }
         }
