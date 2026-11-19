@@ -85,6 +85,8 @@ Proof:
 
 Parallel-download limit, per-task and global speed limits, Wi-Fi-only and cellular policy, Pause in Low Power Mode, priorities, and the opt-in keep-alive decided in [0002](docs/decisions/0002-background-execution.md), which is not built yet.
 
+The keep-alive moved to Phase 4 on 2026-11-19: Stop on iOS's banner and iOS taking its time back reach Ferry as one event, and Ferry now pauses on it (addendum to [0002](docs/decisions/0002-background-execution.md)), so the keep-alive's web trigger, "after a `BGContinuedProcessingTask` expired with work left", no longer occurs; torrents remain its use.
+
 The keep-alive, named "Keep going when iOS would stop" in Settings:
 
 1. Add `audio` to `UIBackgroundModes` beside `processing`.
@@ -94,7 +96,7 @@ The keep-alive, named "Keep going when iOS would stop" in Settings:
 
 Start, a row in the add sheet with Now, Tonight after 01:00, When there is room, and Choose a time:
 
-1. Two new stored states beside `queued` (schema v3, today `Store.State` has only queued, active, paused, completed, failed): `scheduled` with a start date, and `waitingForSpace`. The queue scheduler, also new in this phase, never starts either early.
+1. Built as two columns on a queued download (migration v7), not two new states: `startAfter` and `waitsForRoom`, read by one rule, `DownloadRecord.startAllowed`, which the engine, the rows and the background request share. The queue already held rows by time for retries, so a state would have duplicated that. The engine never starts either early, and wakes itself at the time.
 1. Web downloads use `URLSessionTask.earliestBeginDate` on the background session, so iOS starts them at that time or later even with Ferry closed; the copy says "after", never "at". When Ferry is open at the time, the segmented engine takes over.
 1. Torrents can be scheduled only while the keep-alive is on, since iOS closes peer connections while Ferry is suspended; otherwise the option is unavailable with that reason.
 1. Free space is read from `volumeAvailableCapacityForImportantUsage` when a download is added, on launch, on each background wake, and after a removal in Ferry. A download that does not fit is offered When there is room instead of a disabled key, and starts on its own when it fits, posting a notification if Ferry is in the background.
