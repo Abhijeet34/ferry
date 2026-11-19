@@ -838,4 +838,78 @@ struct EngineTests {
         #expect(try await waitFor { try store.download(id)?.state == .completed })
         #expect(try Fixtures.sha256(engine.directory.appending(path: "file.bin")) == served.sha256)
     }
+
+    @Test func oneWaitingForRoomStaysInUpNextUntilItFitsThenStartsByItself() async throws {
+        let dir = try Fixtures.tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let served = try await serve(size: 2 * Self.mib, in: dir)
+        defer { served.server.stop() }
+        let store = try Store.inMemory()
+        let id = try #require(try store.add(url: served.url.absoluteString, waitsForRoom: true).id)
+        let free = Mutex<Int64>(Int64(Self.mib))
+        let engine = try engine(store, in: dir, freeSpace: { _ in free.withLock { $0 } })
+        await engine.start()
+        await engine.idle()
+
+        // It learned its size and went back to wait, without failing or fetching the body.
+        let waiting = try #require(try store.download(id))
+        #expect(waiting.state == .queued)
+        #expect(waiting.lastError == nil)
+        #expect(waiting.totalBytes == Int64(2 * Self.mib))
+        #expect(served.server.seen.requests == 1)
+        // Asked again with the disk still full, it is passed over: no new request.
+        await engine.start()
+        await engine.idle()
+        #expect(served.server.seen.requests == 1)
+
+        free.withLock { $0 = Int64(100 * Self.mib) }
+        await engine.start()
+        #expect(try await waitFor { try store.download(id)?.state == .completed })
+        #expect(try Fixtures.sha256(engine.directory.appending(path: "file.bin")) == served.sha256)
+    }
+
+    // MARK: - Start later
+
+    @Test func aDownloadSetToStartLaterWaitsForItsTimeThenStartsByItself() async throws {
+        let dir = try Fixtures.tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let served = try await serve(size: Self.mib, in: dir)
+        defer { served.server.stop() }
+        let store = try Store.inMemory()
+        let at = Date().addingTimeInterval(2)
+        let id = try #require(try store.add(url: served.url.absoluteString, startAfter: at).id)
+        let engine = try engine(store, in: dir)
+        await engine.start()
+        await engine.idle()
+        #expect(served.server.seen.requests == 0, "it reached the server before its time")
+        #expect(try store.download(id)?.state == .queued)
+
+        // Nothing else asks the queue to run: the engine wakes for the time on its own.
+        #expect(try await waitFor(.seconds(10)) { try store.download(id)?.state == .completed })
+        let started = try #require(try store.download(id)?.startedAt)
+        #expect(started >= at)
+    }
+
+    @Test func runNowStartsAScheduledDownloadAtOnceAndForgetsItsTime() async throws {
+        let dir = try Fixtures.tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let served = try await serve(size: Self.mib, in: dir)
+        defer { served.server.stop() }
+        let store = try Store.inMemory()
+        let id = try #require(try store.add(url: served.url.absoluteString, startAfter: Date().addingTimeInterval(3600)).id)
+        let engine = try engine(store, in: dir)
+        await engine.start()
+        await engine.idle()
+        #expect(served.server.seen.requests == 0)
+
+        try await engine.runNow(id) { _ in }
+        #expect(try await waitFor { try store.download(id)?.state == .completed })
+        #expect(try store.download(id)?.startAfter == nil)
+    }
+
+    @Test func aStartTimeInThePastIsNotKept() throws {
+        let store = try Store.inMemory()
+        let record = try store.add(url: "https://example.com/a.iso", startAfter: Date().addingTimeInterval(-60))
+        #expect(record.startAfter == nil)
+    }
 }

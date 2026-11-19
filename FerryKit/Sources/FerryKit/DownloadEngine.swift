@@ -192,8 +192,11 @@ public actor DownloadEngine {
     public func runNow(_ id: Int64, update: @escaping @Sendable (inout DownloadRecord) -> Void) async throws {
         try store.update(id) {
             update(&$0)
-            // `active` with no run is what nextRunnable takes first.
+            // `active` with no run is what nextRunnable takes first. Run now means now: a
+            // start time or a wait for room the owner set earlier no longer applies.
             $0.state = .active
+            $0.startAfter = nil
+            $0.waitsForRoom = false
         }
         guard online, runs[id] == nil else { return }
         if runs.count >= max(1, options.downloadsAtOnce()), let youngest = started.last(where: { $0 != id }) {
@@ -253,7 +256,11 @@ public actor DownloadEngine {
 
     private func scheduleWake() {
         wake?.cancel()
-        let waits = ((try? store.unfinished()) ?? []).compactMap { $0.kind == .http && $0.state == .queued ? $0.retryAt : nil }
+        let now = Date()
+        let waits = ((try? store.unfinished()) ?? []).flatMap { record -> [Date] in
+            guard record.kind == .http, record.state == .queued else { return [] }
+            return [record.retryAt, record.startAfter].compactMap { $0 }.filter { $0 > now }
+        }
         guard let next = waits.min() else { return }
         let delay = max(0, next.timeIntervalSinceNow)
         wake = Task { [weak self] in
@@ -288,7 +295,11 @@ public actor DownloadEngine {
         let now = Date()
         // Only unfinished rows, through the state index: Finished can hold tens of thousands.
         let busy = Set(runs.keys).union(halting)
-        let all = ((try? store.unfinished()) ?? []).filter { ($0.retryAt.map { $0 <= now } ?? true) && !busy.contains($0.id ?? -1) }
+        let free = options.freeSpace(directory)
+        let all = ((try? store.unfinished()) ?? []).filter { record in
+            guard !busy.contains(record.id ?? -1), record.retryAt.map({ $0 <= now }) ?? true else { return false }
+            return record.startAllowed(now: now, freeSpace: free)
+        }
         return all.first { $0.kind == .http && $0.state == .active } ?? all.first { $0.kind == .http && $0.state == .queued }
     }
 
@@ -323,7 +334,16 @@ public actor DownloadEngine {
                 let needed = total - ((try? store.checkpoint(for: id)).flatMap { $0 }.map { checkpoint in
                     checkpoint.ranges.reduce(Int64(0)) { $0 + ($1.flushed - $1.start) }
                 } ?? 0)
-                if needed > free { throw DownloadError.notEnoughSpace(needed: needed - free) }
+                if needed > free {
+                    // The owner chose to wait: it stays in Up next, and nextRunnable passes it over
+                    // until it fits, now that its size is known.
+                    if record.waitsForRoom {
+                        try store.update(id) { $0.state = .queued }
+                        onEvent("waiting-for-room id=\(id) needs=\(needed - free)")
+                        return
+                    }
+                    throw DownloadError.notEnoughSpace(needed: needed - free)
+                }
             }
             let download = SegmentedDownload(
                 url: url,

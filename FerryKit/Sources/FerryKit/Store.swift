@@ -40,6 +40,18 @@ public struct DownloadRecord: Codable, Sendable, Equatable, Identifiable, Fetcha
     public var folder: Data? = nil
     /// The owner's folder could not be used when the file finished, so it went to Ferry's.
     public var folderMissed: Bool = false
+    /// Not before this time: the owner chose Start later.
+    public var startAfter: Date? = nil
+    /// Starts only once the file fits; until then it waits in Up next instead of failing.
+    public var waitsForRoom: Bool = false
+
+    /// The owner's Start choice allows it now: not before its time, and, waiting for room, only
+    /// once it fits. A size not known yet lets it run far enough to learn it.
+    public func startAllowed(now: Date = Date(), freeSpace: Int64?) -> Bool {
+        if state == .queued, let startAfter, startAfter > now { return false }
+        if waitsForRoom, let totalBytes, let freeSpace, totalBytes - receivedBytes > freeSpace { return false }
+        return true
+    }
 
     public mutating func didInsert(_ inserted: InsertionSuccess) {
         id = inserted.rowID
@@ -215,6 +227,12 @@ public final class Store: Sendable {
                 t.add(column: "folderMissed", .boolean).notNull().defaults(to: false)
             }
         }
+        migrator.registerMigration("v7") { db in
+            try db.alter(table: "download") { t in
+                t.add(column: "startAfter", .datetime)
+                t.add(column: "waitsForRoom", .boolean).notNull().defaults(to: false)
+            }
+        }
         return migrator
     }
 
@@ -224,7 +242,9 @@ public final class Store: Sendable {
     /// cannot make the engine open a file:// or custom-scheme URL.
     @discardableResult
     /// `fileName` is a name the owner chose; it passes the same sanitizing as a server's name.
-    public func add(url string: String, sha256: String? = nil, fileName: String? = nil, now: Date = Date()) throws -> DownloadRecord {
+    /// `startAfter` and `waitsForRoom` are the owner's Start choice; neither starts it early.
+    public func add(url string: String, sha256: String? = nil, fileName: String? = nil, startAfter: Date? = nil,
+                    waitsForRoom: Bool = false, now: Date = Date()) throws -> DownloadRecord {
         let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
         // Checked here, when the owner can still fix it, not after the download finishes.
         let checksum = sha256?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -238,6 +258,8 @@ public final class Store: Sendable {
             receivedBytes: 0, validator: nil, priority: 0, sha256: checksum, lastError: nil, createdAt: now, updatedAt: now,
             startedAt: nil, finishedAt: nil, attempts: 0, host: Self.host(of: trimmed), serverReply: nil
         )
+        record.startAfter = startAfter.flatMap { $0 > now ? $0 : nil }
+        record.waitsForRoom = waitsForRoom
         try writer.write { db in try record.insert(db) }
         return record
     }
