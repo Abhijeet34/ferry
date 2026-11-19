@@ -35,6 +35,9 @@ public actor DownloadEngine {
         /// so a change applies without a restart. Below 1 counts as 1.
         public var downloadsAtOnce: @Sendable () -> Int = { 1 }
 
+        /// Bytes a second for all downloads together, asked on each read; nil is no limit.
+        public var speedLimit: @Sendable () -> Int64? = { nil }
+
         public init() {}
     }
 
@@ -62,6 +65,7 @@ public actor DownloadEngine {
     private var halting: Set<Int64> = []
     private var idleWaiters: [CheckedContinuation<Void, Never>] = []
     private var stopping = false
+    private let rateLimit: RateLimit
     private var online = true
     /// Starts the queue again when the earliest retry wait ends.
     private var wake: Task<Void, Never>?
@@ -80,6 +84,7 @@ public actor DownloadEngine {
         self.directory = directory
         self.partials = partials
         self.options = options
+        self.rateLimit = RateLimit(bytesPerSecond: options.speedLimit)
         Self.adoptLegacyPartials(from: directory.appending(path: ".partial"), into: partials)
         self.onProgress = onProgress
         self.onEvent = onEvent
@@ -308,6 +313,7 @@ public actor DownloadEngine {
                 userAgent: options.userAgent,
                 retryBaseDelay: options.retryBaseDelay,
                 sha256: record.sha256,
+                rateLimit: rateLimit,
                 progress: { bytes in onProgress(Progress(downloadID: id, receivedBytes: bytes, totalBytes: total)) },
                 checking: { hashed in
                     // The run log times the check from these two notes.

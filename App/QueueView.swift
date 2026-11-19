@@ -74,6 +74,8 @@ private struct QueueHeader: View {
     private func rateLine(_ reading: LiveMeter.Reading, waiting: Int) -> Text {
         // Each part only when it says something: no "0 up next" beside the last download.
         var parts: [String] = []
+        // Says why the queue is slower than the connection, so a limit is never a mystery.
+        if let limit = SpeedLimit.value { parts.append("limit \(Format.speed(Double(limit)))") }
         if waiting > 0 { parts.append("\(waiting) up next") }
         if let seconds = reading.secondsLeft, model.queue.allSatisfy({ $0.totalBytes != nil }) {
             parts.append("queue finishes about \(Format.clock(Date().addingTimeInterval(seconds)))")

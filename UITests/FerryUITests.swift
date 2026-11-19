@@ -163,6 +163,29 @@ final class FerryUITests: XCTestCase {
         XCTAssertTrue(reveal(moving("900 MB")), "raising the limit did not start the fourth")
     }
 
+    /// Speed limit: chosen in Settings, the Queue says so and its speed settles at the limit.
+    func testASpeedLimitHoldsTheQueueToIt() {
+        launch()
+        app.buttons["Settings"].firstMatch.tap()
+        let picker = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Speed limit'")).firstMatch
+        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        picker.tap()
+        app.buttons["1 MB/s"].firstMatch.tap()
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS '1 MB/s'")).firstMatch.waitForExistence(timeout: 5))
+        shot("settings-speed-limit")
+        app.buttons["Done"].firstMatch.tap()
+        let line = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'limit 1 MB/s'")).firstMatch
+        XCTAssertTrue(line.waitForExistence(timeout: 10), "the Queue does not say a limit is on")
+        // The meter smooths over several seconds; give it time to settle from the unlimited start.
+        sleep(12)
+        let speed = line.label.components(separatedBy: " · ").first ?? ""
+        let parts = speed.split(separator: " ")
+        let value = Double(parts.first ?? "") ?? .infinity
+        let megabytes = parts.last == "KB/s" ? value / 1000 : value
+        XCTAssertLessThanOrEqual(megabytes, 1.15, "the queue runs at \(speed) under a 1 MB/s limit")
+        shot("queue-speed-limit")
+    }
+
     func testSearchWithNothingInFerryShowsNoFilterHeading() {
         app.launchArguments = ["-ferryReset", "YES", "-saveFolderAsked", "YES"]
         app.launch()

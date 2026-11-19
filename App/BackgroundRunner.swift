@@ -55,6 +55,7 @@ final class BackgroundRunner {
         var options = DownloadEngine.Options()
         options.saveTarget = { SaveFolder.target() }
         options.downloadsAtOnce = { DownloadsAtOnce.value }
+        options.speedLimit = { SpeedLimit.value }
         // `-ferryFreeSpace N` pretends the disk has N bytes free, for the space-wait UI test.
         if let free = UserDefaults.standard.object(forKey: "ferryFreeSpace") as? Int64 ?? (UserDefaults.standard.string(forKey: "ferryFreeSpace")).flatMap(Int64.init) {
             options.freeSpace = { _ in free }
@@ -194,6 +195,7 @@ final class BackgroundRunner {
         UserDefaults.standard.removeObject(forKey: SaveFolder.askedKey)
         UserDefaults.standard.removeObject(forKey: Clipboard.offeredKey)
         UserDefaults.standard.removeObject(forKey: DownloadsAtOnce.key)
+        UserDefaults.standard.removeObject(forKey: SpeedLimit.key)
         for record in (try? store.downloads()) ?? [] {
             guard let id = record.id else { continue }
             // Best effort: a file that is already gone is the state we want.
@@ -428,6 +430,21 @@ private final class LatestProgress: Sendable {
     private let value = Mutex<[Int64: DownloadEngine.Progress]>([:])
     func set(_ progress: DownloadEngine.Progress) { value.withLock { $0[progress.downloadID] = progress } }
     func get() -> [DownloadEngine.Progress] { value.withLock { Array($0.values) } }
+}
+
+/// The owner's speed limit for all downloads together, in bytes a second, 0 for none; read by
+/// the engine on every read, so a change applies at once.
+enum SpeedLimit {
+    static let key = "speedLimit"
+    /// Decimal units, as every speed Ferry shows.
+    static let choices = [0, 512_000, 1_000_000, 2_000_000, 5_000_000, 10_000_000, 20_000_000]
+    static var value: Int64? {
+        let stored = UserDefaults.standard.integer(forKey: key)
+        return stored > 0 ? Int64(stored) : nil
+    }
+    static func title(_ choice: Int) -> String {
+        choice == 0 ? "No limit" : Format.speed(Double(choice))
+    }
 }
 
 /// The owner's "Downloads at once", read by the engine each time a slot frees.

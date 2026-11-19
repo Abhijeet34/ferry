@@ -64,6 +64,10 @@ public final class SegmentedDownload: NSObject, URLSessionDataDelegate, @uncheck
         var notBefore: ContinuousClock.Instant?
         /// Where the current reply ends when the server sent less of the range than asked.
         var servedEnd: Int64?
+        /// Whether the current request asked for a paced piece rather than the whole range.
+        var paced = false
+        /// Its next piece is already paid for from the speed limit's budget.
+        var reserved = false
 
         init(start: Int64, end: Int64, flushed: Int64) {
             self.start = start
@@ -84,6 +88,7 @@ public final class SegmentedDownload: NSObject, URLSessionDataDelegate, @uncheck
     public let destination: URL
     public let connections: Int
     private let bufferSize: Int
+    private let rateLimit: RateLimit?
     private let minSplit: Int64
     private let configuration: URLSessionConfiguration
     private let resume: Checkpoint?
@@ -153,6 +158,7 @@ public final class SegmentedDownload: NSObject, URLSessionDataDelegate, @uncheck
         retryBaseDelay: Duration = .milliseconds(500),
         regrowAfter: Duration = .seconds(30),
         sha256: String? = nil,
+        rateLimit: RateLimit? = nil,
         progress: (@Sendable (_ bytesReceived: Int64) -> Void)? = nil,
         checking: (@Sendable (_ bytesHashed: Int64) -> Void)? = nil,
         checkpoint: (@Sendable (Checkpoint) -> Void)? = nil
@@ -170,6 +176,7 @@ public final class SegmentedDownload: NSObject, URLSessionDataDelegate, @uncheck
         self.retryBaseDelay = retryBaseDelay
         self.regrowAfter = regrowAfter
         self.expectedSHA256 = sha256?.lowercased()
+        self.rateLimit = rateLimit
         self.progressHandler = progress
         self.checkingHandler = checking
         self.checkpointHandler = checkpoint
@@ -316,9 +323,39 @@ public final class SegmentedDownload: NSObject, URLSessionDataDelegate, @uncheck
 
     private func startSegment(_ segment: Segment) {
         guard let session, let probe else { return }
+        // Under a speed limit, each request asks for a quarter second's worth and the next waits
+        // until the shared budget is back in credit. Suspending a task did not hold the rate:
+        // URLSession kept reading the socket and handed over 50 MB at once on resume (measured
+        // 2026-11-19), so the only real brake is asking for less.
+        var last = segment.end - 1
+        if probe.acceptsRanges, let rateLimit, let rate = rateLimit.bytesPerSecond {
+            last = min(last, segment.cursor + max(64 << 10, rate / 4) - 1)
+            // The piece is paid for before it is asked for, under the budget's lock, so several
+            // connections cannot each see credit and all ask at once (25 percent over, measured).
+            if !segment.reserved {
+                segment.reserved = true
+                let wait = rateLimit.spend(Int(last - segment.cursor + 1))
+                if wait > .zero {
+                    // Back in `pending` with a start time, as a retry waits: a segment held
+                    // anywhere else is invisible to the finish check, which then closed the file
+                    // with a hole in it (checksum mismatch, 2026-11-19).
+                    segment.notBefore = clock.now + wait
+                    pending.append(segment)
+                    let parts = wait.components
+                    DispatchQueue.global().asyncAfter(deadline: .now() + Double(parts.seconds) + Double(parts.attoseconds) / 1e18) { [weak self] in
+                        self?.delegateQueue.addOperation { self?.fillSlots() }
+                    }
+                    return
+                }
+            }
+        }
+        segment.reserved = false
+        // Every request under a limit counts as paced, the last piece of a range included;
+        // only a request made before the limit was set asks for more than it should.
+        segment.paced = probe.acceptsRanges && rateLimit?.bytesPerSecond != nil
         var request = URLRequest(url: url)
         if probe.acceptsRanges {
-            request.setValue("bytes=\(segment.cursor)-\(segment.end - 1)", forHTTPHeaderField: "Range")
+            request.setValue("bytes=\(segment.cursor)-\(last)", forHTTPHeaderField: "Range")
             // If the file changed since the probe, the server answers 200 with the new file
             // instead of 206, and didReceive(response:) refuses it rather than splice two versions.
             if let validator = Validator.ifRange(probe.validator) {
@@ -378,6 +415,22 @@ public final class SegmentedDownload: NSObject, URLSessionDataDelegate, @uncheck
             received += Int64(take)
             failuresInARow = 0
             progressHandler?(received)
+        }
+        // A paced piece was paid for when asked for; a request from before the limit pays as
+        // its bytes arrive.
+        if !segment.paced { _ = rateLimit?.spend(data.count) }
+        // A limit set while this request was asking for the whole range: stop it here and ask
+        // for the rest in paced pieces, or the whole range would arrive at full speed.
+        if rateLimit?.bytesPerSecond != nil, !segment.paced, segment.remaining > 0, probe?.acceptsRanges == true {
+            guard flush(segment) else { return }
+            segments.removeValue(forKey: dataTask.taskIdentifier)
+            segment.task = nil
+            segment.servedEnd = nil
+            dataTask.cancel()
+            checkpoint(force: false)
+            pending.append(segment)
+            fillSlots()
+            return
         }
         if segment.remaining == 0 {
             guard flush(segment) else { return }

@@ -97,11 +97,11 @@ enum Format {
         return value.formatted(.number.precision(.fractionLength(0...places))) + " " + units[unit]
     }
 
-    /// One decimal under 100 MB/s, whole numbers above; the value itself is never rounded away.
+    /// Up to one decimal under 100 MB/s, whole numbers above, and no trailing zero, as sizes.
     static func speed(_ bytesPerSecond: Double) -> String {
         let mb = bytesPerSecond / 1_000_000
         if mb >= 100 { return "\(Int(mb.rounded())) MB/s" }
-        if mb >= 1 { return String(format: "%.1f MB/s", mb) }
+        if mb >= 1 { return mb.formatted(.number.precision(.fractionLength(0...1))) + " MB/s" }
         return "\(Int((bytesPerSecond / 1_000).rounded())) KB/s"
     }
 

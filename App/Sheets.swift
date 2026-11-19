@@ -431,6 +431,7 @@ struct SettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage("removeChoice") private var removeChoice = RemoveChoice.ask
     @AppStorage(DownloadsAtOnce.key) private var atOnce = DownloadsAtOnce.standard
+    @AppStorage(SpeedLimit.key) private var speedLimit = 0
 
     var body: some View {
         NavigationStack {
@@ -452,7 +453,19 @@ struct SettingsSheet: View {
                 } header: {
                     Text("Downloads")
                 } footer: {
-                    Text("The rest wait in Up next. Lowering it lets running downloads finish first.")
+                    Text("The rest wait in Up next. Lowering it lets running ones finish first.")
+                }
+                .card()
+                // Its own section, so each footer speaks for one control (four lines for two read
+                // as a block, 2026-11-19).
+                Section {
+                    Picker("Speed limit", selection: $speedLimit) {
+                        ForEach(SpeedLimit.choices, id: \.self) { Text(SpeedLimit.title($0)).tag($0) }
+                    }
+                    .pickerStyle(.menu)
+                    .font(.legible(.subheadline))
+                } footer: {
+                    Text("Shared by all downloads. One that iOS finishes in the background runs at full speed.")
                 }
                 .card()
                 Section("Removing") {

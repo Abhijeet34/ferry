@@ -21,7 +21,7 @@ struct EngineTests {
         return Served(server: server, url: try await server.start(), sha256: try Fixtures.sha256(source))
     }
 
-    private func engine(_ store: Store, in dir: URL, retryDelays: [Duration]? = nil, onProgress: @escaping @Sendable (DownloadEngine.Progress) -> Void = { _ in }, freeSpace: (@Sendable (URL) -> Int64?)? = nil, saveTarget: (@Sendable () -> DownloadEngine.SaveTarget)? = nil, atOnce: (@Sendable () -> Int)? = nil) throws -> DownloadEngine {
+    private func engine(_ store: Store, in dir: URL, retryDelays: [Duration]? = nil, onProgress: @escaping @Sendable (DownloadEngine.Progress) -> Void = { _ in }, freeSpace: (@Sendable (URL) -> Int64?)? = nil, saveTarget: (@Sendable () -> DownloadEngine.SaveTarget)? = nil, atOnce: (@Sendable () -> Int)? = nil, speedLimit: (@Sendable () -> Int64?)? = nil) throws -> DownloadEngine {
         let downloads = dir.appendingPathComponent("Downloads")
         try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
         var options = DownloadEngine.Options()
@@ -32,6 +32,7 @@ struct EngineTests {
         if let freeSpace { options.freeSpace = freeSpace }
         if let saveTarget { options.saveTarget = saveTarget }
         if let atOnce { options.downloadsAtOnce = atOnce }
+        if let speedLimit { options.speedLimit = speedLimit }
         return DownloadEngine(store: store, directory: downloads, partials: dir.appendingPathComponent("Partials"), options: options, onProgress: onProgress)
     }
 
@@ -119,6 +120,71 @@ struct EngineTests {
         #expect(records.first { $0.id == ids[0] }?.state == .paused, "the halted download was started again")
         #expect(records.filter { $0.id != ids[0] }.allSatisfy { $0.state == .completed })
         #expect(try store.checkpoint(for: ids[0]) != nil, "the halted download lost what it had")
+    }
+
+    /// Runs the queue and returns its average rate in bytes a second.
+    private func rate(of engine: DownloadEngine, bytes: Int) async -> Double {
+        let clock = ContinuousClock()
+        let began = clock.now
+        await engine.start()
+        await engine.idle()
+        return Double(bytes) / ((clock.now - began) / .seconds(1))
+    }
+
+    @Test func theSpeedLimitHoldsWithinATenthOverEveryConnection() async throws {
+        let dir = try Fixtures.tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let served = try await serve(size: 8 * Self.mib, in: dir)
+        defer { served.server.stop() }
+        let store = try Store.inMemory()
+        _ = try store.add(url: served.url.absoluteString)
+        let limit = Int64(2 * Self.mib)
+        let engine = try engine(store, in: dir, speedLimit: { limit })
+        let measured = await rate(of: engine, bytes: 8 * Self.mib)
+
+        #expect(abs(measured - Double(limit)) / Double(limit) < 0.1, "measured \(Int(measured)) B/s against \(limit)")
+        #expect(try Fixtures.sha256(engine.directory.appending(path: visibleFiles(engine)[0])) == served.sha256)
+    }
+
+    /// A limit set while every connection is asking for its whole range slows the download
+    /// within two seconds, holds the rate after that, and the file still arrives intact.
+    @Test func aLimitSetMidDownloadAppliesAtOnceOverAllItsConnections() async throws {
+        let dir = try Fixtures.tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let served = try await serve(size: 48 * Self.mib, in: dir)
+        defer { served.server.stop() }
+        let store = try Store.inMemory()
+        _ = try store.add(url: served.url.absoluteString)
+        let limit = Mutex<Int64?>(nil)
+        let received = Mutex<Int64>(0)
+        let engine = try engine(store, in: dir, onProgress: { progress in received.withLock { $0 = max($0, progress.receivedBytes) } }, speedLimit: { limit.withLock { $0 } })
+        await engine.start()
+        while received.withLock({ $0 }) < 8 * Int64(Self.mib) { try await Task.sleep(for: .milliseconds(5)) }
+        let rate = Int64(4 * Self.mib)
+        limit.withLock { $0 = rate }
+        try await Task.sleep(for: .seconds(2))
+        let from = received.withLock { $0 }
+        try await Task.sleep(for: .seconds(4))
+        let measured = Double(received.withLock { $0 } - from) / 4
+        await engine.idle()
+
+        #expect(abs(measured - Double(rate)) / Double(rate) < 0.1, "measured \(Int(measured)) B/s against \(rate)")
+        #expect(try Fixtures.sha256(engine.directory.appending(path: visibleFiles(engine)[0])) == served.sha256)
+    }
+
+    @Test func downloadsRunningTogetherShareOneSpeedLimit() async throws {
+        let dir = try Fixtures.tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let served = [try await serve(size: 4 * Self.mib, in: dir, name: "a"), try await serve(size: 4 * Self.mib, in: dir, name: "b")]
+        defer { served.forEach { $0.server.stop() } }
+        let store = try Store.inMemory()
+        for each in served { _ = try store.add(url: each.url.absoluteString) }
+        let limit = Int64(2 * Self.mib)
+        let engine = try engine(store, in: dir, atOnce: { 2 }, speedLimit: { limit })
+        let measured = await rate(of: engine, bytes: 8 * Self.mib)
+
+        #expect(abs(measured - Double(limit)) / Double(limit) < 0.1, "measured \(Int(measured)) B/s against \(limit)")
+        #expect(try store.downloads().allSatisfy { $0.state == .completed })
     }
 
     @Test func theQueueRunsByPriorityAndNamesFilesFromTheServer() async throws {
