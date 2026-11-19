@@ -141,6 +141,16 @@ final class FerryUITests: XCTestCase {
         XCTAssertTrue(queue.isSelected, "a plain tap no longer chooses")
     }
 
+    /// With nothing in Ferry, Search shows its empty state and no heading over an empty list.
+    func testSearchWithNothingInFerryShowsNoFilterHeading() {
+        app.launchArguments = ["-ferryReset", "YES", "-saveFolderAsked", "YES"]
+        app.launch()
+        app.buttons["Search"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Nothing to search yet"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["Filters"].exists, "a Filters heading over no filters")
+        shot("search-empty")
+    }
+
     func testSearchListsFiltersThenFindsByName() {
         launch()
         tab("Search")

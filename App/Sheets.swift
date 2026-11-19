@@ -10,9 +10,12 @@ struct SearchView: View {
 
     var body: some View {
         SelectableList {
-            if text.isEmpty && tokens.isEmpty {
+            let offered = FilterToken.all.filter { (model.counts[$0.filter] ?? 0) > 0 }
+            // No heading over nothing: with no filter to offer, the screen is the field alone,
+            // or the empty state when there is nothing to search at all.
+            if text.isEmpty && tokens.isEmpty && !offered.isEmpty {
                 Section {
-                    ForEach(FilterToken.all.filter { (model.counts[$0.filter] ?? 0) > 0 }) { token in
+                    ForEach(offered) { token in
                         Button { tokens = [token] } label: {
                             // Harbour's compact filter rows: 15 points, the count in slate.
                             HStack {
@@ -32,7 +35,7 @@ struct SearchView: View {
                     Text("Filters").textCase(nil).font(.legible(.subheadline, weight: .semibold))
                 }
                 .card()
-            } else {
+            } else if !text.isEmpty || !tokens.isEmpty {
                 let found = groups
                 let count = found.reduce(0) { $0 + $1.rows.count }
                 ForEach(found, id: \.title) { group in
