@@ -131,10 +131,8 @@ struct SaveFolderRow: View {
                 }
                 Button("Choose a folder…", systemImage: "folder.badge.plus") { picking = true }
             } label: {
-                // Body size, as the system menu pickers beside it set their values.
                 Label(current, systemImage: "chevron.up.chevron.down")
                     .labelStyle(TrailingIcon())
-                    .font(.legible(.body))
             }
         }
         .font(.legible(.subheadline))

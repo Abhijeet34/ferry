@@ -633,7 +633,7 @@ final class FerryUITests: XCTestCase {
         let row = app.staticTexts["Xcode_27.1.xip"]
         XCTAssertTrue(reveal(row))
         row.press(forDuration: 1.0)
-        app.buttons["Copy"].firstMatch.tap()
+        app.buttons["Copy link"].firstMatch.tap()
         app.buttons["Add"].firstMatch.tap()
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         XCTAssertFalse((field.value as? String ?? "").contains("Xcode"), "Ferry offered back its own copy")
@@ -670,9 +670,11 @@ final class FerryUITests: XCTestCase {
     /// Picks from a menu; a tap made while the menu is still opening is lost, so try again until
     /// `until` shows the choice took.
     private func choose(_ item: String, from menu: XCUIElement, until: XCUIElement) {
+        // By its start: "Tonight, after 1:00 AM" follows the phone's clock setting.
+        let choice = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", item)).firstMatch
         for _ in 0..<4 {
-            if !app.buttons[item].firstMatch.exists { menu.tap() }
-            let choice = app.buttons[item].firstMatch
+            // Opened only when shut: a tap on an open menu chooses whatever lies under it.
+            if !choice.exists { menu.tap() }
             if choice.waitForExistence(timeout: 3) { choice.tap() }
             if until.waitForExistence(timeout: 2) { return }
         }
@@ -701,8 +703,9 @@ final class FerryUITests: XCTestCase {
         let start = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Start'")).firstMatch
         XCTAssertTrue(reveal(start))
         let key = app.buttons["Add to queue 3.1 GB"]
-        choose("Tonight, after 01:00", from: start, until: key)
+        choose("Tonight", from: start, until: key)
         XCTAssertTrue(key.exists, "the key does not say Add to queue")
+        XCTAssertTrue(start.label.contains("Tonight"), "Start reads \(start.label), not Tonight")
         shot("add-start-tonight")
         key.tap()
         let row = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Starts after'")).firstMatch
@@ -806,6 +809,8 @@ final class FerryUITests: XCTestCase {
         openSettings()
         XCTAssertTrue(app.buttons["When you remove a download"].waitForExistence(timeout: 5) || app.staticTexts["When you remove a download"].exists)
         shot("settings")
+        // The list builds rows as they scroll in; About is the last.
+        XCTAssertTrue(reveal(app.buttons["About Ferry"]))
         app.buttons["About Ferry"].tap()
         XCTAssertTrue(app.staticTexts["Version 0.1 (1)"].waitForExistence(timeout: 5))
         shot("about")
@@ -942,7 +947,7 @@ final class FerryUITests: XCTestCase {
     func testEachRowIsTheControlItsGlyphPromises() {
         launch()
         openSettings()
-        XCTAssertTrue(app.buttons["About Ferry"].waitForExistence(timeout: 5), "About is not a button")
+        XCTAssertTrue(reveal(app.buttons["About Ferry"]), "About is not a button")
         // A menu picker's label carries its value: "When you remove a download, Ask".
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'When you remove a download'")).firstMatch.exists, "the Remove choice is not a menu button")
         XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS 'free on this'")).firstMatch.exists, "a fixed value is a control")
@@ -961,8 +966,8 @@ final class FerryUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Cancel"].waitForExistence(timeout: 10), "Ferry's folder did not open")
         XCTAssertEqual(app.state, .runningForeground, "showing the folder left Ferry")
         app.buttons["Cancel"].tap()
-        XCTAssertTrue(app.staticTexts["Time downloading"].exists, "a finished file does not say how long it took")
-        XCTAssertFalse(app.buttons["Time downloading"].exists, "a fixed value is a control")
+        XCTAssertTrue(app.staticTexts["Download time"].exists, "a finished file does not say how long it took")
+        XCTAssertFalse(app.buttons["Download time"].exists, "a fixed value is a control")
         app.buttons["BackButton"].firstMatch.tap()
 
         tab("Queue")
@@ -1006,6 +1011,8 @@ final class FerryUITests: XCTestCase {
         openSettings()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
         sweep("Settings")
+        // The list builds rows as they scroll in; About is the last.
+        XCTAssertTrue(reveal(app.buttons["About Ferry"]))
         app.buttons["About Ferry"].tap()
         XCTAssertTrue(app.navigationBars["About"].waitForExistence(timeout: 5))
         sweep("About")

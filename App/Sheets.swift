@@ -32,7 +32,7 @@ struct SearchView: View {
                     }
                 } header: {
                     // A whole word: "Show only" read as half a sentence above the rows (2026-11-19).
-                    Text("Filters").textCase(nil).font(.legible(.subheadline, weight: .semibold))
+                    Text("Filters").sectionHeading()
                 }
                 .card()
             } else if !text.isEmpty || !tokens.isEmpty {
@@ -260,7 +260,7 @@ struct AddSheet: View {
                             }
                         }
                     } header: {
-                        Text("\(links.count) links").textCase(nil)
+                        Text("\(links.count) links").sectionHeading()
                     } footer: {
                         Text("Each is checked when its turn comes, and any that fails waits under Needs attention.")
                     }
@@ -287,10 +287,8 @@ struct AddSheet: View {
                         if let length = result.length, let free = model.freeSpace, free >= length {
                             LabeledContent("Free after download", value: Format.bytes(free - length))
                         }
-                        Picker("Start", selection: Binding(get: { start }, set: { start = $0; startChosen = true })) {
-                            ForEach(StartChoice.allCases) { Text($0.title).tag($0) }
-                        }
-                        .pickerStyle(.menu)
+                        ChoiceRow(title: "Start", selection: Binding(get: { start }, set: { start = $0; startChosen = true }),
+                                  choices: StartChoice.allCases, name: \.title)
                         if start == .later {
                             DatePicker("Start at", selection: $startTime, in: Date.now..., displayedComponents: [.date, .hourAndMinute])
                         }
@@ -481,6 +479,45 @@ struct AddSheet: View {
 }
 
 /// Only settings whose feature exists appear; each later phase adds its own.
+/// A row whose value is chosen from a menu, the same height and type as every other fact row:
+/// the system menu picker set its value larger and padded its row taller (design review,
+/// 2026-11-19). VoiceOver reads the name and the choice together.
+struct ChoiceRow<Value: Hashable>: View {
+    let title: String
+    @Binding var selection: Value
+    let choices: [Value]
+    let name: (Value) -> String
+
+    var body: some View {
+        // The whole row opens the menu, as a system picker's does: with only the value as the
+        // menu's button, a tap on the row's middle did nothing (2026-11-19).
+        Menu {
+            ForEach(choices, id: \.self) { choice in
+                Button {
+                    selection = choice
+                } label: {
+                    if choice == selection {
+                        Label(name(choice), systemImage: "checkmark")
+                    } else {
+                        Text(name(choice))
+                    }
+                }
+            }
+        } label: {
+            LabeledContent(title) {
+                Label(name(selection), systemImage: "chevron.up.chevron.down")
+                    .labelStyle(TrailingIcon())
+                    .foregroundStyle(Palette.ink)
+            }
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .font(.legible(.subheadline))
+        .accessibilityLabel("\(title), \(name(selection))")
+    }
+}
+
 struct SettingsSheet: View {
     let model: AppModel
     @Environment(\.dismiss) private var dismiss
@@ -493,10 +530,12 @@ struct SettingsSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Storage") {
+                Section {
                     StorageBar()
                         .listRowBackground(Color.clear)
                         .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                } header: {
+                    Text("Storage").sectionHeading()
                 }
                 // Harbour frame 07: every group under a heading, at most one short note each.
                 // Three notes in a row, one per control, read as one block with the next heading
@@ -510,13 +549,9 @@ struct SettingsSheet: View {
                     }
                     .onChange(of: atOnce) { model.downloadsAtOnceChanged() }
                     .font(.legible(.subheadline))
-                    Picker("Speed limit", selection: $speedLimit) {
-                        ForEach(SpeedLimit.choices, id: \.self) { Text(SpeedLimit.title($0)).tag($0) }
-                    }
-                    .pickerStyle(.menu)
-                    .font(.legible(.subheadline))
+                    ChoiceRow(title: "Speed limit", selection: $speedLimit, choices: SpeedLimit.choices, name: SpeedLimit.title)
                 } header: {
-                    Text("Downloads")
+                    Text("Downloads").sectionHeading()
                 } footer: {
                     Text("The rest wait in Up next. All of them share the speed limit.")
                 }
@@ -531,17 +566,15 @@ struct SettingsSheet: View {
                     .font(.legible(.subheadline))
                     .tint(Palette.ok)
                 } header: {
-                    Text("Network and battery")
+                    Text("Network and battery").sectionHeading()
                 } footer: {
-                    Text("Waiting downloads carry on by themselves.")
+                    Text("Downloads waiting for Wi-Fi or for Low Power Mode to end carry on by themselves.")
                 }
                 .card()
-                Section("Removing") {
-                    Picker("When you remove a download", selection: $removeChoice) {
-                        ForEach(RemoveChoice.allCases) { Text($0.title).tag($0) }
-                    }
-                    .pickerStyle(.menu)
-                    .font(.legible(.subheadline))
+                Section {
+                    ChoiceRow(title: "When you remove a download", selection: $removeChoice, choices: RemoveChoice.allCases, name: \.title)
+                } header: {
+                    Text("Removing").sectionHeading()
                 }
                 .card()
                 Section {
@@ -728,10 +761,34 @@ struct StorageBar: View {
             }
             .frame(height: 4)
             .accessibilityHidden(true)
+            // Harbour frame 07's key: the bar alone did not say what its fill measured (design
+            // review, 2026-11-19). The figures are above it, so the key names only the parts.
+            HStack(spacing: 14) {
+                key("Ferry", Palette.signal)
+                key("Everything else", Palette.mist)
+                key("Free", Palette.fill)
+            }
+            .font(.legible(.caption1))
+            .foregroundStyle(Palette.slate)
+            .accessibilityHidden(true)
         }
-        .padding(.vertical, 4)
+        .padding(.top, 4)
+        // The list clips each section to its rounded corner even with a clear card; the key's
+        // first dot sat in that corner and lost its left edge (2026-11-19).
+        .padding(.bottom, 14)
         .task { usage = await Self.measure() }
         .ferryFolder(isPresented: $showsFolder)
+    }
+
+    private func key(_ name: String, _ color: Color) -> some View {
+        HStack(spacing: 5) {
+            Circle().fill(color).frame(width: 8, height: 8)
+                .overlay {
+                    // Free is the track's own colour, so it needs an edge to be seen.
+                    if color == Palette.fill { Circle().strokeBorder(Palette.rule, lineWidth: 1) }
+                }
+            Text(name)
+        }
     }
 
     private nonisolated static func folderSize(_ folder: URL, keys: Set<URLResourceKey>) -> Int64 {

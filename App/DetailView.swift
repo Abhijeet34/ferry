@@ -59,7 +59,7 @@ struct DetailView: View {
             Section {
                 details(record)
             } header: {
-                Text("Details").textCase(nil).font(.legible(.subheadline, weight: .semibold))
+                Text("Details").sectionHeading()
             }
             .card()
         }
@@ -163,7 +163,7 @@ struct DetailView: View {
         case .active where !model.online:
             return "\(Format.bytes(reading.received))\(of) · \(model.waitReason(for: record) ?? "")"
         case .active:
-            let speed = reading.bytesPerSecond.map { " at \(Format.speed($0))" } ?? ""
+            let speed = reading.bytesPerSecond.map { " at \(Format.rate($0))" } ?? ""
             return "\(Format.bytes(reading.received))\(of)\(speed)"
         case .paused: return "\(Format.bytes(reading.received))\(of) · paused"
         case .queued where model.waitReason(for: record) == nil && !model.canStart(record):
@@ -195,7 +195,9 @@ struct DetailView: View {
             // counted have none and show nothing rather than a guess.
             if record.activeSeconds > 0, let total = record.totalBytes {
                 let seconds = max(0.1, record.activeSeconds)
-                LabeledContent("Time downloading", value: "\(Format.duration(seconds)) · \(Format.speed(Double(total) / seconds)) average")
+                // Short enough to sit beside its label at the default size: "under a second ·
+                // 1.3 MB/s average" was cut to "under a sec…B/s average" (2026-11-19).
+                LabeledContent("Download time", value: "\(seconds < 1 ? "under 1 s" : Format.duration(seconds)) at \(Format.speed(Double(total) / seconds))")
             }
         }
         if record.state == .failed {
@@ -220,7 +222,7 @@ struct DetailView: View {
             }
             if let host = record.host { LabeledContent("From", value: host) }
             if ranges != nil {
-                LabeledContent("Can resume if the connection drops") {
+                LabeledContent("Resumes if the connection drops") {
                     Label("Yes", systemImage: "checkmark").labelStyle(TightLabel()).foregroundStyle(Palette.ok)
                 }
             }

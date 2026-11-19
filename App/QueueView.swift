@@ -92,7 +92,7 @@ private struct QueueHeader: View {
         }
         let rest = parts.joined(separator: " · ")
         guard let speed = reading.bytesPerSecond, speed > 0 else { return Text(rest) }
-        let rate = Text(Format.speed(speed)).font(.legible(.subheadline, weight: .semibold)).foregroundStyle(Palette.ink)
+        let rate = Text(Format.rate(speed)).font(.legible(.subheadline, weight: .semibold)).foregroundStyle(Palette.ink)
         return rest.isEmpty ? rate : Text("\(rate) · \(rest)")
     }
 }
@@ -271,8 +271,8 @@ struct DownloadRow: View {
             ControlGroup {
                 stateAction
                 if let url = URL(string: record.url) {
-                    Button("Copy", systemImage: "doc.on.doc") { Clipboard.copy(url) }
-                    ShareLink("Share", item: url)
+                    Button("Copy link", systemImage: "doc.on.doc") { Clipboard.copy(url) }
+                    ShareLink("Share link", item: url)
                 }
             }
             .tint(Palette.ink)

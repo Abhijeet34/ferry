@@ -105,6 +105,15 @@ enum Format {
         return "\(Int((bytesPerSecond / 1_000).rounded())) KB/s"
     }
 
+    /// A live rate: always one decimal under 100 MB/s, so a tick from 18.7 to 19.0 keeps its
+    /// width and the words after it stay put (PLAN.md goal 4); `speed` is for fixed values.
+    static func rate(_ bytesPerSecond: Double) -> String {
+        let mb = bytesPerSecond / 1_000_000
+        if mb >= 100 { return "\(Int(mb.rounded())) MB/s" }
+        if mb >= 1 { return mb.formatted(.number.precision(.fractionLength(1))) + " MB/s" }
+        return "\(Int((bytesPerSecond / 1_000).rounded())) KB/s"
+    }
+
     /// Follows the phone's 12- or 24-hour setting.
     static func clock(_ date: Date) -> String {
         date.formatted(date: .omitted, time: .shortened)
@@ -377,6 +386,14 @@ struct KeyButtonStyle: ButtonStyle {
 extension ButtonStyle where Self == KeyButtonStyle {
     static var primary: KeyButtonStyle { KeyButtonStyle(lit: true) }
     static var tonal: KeyButtonStyle { KeyButtonStyle(lit: false) }
+}
+
+extension Text {
+    /// A list section's heading, one style on every screen: the system's grey was fainter than
+    /// the Queue's slate headings and under 4.5:1 (design review, 2026-11-19).
+    @MainActor func sectionHeading() -> some View {
+        textCase(nil).font(.legible(.subheadline, weight: .semibold)).foregroundStyle(Palette.slate)
+    }
 }
 
 extension View {

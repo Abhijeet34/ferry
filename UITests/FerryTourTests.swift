@@ -81,6 +81,8 @@ final class FerryTourTests: XCTestCase {
             }
             // The folder sheet's dismissal must end before About can open.
             let about = app.buttons["About Ferry"]
+            // The last row, built only once scrolled to.
+            for _ in 0..<3 where !about.exists { app.swipeUp() }
             XCTAssertTrue(about.waitForExistence(timeout: 10))
             sleep(1)
             about.tap()
