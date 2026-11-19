@@ -55,3 +55,15 @@ The runs also surfaced engine requirements that are not about background executi
 
 The spike's logs in [`data/0002/`](data/0002/) reproduce every number above through the summary script described in `spikes/bgthroughput/README.md`.
 Phase 2's acceptance test repeats the `continued` row on battery, unlocked and locked, and fails if background throughput falls below 80 percent of foreground or the task expires within 10 minutes.
+
+## Addendum, 2026-11-19: Stop on the banner pauses
+
+iOS calls the continued task's `expirationHandler` both when the owner presses Stop on its banner and when it takes the time back, and offers no way to tell the two apart ([Apple forums 818889](https://developer.apple.com/forums/thread/818889), [805088](https://developer.apple.com/forums/thread/805088)).
+The task's `progress.isCancelled` read `false` for the owner's Stop on the iPhone 13.
+Every expiry logged on the phone that day was the owner's Stop.
+Ferry therefore pauses every web download that is running or waiting on any expiry, keeps its bytes, and shows Resume.
+The rejected alternative, handing off to the background session, kept downloading after Stop, with nothing in Ferry to resume.
+The cost: if iOS itself ever ends the time, the owner returns to paused downloads, one tap from resuming.
+The store stays open until the pauses are saved; closing it as the task ended refused every pause and the downloads started again on return.
+The request is made when a run starts while Ferry is in use; a request made as the owner left was accepted but never run.
+One banner covers the queue: the file's name for one download, "N downloads" for several, and the run's combined bytes as the subtitle.
