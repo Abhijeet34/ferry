@@ -89,6 +89,13 @@ final class AppModel {
             runner = nil
             failure = "Ferry could not open its list of downloads. \(error.localizedDescription)"
         }
+        runner?.notifier.retry = { [weak self] in self?.retry($0) }
+        runner?.notifier.pasteNewLink = { [weak self] in self?.pasteNewLink($0) }
+        runner?.notifier.remove = { [weak self] id in
+            guard let self else { return }
+            // As the owner's remove setting says, deleting the file only when they chose that.
+            remove([id], deleteFile: UserDefaults.standard.string(forKey: "removeChoice") == RemoveChoice.deleteFile.rawValue)
+        }
         refresh()
         beat = Task { [weak self] in
             while !Task.isCancelled {
@@ -332,6 +339,8 @@ final class AppModel {
         }
         refresh()
         runner?.start()
+        // After the first download starts, where being told it finished makes sense (PLAN.md Phase 5).
+        runner?.notifier.askOnce()
     }
 
     /// Adds each link through the store's gate; returns the ones it refused.
@@ -344,6 +353,7 @@ final class AppModel {
         }
         refresh()
         runner?.start()
+        if refused.count < links.count { runner?.notifier.askOnce() }
         return refused
     }
 
@@ -357,6 +367,11 @@ final class AppModel {
         guard let library = runner?.torrents?.library, let hash = try? TorrentSession.parse(magnet: link).infoHash,
               let kept = TorrentFiles.kept(infoHash: hash, in: library) else { return nil }
         return try? TorrentSession.files(ofTorrent: kept.path)
+    }
+
+    /// The owner opened the file: its notification has said all it had to.
+    func opened(_ id: Int64) {
+        runner?.notifier.clear([id])
     }
 
     /// A magnet's file list from peers, for Add, kept so it is never fetched twice; nil when the
@@ -528,6 +543,7 @@ final class AppModel {
 
     /// Several at once, as Select does; one Undo brings them all back.
     func remove(_ ids: [Int64], deleteFile: Bool) {
+        runner?.notifier.clear(ids)
         commitPendingRemoval()
         let records = ids.compactMap(download)
         guard !records.isEmpty else { return }

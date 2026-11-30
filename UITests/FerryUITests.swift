@@ -983,6 +983,58 @@ final class FerryUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Seeded-Pack"].waitForExistence(timeout: 60), "the torrent did not finish")
     }
 
+    /// iOS's question after the first download starts, answered Allow on the springboard.
+    private func allowNotifications() {
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let allow = springboard.buttons["Allow"]
+        // Asked once per install: a simulator that answered before shows nothing.
+        if allow.waitForExistence(timeout: 4) { allow.tap() }
+    }
+
+    /// A notification naming `name` in Notification Center, pulled down from the top. A finished
+    /// download posts passively (PLAN.md Phase 5), which iOS delivers there without a banner.
+    private func notification(naming name: String) -> Bool {
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let top = springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.005))
+        top.press(forDuration: 0.1, thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.7)))
+        let found = springboard.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch
+            .waitForExistence(timeout: 10)
+        XCUIDevice.shared.press(.home)
+        return found
+    }
+
+    /// A torrent that finishes with Ferry away posts a notification naming it. Keep going holds
+    /// Ferry running here: the simulator gives a web download no continued task, so its row could
+    /// not be written in the background. The switches' rules are NotificationRuleTests'.
+    func testATorrentThatFinishesWithFerryAwayNotifies() throws {
+        let magnet = try XCTUnwrap(ProcessInfo.processInfo.environment["FERRY_MAGNET"], "uitest.sh started no seeder")
+        // 25.2 MB at 1 MB/s: it finishes about 25 s after it starts, with Ferry away.
+        app.launchArguments = ["-ferryReset", "YES", "-saveFolderAsked", "YES", "-speedLimit", "1000000"]
+        app.launch()
+        flip("Keep going when iOS would stop")
+        typeLink(magnet)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Magnet link'")).firstMatch.waitForExistence(timeout: 5))
+        app.buttons["Download"].firstMatch.tap()
+        allowNotifications()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'of 25.2 MB'")).firstMatch.waitForExistence(timeout: 30),
+                      "the torrent never started")
+        XCUIDevice.shared.press(.home)
+        // Away well past the 25 s it takes, so it finishes with Ferry off screen.
+        sleep(50)
+        XCTAssertTrue(notification(naming: "Seeded-Sample.bin"), "no notification said the torrent finished")
+        app.activate()
+    }
+
+    /// Notifications refused in iOS: Settings greys both switches and says where to allow them.
+    func testRefusedNotificationsAreNamedInSettings() {
+        launch(["-ferryPretendNotificationsDenied", "YES"])
+        openSettings()
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Notifications' AND label CONTAINS 'Off, allow in Settings'")).firstMatch
+        XCTAssertTrue(reveal(row), "refused notifications are not named in Settings")
+        XCTAssertFalse(app.switches["When a download finishes"].firstMatch.isEnabled, "the switch works with notifications refused")
+        shot("settings-notifications-off")
+    }
+
     /// On cellular with Use cellular data off, a torrent waits for Wi-Fi as a web download does.
     func testATorrentWaitsForWiFiWithCellularOff() throws {
         let magnet = try XCTUnwrap(ProcessInfo.processInfo.environment["FERRY_MAGNET"], "uitest.sh started no seeder")
