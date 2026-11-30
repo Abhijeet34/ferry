@@ -37,6 +37,12 @@ public actor DownloadEngine {
 
         /// Bytes a second for all downloads together, asked on each read; nil is no limit.
         public var speedLimit: @Sendable () -> Int64? = { nil }
+        /// A media link's streams for a page and a yt-dlp format, asked again before every run,
+        /// since stream links expire (PLAN.md Phase 4b). The app reads them with yt-dlp; nil
+        /// format means the first Ferry offers. Unset, media links fail.
+        public var resolveMedia: @Sendable (_ page: String, _ format: String?) async throws -> [MediaStream] = { _, _ in
+            throw DownloadError.mediaUnavailable
+        }
 
         public init() {}
     }
@@ -161,6 +167,21 @@ public actor DownloadEngine {
         } catch CocoaError.fileNoSuchFile {
             // Already gone is the state wanted.
         }
+        discardMedia(id)
+    }
+
+    /// Everything kept privately for a download: its partial file, and a media link's streams,
+    /// progress and chosen format, which would otherwise carry into a new link or a new download
+    /// that reuses the id. Best effort: what is left behind is only wasted space.
+    public nonisolated func discardPartial(_ id: Int64) {
+        try? FileManager.default.removeItem(at: partialFile(for: id))
+        discardMedia(id)
+    }
+
+    private nonisolated func discardMedia(_ id: Int64) {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: partials.path)) ?? []
+        // Best effort, as above.
+        for name in names where name.hasPrefix("\(id).") { try? FileManager.default.removeItem(at: partials.appending(path: name)) }
     }
 
     /// Starts downloads until the limit is reached or nothing is runnable; returns at once.
@@ -350,7 +371,7 @@ public actor DownloadEngine {
         let delay: TimeInterval
         if let rows = queueRows() {
             let waits = rows.flatMap { record -> [Date] in
-                guard record.kind == .http, record.state == .queued else { return [] }
+                guard record.kind != .torrent, record.state == .queued else { return [] }
                 return [record.retryAt, record.startAfter].compactMap { $0 }.filter { $0 > now }
             }
             guard let next = waits.min() else { return }
@@ -428,7 +449,8 @@ public actor DownloadEngine {
             guard !busy.contains(record.id ?? -1), record.retryAt.map({ $0 <= now }) ?? true else { return false }
             return record.startAllowed(now: now, freeSpace: free)
         }
-        return all.first { $0.kind == .http && $0.state == .active } ?? all.first { $0.kind == .http && $0.state == .queued }
+        // Web files and media links alike; torrents are the torrent engine's.
+        return all.first { $0.kind != .torrent && $0.state == .active } ?? all.first { $0.kind != .torrent && $0.state == .queued }
     }
 
     private func run(_ record: DownloadRecord) async {
@@ -442,95 +464,101 @@ public actor DownloadEngine {
                 if $0.startedAt == nil { $0.startedAt = Date() }
             }
             try FileManager.default.createDirectory(at: partialFile(for: id).deletingLastPathComponent(), withIntermediateDirectories: true)
-            var fileName = record.fileName
-            // Probed until the size is known: a name chosen when adding skips only the naming.
-            if fileName == nil || record.totalBytes == nil {
-                let session = URLSession(configuration: options.configuration)
-                probes[id] = session
-                defer {
-                    probes[id] = nil
-                    session.finishTasksAndInvalidate()
-                }
-                // A Pause that came while this run was being set up is honoured before asking.
-                if stopping || halting.contains(id) { throw CancellationError() }
-                let probe: ProbeResult
-                do {
-                    probe = try await Probe.run(url, session: session)
-                } catch where stopping || halting.contains(id) {
-                    throw CancellationError()
-                }
-                let name = fileName ?? probe.fileName
-                fileName = name
-                try store.update(id) { $0.fileName = name; $0.totalBytes = probe.length }
-            }
-            let store = self.store
-            let onProgress = self.onProgress
-            let onEvent = self.onEvent
-            let total = try store.download(id)?.totalBytes
-            // A file that cannot fit stops before any of it is fetched, not partway through with the
-            // disk full. Waiting for room is Phase 3b's stored waitingForSpace state (PLAN.md).
-            if let total, let free = freeSpace(besides: id) {
-                let needed = total - ((try? store.checkpoint(for: id)).flatMap { $0 }.map { checkpoint in
-                    checkpoint.ranges.reduce(Int64(0)) { $0 + ($1.flushed - $1.start) }
-                } ?? 0)
-                if needed > free {
-                    // The owner chose to wait: it stays in Up next, and nextRunnable passes it over
-                    // until it fits, now that its size is known.
-                    if record.waitsForRoom {
-                        try store.update(id) { $0.state = .queued }
-                        waitedForRoom.insert(id)
-                        onEvent("waiting-for-room id=\(id) needs=\(needed - free)")
-                        return
+            let fetched: (file: URL, name: String, bytes: Int64)
+            if record.kind == .media {
+                fetched = try await fetchMedia(record, id: id)
+            } else {
+                var fileName = record.fileName
+                // Probed until the size is known: a name chosen when adding skips only the naming.
+                if fileName == nil || record.totalBytes == nil {
+                    let session = URLSession(configuration: options.configuration)
+                    probes[id] = session
+                    defer {
+                        probes[id] = nil
+                        session.finishTasksAndInvalidate()
                     }
-                    throw DownloadError.notEnoughSpace(needed: needed - free)
-                }
-            }
-            if waitedForRoom.remove(id) != nil, let started = try store.download(id) {
-                onNotice(started, .startedWithRoom)
-            }
-            let download = SegmentedDownload(
-                url: url,
-                destination: partialFile(for: id),
-                connections: options.connections,
-                configuration: options.configuration,
-                resume: try store.checkpoint(for: id),
-                checkpointInterval: options.checkpointInterval,
-                userAgent: options.userAgent,
-                retryBaseDelay: options.retryBaseDelay,
-                sha256: record.sha256,
-                rateLimit: rateLimit,
-                progress: { bytes in onProgress(Progress(downloadID: id, receivedBytes: bytes, totalBytes: total)) },
-                checking: { hashed in
-                    // The run log times the check from these two notes.
-                    if hashed == 0 { onEvent("check-start id=\(id)") }
-                    if let total, hashed == total { onEvent("check-end id=\(id)") }
-                    onProgress(Progress(downloadID: id, receivedBytes: total ?? hashed, totalBytes: total, checkedBytes: hashed))
-                },
-                checkpoint: { checkpoint in
-                    // The download goes on, but a resume would repeat everything since the last
-                    // saved checkpoint, so the failure is reported rather than dropped.
+                    // A Pause that came while this run was being set up is honoured before asking.
+                    if stopping || halting.contains(id) { throw CancellationError() }
+                    let probe: ProbeResult
                     do {
-                        try store.saveCheckpoint(checkpoint, for: id)
-                    } catch {
-                        onEvent("checkpoint-save-failed id=\(id) \(error)")
+                        probe = try await Probe.run(url, session: session)
+                    } catch where stopping || halting.contains(id) {
+                        throw CancellationError()
+                    }
+                    let name = fileName ?? probe.fileName
+                    fileName = name
+                    try store.update(id) { $0.fileName = name; $0.totalBytes = probe.length }
+                }
+                let store = self.store
+                let onProgress = self.onProgress
+                let onEvent = self.onEvent
+                let total = try store.download(id)?.totalBytes
+                // A file that cannot fit stops before any of it is fetched, not partway through with the
+                // disk full. Waiting for room is Phase 3b's stored waitingForSpace state (PLAN.md).
+                if let total, let free = freeSpace(besides: id) {
+                    let needed = total - ((try? store.checkpoint(for: id)).flatMap { $0 }.map { checkpoint in
+                        checkpoint.ranges.reduce(Int64(0)) { $0 + ($1.flushed - $1.start) }
+                    } ?? 0)
+                    if needed > free {
+                        // The owner chose to wait: it stays in Up next, and nextRunnable passes it over
+                        // until it fits, now that its size is known.
+                        if record.waitsForRoom {
+                            try store.update(id) { $0.state = .queued }
+                            waitedForRoom.insert(id)
+                            onEvent("waiting-for-room id=\(id) needs=\(needed - free)")
+                            return
+                        }
+                        throw DownloadError.notEnoughSpace(needed: needed - free)
                     }
                 }
-            )
-            transfers[id] = download
-            defer { transfers[id] = nil }
-            if stopping || halting.contains(id) { download.cancel() }
-            // Time fetching counts however the run ends, paused or finished; a lost sum only
-            // lowers the speed shown, so a failed write is noted, not thrown.
-            let began = Date()
-            let stats: DownloadStats
-            do {
-                stats = try await download.run()
-                addActive(since: began, for: id)
-            } catch {
-                addActive(since: began, for: id)
-                throw error
+                if waitedForRoom.remove(id) != nil, let started = try store.download(id) {
+                    onNotice(started, .startedWithRoom)
+                }
+                let download = SegmentedDownload(
+                    url: url,
+                    destination: partialFile(for: id),
+                    connections: options.connections,
+                    configuration: options.configuration,
+                    resume: try store.checkpoint(for: id),
+                    checkpointInterval: options.checkpointInterval,
+                    userAgent: options.userAgent,
+                    retryBaseDelay: options.retryBaseDelay,
+                    sha256: record.sha256,
+                    rateLimit: rateLimit,
+                    progress: { bytes in onProgress(Progress(downloadID: id, receivedBytes: bytes, totalBytes: total)) },
+                    checking: { hashed in
+                        // The run log times the check from these two notes.
+                        if hashed == 0 { onEvent("check-start id=\(id)") }
+                        if let total, hashed == total { onEvent("check-end id=\(id)") }
+                        onProgress(Progress(downloadID: id, receivedBytes: total ?? hashed, totalBytes: total, checkedBytes: hashed))
+                    },
+                    checkpoint: { checkpoint in
+                        // The download goes on, but a resume would repeat everything since the last
+                        // saved checkpoint, so the failure is reported rather than dropped.
+                        do {
+                            try store.saveCheckpoint(checkpoint, for: id)
+                        } catch {
+                            onEvent("checkpoint-save-failed id=\(id) \(error)")
+                        }
+                    }
+                )
+                transfers[id] = download
+                defer { transfers[id] = nil }
+                if stopping || halting.contains(id) { download.cancel() }
+                // Time fetching counts however the run ends, paused or finished; a lost sum only
+                // lowers the speed shown, so a failed write is noted, not thrown.
+                let began = Date()
+                let stats: DownloadStats
+                do {
+                    stats = try await download.run()
+                    addActive(since: began, for: id)
+                } catch {
+                    addActive(since: began, for: id)
+                    throw error
+                }
+                fetched = (partialFile(for: id), fileName ?? FileName.fallback, stats.bytes)
             }
-            let placed = try place(partialFile(for: id), preferred: fileName ?? FileName.fallback)
+            let placed = try place(fetched.file, preferred: fetched.name)
             try store.replaceSegments([], for: id)
             let finished = try store.update(id) {
                 $0.state = .completed
@@ -539,8 +567,8 @@ public actor DownloadEngine {
                 $0.fileName = placed.name
                 $0.folder = placed.folder
                 $0.folderMissed = placed.missed
-                $0.receivedBytes = stats.bytes
-                $0.totalBytes = stats.bytes
+                $0.receivedBytes = fetched.bytes
+                $0.totalBytes = fetched.bytes
                 $0.retryAt = nil
                 $0.autoRetries = 0
             }
@@ -602,5 +630,135 @@ public actor DownloadEngine {
                 return (try FileName.move(source, preferred: preferred, into: directory), nil, true)
             }
         }
+    }
+
+    // MARK: - Media links
+
+    /// Where a media link's chosen format is kept until it finishes.
+    nonisolated func mediaFormatFile(for id: Int64) -> URL { partials.appending(path: "\(id).format") }
+    /// How many of its streams have been fetched whole, so a resume starts at the next.
+    nonisolated func mediaDoneFile(for id: Int64) -> URL { partials.appending(path: "\(id).done") }
+    /// Named with the stream's extension, which AVFoundation reads the format from.
+    nonisolated func mediaStream(_ index: Int, _ stream: MediaStream, for id: Int64) -> URL {
+        partials.appending(path: "\(id).s\(index).\(stream.ext)")
+    }
+
+    /// The format the owner picked in Add, kept beside the partial files; without it the first
+    /// format Ferry offers is fetched.
+    public nonisolated func chooseMedia(_ id: Int64, format: String) throws {
+        try FileManager.default.createDirectory(at: partials, withIntermediateDirectories: true)
+        try Data(format.utf8).write(to: mediaFormatFile(for: id), options: .atomic)
+    }
+
+    /// Fetches a media link's streams one after another and joins them; returns the joined file,
+    /// its name and size. Each run asks for fresh stream links, and asks once more when a stream
+    /// is refused with 403, as an expired link is and as decision 0005 saw on one player variant.
+    private func fetchMedia(_ record: DownloadRecord, id: Int64) async throws -> (file: URL, name: String, bytes: Int64) {
+        let format = (try? String(contentsOf: mediaFormatFile(for: id), encoding: .utf8)).flatMap { $0.isEmpty ? nil : $0 }
+        if stopping || halting.contains(id) { throw CancellationError() }
+        var streams = try await options.resolveMedia(record.url, format)
+        guard (1...2).contains(streams.count) else { throw DownloadError.mediaUnavailable }
+        let done = (try? String(contentsOf: mediaDoneFile(for: id), encoding: .utf8)).flatMap { Int($0) } ?? 0
+        let known = streams.compactMap(\.bytes)
+        let total: Int64? = known.count == streams.count ? known.reduce(0, +) : nil
+        if let total {
+            if let free = freeSpace(besides: id), total - record.receivedBytes > free {
+                throw DownloadError.notEnoughSpace(needed: total - record.receivedBytes - free)
+            }
+            try store.update(id) { $0.totalBytes = total }
+        }
+        let store = self.store
+        let onProgress = self.onProgress
+        let onEvent = self.onEvent
+        var before: Int64 = (0..<min(done, streams.count)).reduce(0) { sum, index in
+            sum + ((try? FileManager.default.attributesOfItem(atPath: mediaStream(index, streams[index], for: id).path)[.size] as? Int64) ?? 0)
+        }
+        var refreshed = false
+        var index = done
+        while index < streams.count {
+            let stream = streams[index]
+            let configuration = options.configuration.copy() as? URLSessionConfiguration ?? .ephemeral
+            var headers = stream.headers
+            let userAgent = headers.removeValue(forKey: "User-Agent") ?? options.userAgent
+            configuration.httpAdditionalHeaders = headers
+            let offset = before
+            let download = SegmentedDownload(
+                url: stream.url,
+                destination: mediaStream(index, stream, for: id),
+                connections: options.connections,
+                configuration: configuration,
+                resume: try store.checkpoint(for: id),
+                checkpointInterval: options.checkpointInterval,
+                userAgent: userAgent,
+                retryBaseDelay: options.retryBaseDelay,
+                rateLimit: rateLimit,
+                progress: { bytes in onProgress(Progress(downloadID: id, receivedBytes: offset + bytes, totalBytes: total)) },
+                checkpoint: { checkpoint in
+                    do {
+                        try store.saveCheckpoint(checkpoint, for: id)
+                    } catch {
+                        onEvent("checkpoint-save-failed id=\(id) \(error)")
+                    }
+                }
+            )
+            transfers[id] = download
+            if stopping || halting.contains(id) { download.cancel() }
+            let began = Date()
+            let stats: DownloadStats
+            do {
+                stats = try await download.run()
+                addActive(since: began, for: id)
+                transfers[id] = nil
+            } catch DownloadError.httpStatus(403) where !refreshed {
+                // Fresh links for the same format: the bytes already fetched are kept, and the
+                // checkpoint's validator still guards that they belong to the same file.
+                addActive(since: began, for: id)
+                transfers[id] = nil
+                refreshed = true
+                onEvent("media-refused-refreshing id=\(id) stream=\(index)")
+                streams = try await options.resolveMedia(record.url, format)
+                guard index < streams.count else { throw DownloadError.mediaUnavailable }
+                continue
+            } catch {
+                addActive(since: began, for: id)
+                transfers[id] = nil
+                throw error
+            }
+            try store.replaceSegments([], for: id)
+            before += stats.bytes
+            index += 1
+            try Data("\(index)".utf8).write(to: mediaDoneFile(for: id), options: .atomic)
+        }
+        let ext = streams.count == 2 ? "mp4" : streams[0].ext
+        let joined = partials.appending(path: "\(id).joined.\(ext)")
+        if streams.count == 2 {
+            try await MediaJoin.join(video: mediaStream(0, streams[0], for: id), audio: mediaStream(1, streams[1], for: id), to: joined)
+        } else {
+            try MediaJoin.single(mediaStream(0, streams[0], for: id))
+            try? FileManager.default.removeItem(at: joined)  // best effort: a leftover from a join that failed
+            try FileManager.default.moveItem(at: mediaStream(0, streams[0], for: id), to: joined)
+        }
+        let bytes = (try FileManager.default.attributesOfItem(atPath: joined.path)[.size] as? Int64) ?? before
+        // Best effort: what is left is scratch in the private partials folder.
+        for (index, stream) in streams.enumerated() { try? FileManager.default.removeItem(at: mediaStream(index, stream, for: id)) }
+        try? FileManager.default.removeItem(at: mediaDoneFile(for: id))
+        try? FileManager.default.removeItem(at: mediaFormatFile(for: id))
+        // Named in Add from the page's title and the format's extension.
+        return (joined, record.fileName ?? "Video.\(ext)", bytes)
+    }
+}
+
+/// One stream of a media link: what yt-dlp gave for the chosen format.
+public struct MediaStream: Sendable, Equatable {
+    public let url: URL
+    public let headers: [String: String]
+    public let ext: String
+    public let bytes: Int64?
+
+    public init(url: URL, headers: [String: String] = [:], ext: String, bytes: Int64?) {
+        self.url = url
+        self.headers = headers
+        self.ext = ext
+        self.bytes = bytes
     }
 }

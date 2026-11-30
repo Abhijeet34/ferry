@@ -1,3 +1,4 @@
+import FerryKit
 import Foundation
 
 /// A page's video as yt-dlp read it (PLAN.md Phase 4b): what Add shows before a format is picked.
@@ -108,6 +109,19 @@ enum MediaProbe {
             }
         }
         return try JSONDecoder().decode(MediaInfo.self, from: data)
+    }
+
+    /// Fresh stream links for `page` in `format`, video before audio; asked before every run.
+    static func streams(_ page: String, format: String?) async throws -> [MediaStream] {
+        struct Request: Encodable { let url: String; let format: String? }
+        struct Stream: Decodable { let url: String; let headers: [String: String]; let ext: String; let bytes: Int64? }
+        struct Failure: Decodable { let error: String }
+        let request = String(decoding: try JSONEncoder().encode(Request(url: page, format: format)), as: UTF8.self)
+        let data = Data(try await PythonThread.shared.call("ferry_media", "streams", request).utf8)
+        if let failure = try? JSONDecoder().decode(Failure.self, from: data) { throw MediaProbeError.failed(failure.error) }
+        return try JSONDecoder().decode([Stream].self, from: data).compactMap { stream in
+            URL(string: stream.url).map { MediaStream(url: $0, headers: stream.headers, ext: stream.ext, bytes: stream.bytes) }
+        }
     }
 }
 

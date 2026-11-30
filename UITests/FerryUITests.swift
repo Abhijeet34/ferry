@@ -1102,16 +1102,28 @@ final class FerryUITests: XCTestCase {
     }
 
     /// A page with a video shows what yt-dlp found there, read in Ferry's own Python
-    /// (PLAN.md Phase 4b): its title, and a Format to pick.
-    func testAVideoPageShowsItsTitleAndFormatsInAdd() {
-        launch()
-        typeLink("\(server)/video-page")
+    /// (PLAN.md Phase 4b): its title and a Format to pick; Download fetches it into Finished.
+    /// TEST_RUNNER_FERRY_VIDEO_PAGE=<page> TEST_RUNNER_FERRY_VIDEO_TITLE=<start of its title>
+    /// runs it against a real site instead of the local page.
+    func testAVideoPageShowsItsFormatsAndDownloadsIntoFinished() {
+        let environment = ProcessInfo.processInfo.environment
+        let page = environment["FERRY_VIDEO_PAGE"] ?? "\(server)/video-page"
+        let title = environment["FERRY_VIDEO_TITLE"] ?? "Harbour Talk"
+        // An empty list, so nothing else holds the slot.
+        app.launchArguments = ["-ferryReset", "YES", "-saveFolderAsked", "YES"]
+        app.launch()
+        typeLink(page)
         // The first read starts CPython and imports yt-dlp, seconds on a simulator.
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Video page'")).firstMatch.waitForExistence(timeout: 60),
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Video page'")).firstMatch.waitForExistence(timeout: 90),
                       "the page's video was not found")
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Harbour Talk'")).firstMatch.exists)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch.exists)
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Format'")).firstMatch.exists, "no Format to pick")
         shot("add-video-page")
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Download'")).firstMatch.tap()
+        tab("Finished")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch.waitForExistence(timeout: 300),
+                      "the video did not arrive")
+        shot("finished-video")
     }
 
     /// A page with no video still says it is a page, with the way to the browser.

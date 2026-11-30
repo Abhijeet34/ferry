@@ -96,6 +96,8 @@ final class BackgroundRunner {
         // Whole until the first beat counts what runs.
         SpeedLimit.updateShares(web: 0, torrent: 0)
         options.speedLimit = { SpeedLimit.shares.withLock { $0.web } }
+        // Media links' streams, read by yt-dlp in Ferry's own Python (PLAN.md Phase 4b).
+        options.resolveMedia = { page, format in try await MediaProbe.streams(page, format: format) }
         // `-ferryFreeSpace N` pretends the disk has N bytes free, for the space-wait UI test.
         if let free = UserDefaults.standard.object(forKey: "ferryFreeSpace") as? Int64 ?? (UserDefaults.standard.string(forKey: "ferryFreeSpace")).flatMap(Int64.init) {
             options.freeSpace = { _ in free }
@@ -124,7 +126,7 @@ final class BackgroundRunner {
             torrents = try TorrentEngine(store: store, directory: directory, partials: Self.partials,
                                          saveTarget: { SaveFolder.target() },
                                          freeSlots: {
-                                             let web = ((try? store.unfinished()) ?? []).filter { $0.kind == .http && $0.state == .active }.count
+                                             let web = ((try? store.unfinished()) ?? []).filter { $0.kind != .torrent && $0.state == .active }.count
                                              return DownloadsAtOnce.value - web
                                          },
                                          speedLimit: { SpeedLimit.shares.withLock { $0.torrent } },
@@ -312,7 +314,7 @@ final class BackgroundRunner {
         for record in (try? store.downloads()) ?? [] {
             guard let id = record.id else { continue }
             // Best effort: a file that is already gone is the state we want.
-            try? FileManager.default.removeItem(at: engine.partialFile(for: id))
+            engine.discardPartial(id)
             if let name = record.fileName, record.state == .completed {
                 try? FileManager.default.removeItem(at: engine.directory.appending(path: name))
             }
@@ -360,7 +362,7 @@ final class BackgroundRunner {
         // One set to start later, or waiting for room, has nothing to do yet.
         let free = freeSpace()
         return ((try? store.unfinished()) ?? []).contains {
-            $0.kind == .http && ($0.state == .active || ($0.state == .queued && $0.startAllowed(freeSpace: free)))
+            $0.kind != .torrent && ($0.state == .active || ($0.state == .queued && $0.startAllowed(freeSpace: free)))
         }
     }
 
@@ -434,7 +436,7 @@ final class BackgroundRunner {
             // its chunks exist, and one that had not begun its hand-off sees `stopping`.
             let begun = await handoff.cancelUnstarted()
             note("stop-withdrew-lent begun=\(begun)")
-            for record in (try? store.unfinished()) ?? [] where record.kind == .http && (record.state == .queued || record.state == .active) {
+            for record in (try? store.unfinished()) ?? [] where record.kind != .torrent && (record.state == .queued || record.state == .active) {
                 guard let id = record.id else { continue }
                 do {
                     try store.update(id) { $0.state = .paused }
@@ -453,10 +455,10 @@ final class BackgroundRunner {
         guard let task else { return }
         if summarize {
             let unfinished = (try? store.unfinished()) ?? []
-            let failed = unfinished.filter { $0.kind == .http && $0.state == .failed && $0.updatedAt >= runBegan }.count
+            let failed = unfinished.filter { $0.kind != .torrent && $0.state == .failed && $0.updatedAt >= runBegan }.count
             let free = freeSpace()
             let waiting = unfinished.filter {
-                $0.kind == .http && ($0.state == .active || ($0.state == .queued && $0.startAllowed(freeSpace: free)))
+                $0.kind != .torrent && ($0.state == .active || ($0.state == .queued && $0.startAllowed(freeSpace: free)))
             }.count
             let finished: (count: Int, bytes: Int64) = (try? store.finishedTotals(in: runBegan..<Date().addingTimeInterval(1))) ?? (0, 0)
             let words = ContinuedProgress.summary(finished: finished.count, failed: failed, waiting: waiting, bytes: finished.bytes)
@@ -513,7 +515,7 @@ final class BackgroundRunner {
             let interval = signposter.beginInterval("sample")
             let sums = (try? store.webByteTotals(finishedSince: runBegan)) ?? (received: 0, total: 0)
             let running = ((try? store.unfinished()) ?? []).filter { $0.state == .active }
-            SpeedLimit.updateShares(web: running.count { $0.kind == .http }, torrent: running.count { $0.kind == .torrent })
+            SpeedLimit.updateShares(web: running.count { $0.kind != .torrent }, torrent: running.count { $0.kind == .torrent })
             // Unreadable while the store is suspended: the last answer stands, so a keep-alive a
             // call interrupted is still wanted when the call ends.
             if let rows = try? store.unfinished() {
@@ -535,7 +537,7 @@ final class BackgroundRunner {
             var toCheck: Int64 = 0
             // Each running download's live count is ahead of its last saved checkpoint.
             for live in live {
-                if let saved = try? store.download(live.downloadID), saved.kind == .http, saved.state != .failed {
+                if let saved = try? store.download(live.downloadID), saved.kind != .torrent, saved.state != .failed {
                     bytes += max(0, live.receivedBytes - saved.receivedBytes)
                 }
                 if let hashed = live.checkedBytes {
@@ -587,7 +589,7 @@ final class BackgroundRunner {
     private func banner(received: Int64, total: Int64) -> (String, String) {
         let free = freeSpace()
         let waiting = ((try? store.unfinished()) ?? []).filter {
-            $0.kind == .http && ($0.state == .active || ($0.state == .queued && $0.startAllowed(freeSpace: free)))
+            $0.kind != .torrent && ($0.state == .active || ($0.state == .queued && $0.startAllowed(freeSpace: free)))
         }
         let title: String
         switch waiting.count {

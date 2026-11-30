@@ -366,7 +366,7 @@ struct AddSheet: View {
                         ChoiceRow(title: "Format", selection: Binding(get: { format ?? info.choices[0] }, set: { format = $0 }),
                                   choices: info.choices, name: Self.formatName)
                     } footer: {
-                        Text("Downloading videos comes in the next build; for now Ferry shows what it found.")
+                        Text("Video and sound arrive apart and are joined on your \(UIDevice.current.localizedModel) when both are in.")
                     }
                     .card()
                     if let existing { alreadyNote(existing) }
@@ -549,11 +549,13 @@ struct AddSheet: View {
         if several { return true }
         if case .ready = probe { return true }
         if case .magnet = probe { return true }
+        if case .media = probe { return true }
         return probe == .offline
     }
 
     private var downloadCost: String? {
         if case .ready(let result) = probe, let length = result.length { return Format.bytes(length) }
+        if case .media(let info) = probe, let bytes = (format ?? info.choices[0]).bytes { return Format.bytes(bytes) }
         return nil
     }
 
@@ -719,6 +721,18 @@ struct AddSheet: View {
                 probe = .refused("Ferry could not add these links. Check that each starts with http or https.")
             } else {
                 probe = .refused("Ferry could not add \(refused.count) of \(links.count) links. The others are in the queue.")
+            }
+            return
+        }
+        if case .media(let info) = probe {
+            let choice = format ?? info.choices[0]
+            do {
+                // Named for the page's title; audio alone is an .m4a, the rest one .mp4.
+                let title = (info.title?.isEmpty ?? true) ? "Video" : info.title!
+                try model.add(link, sha256: nil, fileName: "\(title).\(choice.audioOnly ? "m4a" : "mp4")", mediaFormat: choice.id)
+                dismiss()
+            } catch {
+                probe = .refused("Ferry could not add this link. \(error.localizedDescription)")
             }
             return
         }

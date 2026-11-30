@@ -93,13 +93,8 @@ def choices(formats):
     return video
 
 
-def probe(url: str) -> str:
-    """The page's title, length and choices as JSON; `error` names what went wrong instead."""
-    import yt_dlp
-    import ferry_jsc  # noqa: F401  (registers the JavaScriptCore challenge provider)
-
-    log = _Quiet()
-    params = {
+def _params(log, selector):
+    return {
         'logger': log,
         'quiet': True,
         'skip_download': True,
@@ -107,10 +102,49 @@ def probe(url: str) -> str:
         # iOS can start no JavaScript runtime; ferry_jsc solves YouTube's challenge in-process.
         'js_runtimes': {},
         'cachedir': False,
-        # Every format through yt-dlp's processing, which names each one and its protocol;
-        # choices() does the picking.
-        'format': 'all',
+        'format': selector,
     }
+
+
+def streams(request: str) -> str:
+    """The stream links for `{"url": page, "format": selector or null}` as JSON: a list of
+    `{url, headers, ext, bytes}`, video before audio; or `{"error": ...}`. Asked before every
+    run, since the links expire. No selector means the first choice `probe` offers."""
+    import yt_dlp
+    import ferry_jsc  # noqa: F401
+
+    asked = json.loads(request)
+    log = _Quiet()
+    try:
+        selector = asked.get('format')
+        if not selector:
+            with yt_dlp.YoutubeDL(_params(log, 'all')) as ydl:
+                offered = choices(ydl.extract_info(asked['url'], download=False).get('formats') or [])
+            if not offered:
+                return json.dumps({'error': 'noformat'})
+            selector = offered[0]['id']
+        with yt_dlp.YoutubeDL(_params(log, selector)) as ydl:
+            info = ydl.sanitize_info(ydl.extract_info(asked['url'], download=False))
+    except yt_dlp.utils.DownloadError as e:
+        return json.dumps({'error': str(e), 'log': log.lines})
+    picked = info.get('requested_formats') or [info]
+    return json.dumps([{
+        'url': f['url'],
+        'headers': f.get('http_headers') or {},
+        'ext': f.get('ext') or 'mp4',
+        'bytes': _size(f),
+    } for f in picked])
+
+
+def probe(url: str) -> str:
+    """The page's title, length and choices as JSON; `error` names what went wrong instead."""
+    import yt_dlp
+    import ferry_jsc  # noqa: F401  (registers the JavaScriptCore challenge provider)
+
+    log = _Quiet()
+    # Every format through yt-dlp's processing, which names each one and its protocol;
+    # choices() does the picking.
+    params = _params(log, 'all')
     try:
         with yt_dlp.YoutubeDL(params) as ydl:
             info = ydl.sanitize_info(ydl.extract_info(url, download=False))
