@@ -35,6 +35,10 @@ final class BackgroundRunner {
     private var runBegan = Date()
     /// The subtitle on iOS's progress banner, so it is set only when it changes.
     private var shownSubtitle = ""
+    /// The banner's progress and when it last advanced; see ContinuedProgress.
+    private var progress = ContinuedProgress()
+    /// Bytes at the last sample, to tell work that moves from work that waits.
+    private var lastDone: Int64 = 0
     /// Set from Stop until the next task, so the sampler does not overwrite "Paused".
     private var stopping = false
     /// Keeps the store open while Stop saves its pauses: the run ends the task as the engine
@@ -284,6 +288,7 @@ final class BackgroundRunner {
     private func attach(_ task: BGContinuedProcessingTask) {
         self.task = task
         shownSubtitle = ""
+        progress = ContinuedProgress()
         stopping = false
         updateSuspension()
         // iOS can hand the task over after the queue already went idle, and start() has then
@@ -341,13 +346,27 @@ final class BackgroundRunner {
                 }
             }
             AppModel.shared.refresh()
-            finishTask(success: true)
+            finishTask(success: true, summarize: false)
         }
     }
 
-    private func finishTask(success: Bool) {
+    /// Ends the task with words that say what the run did; Stop keeps its own "Paused".
+    private func finishTask(success: Bool, summarize: Bool = true) {
         requested = false
         guard let task else { return }
+        if summarize {
+            let unfinished = (try? store.unfinished()) ?? []
+            let failed = unfinished.filter { $0.kind == .http && $0.state == .failed && $0.updatedAt >= runBegan }.count
+            let free = freeSpace()
+            let waiting = unfinished.filter {
+                $0.kind == .http && ($0.state == .active || ($0.state == .queued && $0.startAllowed(freeSpace: free)))
+            }.count
+            let finished: (count: Int, bytes: Int64) = (try? store.finishedTotals(in: runBegan..<Date().addingTimeInterval(1))) ?? (0, 0)
+            let words = ContinuedProgress.summary(finished: finished.count, failed: failed, waiting: waiting, bytes: finished.bytes)
+            task.updateTitle(words.title, subtitle: words.subtitle)
+            // A full ring when the run is done; one with work left stays as far as it got.
+            if waiting == 0 { task.progress.completedUnitCount = task.progress.totalUnitCount }
+        }
         task.setTaskCompleted(success: success)
         self.task = nil
         note("continued-completed success=\(success)")
@@ -396,26 +415,47 @@ final class BackgroundRunner {
             let sums = (try? store.webByteTotals(finishedSince: runBegan)) ?? (received: 0, total: 0)
             var bytes = sums.received
             let total = sums.total
+            // Checking a checksum is work too: hashing a 6 GB file moved no bytes for over 30 s,
+            // and iOS failed the task, which Ferry then took for the owner's Stop.
+            var checked: Int64 = 0
+            var toCheck: Int64 = 0
             // Each running download's live count is ahead of its last saved checkpoint.
-            for progress in live {
-                if let saved = try? store.download(progress.downloadID), saved.kind == .http, saved.state != .failed {
-                    bytes += max(0, progress.receivedBytes - saved.receivedBytes)
+            for live in live {
+                if let saved = try? store.download(live.downloadID), saved.kind == .http, saved.state != .failed {
+                    bytes += max(0, live.receivedBytes - saved.receivedBytes)
+                }
+                if let hashed = live.checkedBytes {
+                    checked += hashed
+                    toCheck += live.totalBytes ?? hashed
                 }
             }
+            let done = bytes + checked
+            let now = Date()
             if let task, !stopping {
                 // Queue-wide, so it only grows: per-download progress fell to zero each time
                 // the queue moved on, and iOS expired the task 23 s after the first such drop
                 // (on battery, 2026-11-17).
-                let mib: Int64 = 1 << 20
-                let completed = max(task.progress.completedUnitCount, bytes / mib)
-                task.progress.totalUnitCount = max(task.progress.totalUnitCount, total / mib, completed + 1)
-                task.progress.completedUnitCount = completed
-                let (title, subtitle) = banner(received: bytes, total: total)
-                if title + subtitle != shownSubtitle {
-                    shownSubtitle = title + subtitle
-                    task.updateTitle(title, subtitle: subtitle)
+                progress.record(done: done, expected: total + toCheck, at: now)
+                task.progress.totalUnitCount = progress.total
+                task.progress.completedUnitCount = progress.completed
+                if progress.stalled(at: now) {
+                    // Nothing can move now (a retry wait, a server not answering): ended here,
+                    // in Ferry's words, before iOS posts a failure the owner cannot clear.
+                    note("continued-stalled")
+                    finishTask(success: true)
+                } else {
+                    let (title, subtitle) = banner(received: bytes, total: total)
+                    if title + subtitle != shownSubtitle {
+                        shownSubtitle = title + subtitle
+                        task.updateTitle(title, subtitle: subtitle)
+                    }
                 }
+            } else if task == nil, done > lastDone, appState == "active", working, !stopping {
+                // Moving again after a stall ended the task: ask for one while Ferry is in use,
+                // so leaving it keeps the download going.
+                submitContinuedTask()
             }
+            lastDone = done
             queueBytes = bytes
             signposter.endInterval("sample", interval)
             log?.row(bytes: bytes, state: appState)
