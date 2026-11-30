@@ -1,0 +1,45 @@
+2026-11-30T15:38:41Z pid=88386 active bytes=0 launch state=2
+2026-11-30T15:38:41Z pid=88386 active bytes=0 enter-foreground
+2026-11-30T15:38:41Z pid=88386 active bytes=0 network up
+2026-11-30T15:38:41Z pid=88386 active bytes=89260032 handoff-kept 0 cancelled-unstarted 0
+2026-11-30T15:38:41Z pid=88386 active bytes=89260032 torrent-local-discovery on
+2026-11-30T15:38:56Z pid=88386 active bytes=89260032 network up
+2026-11-30T15:39:24Z pid=88386 background bytes=89260032 enter-background
+2026-11-30T15:39:24Z pid=88386 background bytes=89260032 keepalive-start
+2026-11-30T15:39:24Z pid=88386 background bytes=89260032 battery level=1.00 full
+2026-11-30T15:39:44Z pid=88386 background bytes=89260032 battery level=1.00 full
+2026-11-30T15:40:49Z pid=88386 background bytes=89260032 battery level=1.00 full
+2026-11-30T15:41:18Z pid=88386 background bytes=89260032 network up
+2026-11-30T15:41:21Z pid=88386 background bytes=89260032 keepalive-interrupted
+2026-11-30T15:41:22Z pid=88386 background bytes=89260032 keepalive-start
+2026-11-30T15:41:22Z pid=88386 background bytes=89260032 battery level=1.00 full
+2026-11-30T15:53:03Z pid=88588 active bytes=0 launch state=2
+2026-11-30T15:53:03Z pid=88588 active bytes=0 enter-foreground
+2026-11-30T15:53:03Z pid=88588 active bytes=0 network up
+2026-11-30T15:53:04Z pid=88588 active bytes=89260032 handoff-kept 0 cancelled-unstarted 0
+2026-11-30T15:53:04Z pid=88588 active bytes=89260032 torrent-local-discovery on
+2026-11-30T15:54:30Z pid=88588 active bytes=89260032 device-locked
+2026-11-30T15:54:30Z pid=88588 active bytes=89260032 network up
+2026-11-30T15:54:30Z pid=88588 background bytes=89260032 enter-background
+2026-11-30T15:54:30Z pid=88588 background bytes=89260032 keepalive-start
+2026-11-30T15:54:31Z pid=88588 background bytes=89260032 battery level=1.00 full
+2026-11-30T15:54:31Z pid=88588 background bytes=89260032 handoff-kept 0 cancelled-unstarted 0
+2026-11-30T15:55:10Z pid=88588 background bytes=89260032 battery level=1.00 unplugged
+2026-11-30T15:56:14Z pid=88588 background bytes=89260032 battery level=1.00 unplugged
+2026-11-30T15:57:18Z pid=88588 background bytes=89260032 battery level=1.00 unplugged
+2026-11-30T15:58:22Z pid=88588 background bytes=89260032 battery level=1.00 unplugged
+2026-11-30T15:59:25Z pid=88588 background bytes=89260032 battery level=1.00 unplugged
+2026-11-30T16:00:10Z pid=88588 background bytes=89260032 network up
+2026-11-30T16:00:16Z pid=88588 background bytes=89260032 network up
+2026-11-30T16:00:29Z pid=88588 background bytes=89260032 battery level=1.00 unplugged
+2026-11-30T16:01:32Z pid=88588 background bytes=89260032 battery level=1.00 unplugged
+2026-11-30T16:02:31Z pid=88588 background bytes=89260032 network up
+2026-11-30T16:02:35Z pid=88588 background bytes=89260032 battery level=1.00 unplugged
+2026-11-30T16:02:37Z pid=88588 background bytes=89260032 network up
+2026-11-30T16:03:39Z pid=88588 background bytes=89260032 battery level=1.00 unplugged
+2026-11-30T16:04:40Z pid=88588 background bytes=89260032 torrent-finished id=41224
+2026-11-30T16:04:40Z pid=88588 background bytes=89260032 keepalive-stop
+2026-11-30T16:14:43Z pid=88588 active bytes=89260032 enter-foreground
+2026-11-30T16:14:43Z pid=88588 active bytes=89260032 network up
+2026-11-30T16:14:43Z pid=88588 active bytes=89260032 device-unlocked
+2026-11-30T16:14:43Z pid=88588 active bytes=89260032 handoff-kept 0 cancelled-unstarted 0
