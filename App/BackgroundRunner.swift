@@ -52,6 +52,11 @@ final class BackgroundRunner {
     /// Keeps the store open while scheduled downloads are readied for the session.
     private var lending = false
     private let storeSuspension = StoreSuspension()
+    /// The silent-audio keep-alive, for torrents in the background (decision 0002).
+    private lazy var keepAlive = KeepAlive { [weak self] in self?.note($0) }
+    /// Whether a torrent runs, waits to run or shares, as the last beat saw it: read at once on
+    /// leaving Ferry, before the store is suspended, since the next beat may come too late.
+    private var torrentsBusy = false
     /// A refused request is not asked again at once: the beat asks whenever bytes move with no
     /// task, and on a simulator, where iOS has none to give, that logged a refusal every second.
     private var continuedRefusedAt = Date.distantPast
@@ -283,6 +288,13 @@ final class BackgroundRunner {
         UserDefaults.standard.removeObject(forKey: SpeedLimit.key)
         UserDefaults.standard.removeObject(forKey: QueueRules.cellularKey)
         UserDefaults.standard.removeObject(forKey: QueueRules.lowPowerKey)
+        // Every setting, or one a test turned on carries into the next: a kept Keep going made a
+        // test that turned it on turn it off (simulator, 2026-11-30).
+        UserDefaults.standard.removeObject(forKey: Seeding.goalKey)
+        UserDefaults.standard.removeObject(forKey: Seeding.cellularKey)
+        UserDefaults.standard.removeObject(forKey: ExtraTrackers.key)
+        UserDefaults.standard.removeObject(forKey: LocalNetwork.askedKey)
+        UserDefaults.standard.removeObject(forKey: KeepAlive.key)
         for record in (try? store.downloads()) ?? [] {
             guard let id = record.id else { continue }
             // Best effort: a file that is already gone is the state we want.
@@ -456,7 +468,8 @@ final class BackgroundRunner {
         // the foreground iOS still reports background, which left the store suspended while
         // Ferry was on screen and every checkpoint refused (iPhone 13, 2026-11-19).
         let background = appState != "active"
-        let suspended = background && task == nil && !handlingSessionEvents && !pausingAll && !lending
+        // The keep-alive holds the process running, so torrents keep writing to the store.
+        let suspended = background && task == nil && !handlingSessionEvents && !pausingAll && !lending && !keepAlive.playing
         storeSuspension.set(wanted: suspended)
     }
 
@@ -486,6 +499,13 @@ final class BackgroundRunner {
             let sums = (try? store.webByteTotals(finishedSince: runBegan)) ?? (received: 0, total: 0)
             let running = ((try? store.unfinished()) ?? []).filter { $0.state == .active }
             SpeedLimit.updateShares(web: running.count { $0.kind == .http }, torrent: running.count { $0.kind == .torrent })
+            let torrentWork = ((try? store.unfinished()) ?? []).contains {
+                $0.kind == .torrent && ($0.state == .active || ($0.state == .queued && hold == nil))
+            }
+            let sharing = await !(torrents?.seedingIDs.isEmpty ?? true)
+            torrentsBusy = torrentWork || sharing
+            applyKeepAlive()
+            if keepAlive.playing, sampleCount % 60 == 0 { noteBattery() }
             var bytes = sums.received
             let total = sums.total
             // Checking a checksum is work too: hashing a 6 GB file moved no bytes for over 30 s,
@@ -636,10 +656,34 @@ final class BackgroundRunner {
                         self.lendScheduled()
                         self.saveTorrents()
                     }
+                    self.applyKeepAlive()
                     self.updateSuspension()
                 }
             }
         }
+    }
+
+    /// Plays the silence while the owner wants it, Ferry is off screen and a torrent has work;
+    /// stops it the moment the torrents are idle or Ferry is back on screen, where it is not needed.
+    private func applyKeepAlive() {
+        let was = keepAlive.playing
+        keepAlive.set(KeepAlive.enabled && appState != "active" && torrentsBusy)
+        guard keepAlive.playing != was else { return }
+        updateSuspension()
+        // The battery level goes in the log while it plays: its cost is decision 0002's open question.
+        UIDevice.current.isBatteryMonitoringEnabled = keepAlive.playing
+        if keepAlive.playing { noteBattery() }
+    }
+
+    private func noteBattery() {
+        let device = UIDevice.current
+        let state = switch device.batteryState {
+        case .unplugged: "unplugged"
+        case .charging: "charging"
+        case .full: "full"
+        default: "unknown"
+        }
+        note("battery level=\(String(format: "%.2f", device.batteryLevel)) \(state)")
     }
 
     /// Saves each running torrent's resume data on leaving the screen, under a short background
