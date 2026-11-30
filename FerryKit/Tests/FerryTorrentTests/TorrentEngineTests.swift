@@ -497,6 +497,19 @@ struct TorrentEngineTests {
         #expect(throws: TorrentError.self) { try TorrentSession.parse(magnet: "magnet:?dn=no-hash") }
     }
 
+    /// A v2 magnet is known by its SHA-256 hash, and a hybrid by its v1 hash, the one v1 peers
+    /// and the kept .torrent's name share (PLAN.md Phase 4: v1, v2 and hybrid).
+    @Test func v2AndHybridMagnetsAreCheckedAndKnownByOneHash() throws {
+        let v1 = "0123456789abcdef0123456789abcdef01234567"
+        let v2 = "1f0e1d2c3b4a59687766554433221100ffeeddccbbaa99887766554433221100"
+        let only2 = try TorrentSession.parse(magnet: "magnet:?xt=urn:btmh:1220\(v2)&dn=New.iso")
+        #expect(only2.infoHash == v2)
+        #expect(only2.name == "New.iso")
+        let hybrid = try TorrentSession.parse(magnet: "magnet:?xt=urn:btih:\(v1)&xt=urn:btmh:1220\(v2)")
+        #expect(hybrid.infoHash == v1)
+        #expect(throws: TorrentError.self) { try TorrentSession.parse(magnet: "magnet:?xt=urn:btmh:1220abc") }
+    }
+
     private func waitUntil(seconds: Double, _ condition: () -> Bool) async throws {
         let deadline = ContinuousClock.now + .seconds(seconds)
         while !condition() {
