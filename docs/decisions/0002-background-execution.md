@@ -81,3 +81,17 @@ Ferry reported only received bytes in MiB, so a retry wait, a server not answeri
 Progress now counts checked bytes too, in KiB, and after 20 s without progress Ferry ends the task itself with a summary title; it asks again when bytes move while Ferry is open.
 
 Confirmation: on the iPhone 13 a download whose server never answers, left in the background for 45 s, logged `continued-stalled` 21 s after the task began and no `continued-expired`, and came back unpaused (`testNothingMovingInTheBackgroundEndsQuietlyWithoutPausing`); `testAnExpiryWhileFerryIsInUseDoesNotPauseTheQueue` runs the expiry path while in use and the queue keeps downloading.
+
+## Addendum, 2026-11-30: the keep-alive keeps a torrent running on the phone; its battery cost is still unmeasured
+
+The keep-alive is built as "Keep going when iOS would stop", for torrents only ([PLAN.md](../../PLAN.md) Phase 4).
+Setup: iPhone 13, iOS 27.2, home Wi-Fi, the Ubuntu 24.04.4 server image (3,405,469,696 bytes) as a magnet, no speed limit.
+Raw log: [`data/0002/keepalive-torrent-2026-11-30.log`](data/0002/keepalive-torrent-2026-11-30.log).
+
+- The torrent ran 86 s on screen, then the owner locked and unplugged the phone at 15:54:30; the keep-alive started at once.
+- Locked, Ferry kept running for 10 min 10 s and the torrent finished at 16:04:40, with no store write refused.
+- The keep-alive stopped as the torrent finished, and Ferry logged nothing more until the owner unlocked it at 16:14:43, so iOS suspended it as before.
+- In an earlier run that day an audio interruption stopped the silence and Ferry took the session back 1 s later, mid-interruption; it now waits for the interruption to end.
+
+The battery level read 1.00 in each of the 9 samples from unplugging to 16:03:39, so the run bounds nothing: it started full, and iOS shows a full battery for a while after unplugging.
+The cost needs a run that starts below 90 percent and lasts an hour, with a torrent that lasts that long or sharing with no goal.
