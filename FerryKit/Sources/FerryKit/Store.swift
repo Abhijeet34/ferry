@@ -53,6 +53,11 @@ public struct DownloadRecord: Codable, Sendable, Equatable, Identifiable, Fetcha
     public var peers: Int = 0
     /// Bytes a torrent has sent to peers, all time.
     public var uploadedBytes: Int64 = 0
+    /// A finished torrent still shared, and until when: it stops once it has sent this many times
+    /// its size; 0 shares it until the owner stops it. Nil when it is not shared.
+    public var seedGoal: Double? = nil
+    /// When the current sharing began.
+    public var seedingSince: Date? = nil
 
     /// The owner's Start choice allows it now: not before its time, and, waiting for room, only
     /// once it fits. A size not known yet lets it run far enough to learn it.
@@ -265,6 +270,12 @@ public final class Store: Sendable {
                 t.add(column: "infoHash", .text)
                 t.add(column: "peers", .integer).notNull().defaults(to: 0)
                 t.add(column: "uploadedBytes", .integer).notNull().defaults(to: 0)
+            }
+        }
+        migrator.registerMigration("v10") { db in
+            try db.alter(table: "download") { t in
+                t.add(column: "seedGoal", .double)
+                t.add(column: "seedingSince", .datetime)
             }
         }
         return migrator
@@ -498,8 +509,8 @@ public final class Store: Sendable {
         case .downloading: return DownloadRecord.filter(state == DownloadRecord.State.active.rawValue)
         case .paused: return DownloadRecord.filter(state == DownloadRecord.State.paused.rawValue)
         case .needsAttention: return DownloadRecord.filter(state == DownloadRecord.State.failed.rawValue)
-        // Seeding arrives with the torrent engine in Phase 4; until then no row is in it.
-        case .seeding: return DownloadRecord.none()
+        // A finished torrent still shared carries its goal (v10).
+        case .seeding: return DownloadRecord.filter(state == DownloadRecord.State.completed.rawValue && Column("seedGoal") != nil)
         case .finishedToday:
             return DownloadRecord.filter(state == DownloadRecord.State.completed.rawValue && Column("finishedAt") >= calendar.startOfDay(for: now))
         case .torrents: return DownloadRecord.filter(Column("kind") == DownloadRecord.Kind.torrent.rawValue)

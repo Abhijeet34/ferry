@@ -17,7 +17,7 @@ An optional `sha256` is trimmed and lowercased, and anything but 64 hexadecimal 
 
 ## Store schema
 
-File: `Library/Application Support/ferry.sqlite` in the app group, WAL mode, migrations `v1` to `v9`, append-only (`Store.migrator`).
+File: `Library/Application Support/ferry.sqlite` in the app group, WAL mode, migrations `v1` to `v10`, append-only (`Store.migrator`).
 
 | Migration | Adds |
 |---|---|
@@ -30,6 +30,7 @@ File: `Library/Application Support/ferry.sqlite` in the app group, WAL mode, mig
 | `v7` | `startAfter`, `waitsForRoom` |
 | `v8` | `activeSeconds` |
 | `v9` | `infoHash`, `peers`, `uploadedBytes` |
+| `v10` | `seedGoal`, `seedingSince` |
 
 | Table | Column | Type | Default | Required |
 |---|---|---|---|---|
@@ -58,6 +59,8 @@ File: `Library/Application Support/ferry.sqlite` in the app group, WAL mode, mig
 | `download` | `infoHash` | text, a torrent's info hash in hex | null | no |
 | `download` | `peers` | integer, peers a torrent is connected to | 0 | yes |
 | `download` | `uploadedBytes` | integer, bytes a torrent sent to peers | 0 | yes |
+| `download` | `seedGoal` | double, a finished torrent still shared stops at this many times its size; 0 never | null | no |
+| `download` | `seedingSince` | datetime, when the current sharing began | null | no |
 | `download` | `createdAt`, `updatedAt` | datetime | | yes |
 | `segment` | `downloadID` | integer, deleted with its download | | yes |
 | `segment` | `start`, `end` | integer, end exclusive | | yes |
