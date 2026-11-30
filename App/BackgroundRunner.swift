@@ -108,11 +108,11 @@ final class BackgroundRunner {
             // from the store, which the web engine marks active as each one starts.
             torrents = try TorrentEngine(store: store, directory: directory, partials: Self.partials,
                                          saveTarget: { SaveFolder.target() },
-                                         speedLimit: { SpeedLimit.shares.withLock { $0.torrent } },
                                          freeSlots: {
                                              let web = ((try? store.unfinished()) ?? []).filter { $0.kind == .http && $0.state == .active }.count
                                              return DownloadsAtOnce.value - web
-                                         }) { event in
+                                         },
+                                         speedLimit: { SpeedLimit.shares.withLock { $0.torrent } }) { event in
                 logRelay.note(event)
             }
         } catch {
