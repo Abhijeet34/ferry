@@ -278,6 +278,28 @@ struct TorrentEngineTests {
         try await waitUntil(seconds: 60) { (try? store.download(id))?.state == .completed }
     }
 
+    /// While the queue holds (cellular with it off, no connection, Low Power Mode) a running
+    /// torrent goes back to wait, keeping what arrived, and carries on when the hold ends.
+    @Test func aTorrentWaitsWhileTheQueueHolds() async throws {
+        let seed = try await seed(bytes: 8 << 20, upload: 2 << 20)
+        defer { try? FileManager.default.removeItem(at: seed.root) }  // best effort: a temporary fixture
+        let store = try Store.inMemory()
+        let id = try #require(try store.add(url: seed.magnet).id)
+        let engine = try engine(store, in: seed.root)
+        await engine.start()
+        try await waitUntil(seconds: 30) { ((try? store.download(id))?.receivedBytes ?? 0) > 0 }
+        await engine.setHold(.waitingForWiFi)
+        #expect(await engine.runningIDs.isEmpty, "a torrent ran on cellular with cellular off")
+        let waiting = try #require(try store.download(id))
+        #expect(waiting.state == .queued)
+        #expect(waiting.receivedBytes > 0)
+        await engine.start()
+        #expect(await engine.runningIDs.isEmpty, "a start while held ran the torrent")
+        await engine.setHold(nil)
+        #expect(await engine.runningIDs == [id])
+        try await waitUntil(seconds: 60) { (try? store.download(id))?.state == .completed }
+    }
+
     /// Web downloads take slots first: a torrent starts only in a free one and gives it back,
     /// waiting in the queue again, when a web download needs it.
     @Test func aTorrentStartsOnlyInAFreeSlotAndGivesItBack() async throws {

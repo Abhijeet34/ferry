@@ -122,6 +122,15 @@ int ferry_session_listen_port(ferry_session *s) {
     }
 }
 
+int ferry_session_reopen_sockets(ferry_session *s) {
+    try {
+        s->session.reopen_network_sockets();
+        return 0;
+    } catch (...) {
+        return -1;
+    }
+}
+
 void ferry_session_set_rate_limits(ferry_session *s, int upload, int download) {
     // An exception must not cross into Swift; a limit that fails to apply keeps the last one.
     try {

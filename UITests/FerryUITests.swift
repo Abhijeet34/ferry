@@ -891,6 +891,24 @@ final class FerryUITests: XCTestCase {
         XCTAssertTrue(stop.waitForNonExistence(timeout: 5), "Stop sharing did not stop it")
     }
 
+    /// On cellular with Use cellular data off, a torrent waits for Wi-Fi as a web download does.
+    func testATorrentWaitsForWiFiWithCellularOff() throws {
+        let magnet = try XCTUnwrap(ProcessInfo.processInfo.environment["FERRY_MAGNET"], "uitest.sh started no seeder")
+        app.launchArguments = ["-ferryReset", "YES", "-saveFolderAsked", "YES", "-ferryPretendCellular", "YES"]
+        app.launch()
+        // Turned off in Settings: a launch argument reaches the setting as text, not a switch.
+        flip("Use cellular data")
+        typeLink(magnet)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Magnet link'")).firstMatch.waitForExistence(timeout: 5))
+        app.buttons["Download"].firstMatch.tap()
+        let waiting = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Waiting for Wi-Fi'")).firstMatch
+        XCTAssertTrue(waiting.waitForExistence(timeout: 10), "the torrent did not wait for Wi-Fi")
+        sleep(5)
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS ' peer'")).firstMatch.exists,
+                       "the torrent reached peers over cellular")
+        shot("queue-torrent-waiting-wifi")
+    }
+
     func testAMagnetLinkDownloadsFromPeersAndFinishes() throws {
         let magnet = try XCTUnwrap(ProcessInfo.processInfo.environment["FERRY_MAGNET"], "uitest.sh started no seeder")
         app.launchArguments = ["-ferryReset", "YES", "-saveFolderAsked", "YES"]

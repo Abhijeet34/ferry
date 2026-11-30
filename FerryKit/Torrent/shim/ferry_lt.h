@@ -52,6 +52,10 @@ ferry_session *ferry_session_create(const char *listen, int discovery, char *err
 void ferry_session_destroy(ferry_session *s);
 int ferry_session_listen_port(ferry_session *s);
 
+// Opens the listen and outgoing sockets again, as after Wi-Fi gave way to cellular: sockets
+// bound to an address that went away would otherwise wait for timeouts. Returns 0 or -1.
+int ferry_session_reopen_sockets(ferry_session *s);
+
 // Caps the session's upload and download in bytes a second; 0 is no cap. A cap covers peers
 // on the local network too, which libtorrent otherwise leaves unlimited.
 void ferry_session_set_rate_limits(ferry_session *s, int upload, int download);

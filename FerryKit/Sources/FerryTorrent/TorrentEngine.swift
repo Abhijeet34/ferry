@@ -35,6 +35,9 @@ public actor TorrentEngine {
     private var started: [Int64] = []
     private var beat: Task<Void, Never>?
     private var beats = 0
+    /// Why the queue waits (no connection, cellular with it off, Low Power Mode), as the web
+    /// engine waits; torrents give their slots back and wait with it.
+    private var hold: QueueHold?
     /// Placed in the save folder but not yet recorded as finished: the write is tried again each
     /// beat, and the torrent is never added again meanwhile, which would fetch it a second time.
     private var placed: [Int64: @Sendable (inout DownloadRecord) -> Void] = [:]
@@ -138,6 +141,23 @@ public actor TorrentEngine {
         }
     }
 
+    /// The queue's hold, from the same rule as web downloads: while it holds, running torrents
+    /// go back to wait, and nothing is shared with no connection or in Low Power Mode.
+    public func setHold(_ hold: QueueHold?) {
+        guard hold != self.hold else { return }
+        self.hold = hold
+        onEvent("torrent-hold \(hold.map { "\($0)" } ?? "none")")
+        start()
+        tick()
+    }
+
+    /// The network changed (Wi-Fi to cellular, say): sockets bound to the old address are opened
+    /// again rather than left to time out.
+    public func networkChanged() {
+        guard !handles.isEmpty || !seeders.isEmpty else { return }
+        if !session.reopenSockets() { onEvent("torrent-reopen-failed") }
+    }
+
     public var runningIDs: [Int64] { Array(handles.keys) }
     public var seedingIDs: [Int64] { Array(seeders.keys) }
 
@@ -200,7 +220,7 @@ public actor TorrentEngine {
             onEvent("torrent-read-failed \(error)")
             return false
         }
-        let slots = max(0, freeSlots())
+        let slots = hold == nil ? max(0, freeSlots()) : 0
         while handles.count > slots, let youngest = started.last {
             onEvent("torrent-yielded id=\(youngest)")
             try? halt([youngest]) { $0.state = .queued }
@@ -225,7 +245,8 @@ public actor TorrentEngine {
             onEvent("torrent-seed-read-failed \(error)")
             return
         }
-        let allowed = seedingAllowed()
+        // Cellular is the owner's Share on cellular; no connection and Low Power Mode stop it.
+        let allowed = seedingAllowed() && hold != .noConnection && hold != .lowPower
         let wanted = allowed ? Set(rows.compactMap(\.id)) : []
         for (id, handle) in seeders where !wanted.contains(id) { unshare(id, handle) }
         for record in rows {

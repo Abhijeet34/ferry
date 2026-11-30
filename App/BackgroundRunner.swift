@@ -575,6 +575,7 @@ final class BackgroundRunner {
                 self.cellular = cellular
                 Seeding.onCellular.withLock { $0 = cellular || UserDefaults.standard.bool(forKey: "ferryPretendCellular") }
                 self.note("network \(connected ? "up" : "down")\(cellular ? " cellular" : "")")
+                await self.torrents?.networkChanged()
                 await self.reevaluate()
             }
         }
@@ -602,6 +603,8 @@ final class BackgroundRunner {
         hold = next
         note("hold \(next.map { "\($0)" } ?? "none")")
         await engine.setNetworkAvailable(next == nil)
+        // Torrents wait by the same rule; until 2026-11-30 they ran on cellular and in Low Power Mode.
+        await torrents?.setHold(next)
     }
 
     private func observeAppState() {

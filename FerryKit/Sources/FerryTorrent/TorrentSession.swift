@@ -76,6 +76,10 @@ public final class TorrentSession: @unchecked Sendable {
 
     public var listenPort: Int { Int(ferry_session_listen_port(raw)) }
 
+    /// Opens the sockets again after the network changed under them.
+    @discardableResult
+    public func reopenSockets() -> Bool { ferry_session_reopen_sockets(raw) == 0 }
+
     /// Bytes a second each way; 0 is no cap. Covers local-network peers too.
     public func setRateLimits(upload: Int, download: Int) {
         ferry_session_set_rate_limits(raw, Int32(clamping: upload), Int32(clamping: download))
