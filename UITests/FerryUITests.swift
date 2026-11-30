@@ -44,10 +44,26 @@ final class FerryUITests: XCTestCase {
     /// Lists build rows lazily, so at large text a row below the fold exists only once scrolled to.
     private func reveal(_ element: XCUIElement) -> Bool {
         for _ in 0..<6 {
-            if element.waitForExistence(timeout: 3), element.isHittable { return true }
+            if element.waitForExistence(timeout: 3), element.isHittable, !underTabBar(element) { return true }
             app.swipeUp()
         }
         return element.exists
+    }
+
+    /// The floating tab bar covers the list's last rows, which XCUITest still calls hittable; a
+    /// tap there chose a tab (iPhone Duo simulator, iOS 27.2).
+    private func underTabBar(_ element: XCUIElement) -> Bool {
+        let bar = app.buttons["Queue"].firstMatch
+        guard bar.exists, bar.isHittable else { return false }
+        return element.frame.maxY > bar.frame.minY - 8 && element.frame.minY < bar.frame.maxY
+    }
+
+    /// Show all sits at the end of a section, often under the tab bar until scrolled to.
+    private func openShowAll(_ count: Int) {
+        let link = app.buttons["Show all \(count)"]
+        XCTAssertTrue(link.waitForExistence(timeout: 10), "no Show all \(count)")
+        XCTAssertTrue(reveal(link), "Show all \(count) stayed under the tab bar")
+        link.tap()
     }
 
     private func shot(_ name: String, of other: XCUIApplication? = nil) {
@@ -79,12 +95,32 @@ final class FerryUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Downloading"].exists)
         XCTAssertTrue(app.staticTexts["Up next"].exists)
         shot("queue")
-        app.buttons["Show all 4"].tap()
+        openShowAll(4)
         XCTAssertTrue(app.staticTexts["SF-Symbols-8.dmg"].waitForExistence(timeout: 5))
         shot("queue-show-all")
         // A row in a pushed list opens its detail; on a phone it once did nothing (2026-11-19).
         app.staticTexts["SF-Symbols-8.dmg"].tap()
         XCTAssertTrue(app.staticTexts["Details"].waitForExistence(timeout: 5), "a row in Show all did not open its detail")
+    }
+
+    /// Widening the screen (unfolding, or a Max phone turned) keeps a detail opened from Show all:
+    /// iOS moves the pushed screens into the detail column. Kept because a fix for a gap a review
+    /// inferred here, setting the selection on widening, broke exactly this (2026-11-30).
+    func testADetailOpenedFromShowAllStaysOpenWhenTheScreenWidens() throws {
+        launch()
+        openShowAll(4)
+        let row = app.staticTexts["SF-Symbols-8.dmg"]
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        row.tap()
+        XCTAssertTrue(app.staticTexts["Details"].waitForExistence(timeout: 5))
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+        sleep(2)
+        // Only a screen that gains a detail column when turned can show the gap.
+        try XCTSkipUnless(app.windows.firstMatch.frame.width >= 900, "this device stays one column when turned")
+        shot("show-all-detail-widened")
+        XCTAssertFalse(app.staticTexts["No download selected"].exists, "the detail column lost the open download")
+        XCTAssertTrue(app.staticTexts["Details"].exists)
     }
 
     func testFailedDetailSaysWhatHappenedAndOffersRetry() {
@@ -679,7 +715,7 @@ final class FerryUITests: XCTestCase {
         download.tap()
         // Downloads run one at a time in order, so the new link waits at the end of Up next.
         XCTAssertTrue(app.buttons["Show all 5"].waitForExistence(timeout: 5), "the link was not queued")
-        app.buttons["Show all 5"].tap()
+        openShowAll(5)
         XCTAssertTrue(app.staticTexts["Report-Q3.pdf"].waitForExistence(timeout: 5))
     }
 
@@ -698,6 +734,8 @@ final class FerryUITests: XCTestCase {
     private func choose(_ item: String, from menu: XCUIElement, until: XCUIElement) {
         // By its start: "Tonight, after 1:00 AM" follows the phone's clock setting.
         let choice = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", item)).firstMatch
+        // On a short screen the menu row sits under the keyboard and the sheet's key until scrolled to.
+        if !menu.isHittable { app.swipeUp() }
         for _ in 0..<4 {
             // Opened only when shut: a tap on an open menu chooses whatever lies under it.
             if !choice.exists { menu.tap() }
@@ -801,7 +839,7 @@ final class FerryUITests: XCTestCase {
         name.typeText("Quarter-3.pdf")
         app.buttons["Download 1 MB"].tap()
         XCTAssertTrue(app.buttons["Show all 5"].waitForExistence(timeout: 5), "the link was not queued")
-        app.buttons["Show all 5"].tap()
+        openShowAll(5)
         XCTAssertTrue(app.staticTexts["Quarter-3.pdf"].waitForExistence(timeout: 5), "the chosen name was not kept")
     }
 
@@ -816,7 +854,7 @@ final class FerryUITests: XCTestCase {
         shot("add-several")
         app.buttons["Download 2"].tap()
         XCTAssertTrue(app.buttons["Show all 6"].waitForExistence(timeout: 5), "both links were not queued")
-        app.buttons["Show all 6"].tap()
+        openShowAll(6)
         XCTAssertTrue(app.staticTexts["One.zip"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Two.zip"].exists)
     }

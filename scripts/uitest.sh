@@ -12,7 +12,21 @@ if [[ $device =~ ^[0-9A-F]{8}-[0-9A-F]{16}$ ]]; then
   destination="platform=iOS,id=$device"
   host=$(ipconfig getifaddr en0)
   export TEST_RUNNER_FERRY_SERVER="http://$host:8765"
-elif [[ $device =~ ^[0-9A-F-]{36}$ ]]; then destination="platform=iOS Simulator,id=$device"; else destination="platform=iOS Simulator,name=$device"; fi
+elif [[ $device =~ ^[0-9A-F-]{36}$ ]]; then destination="platform=iOS Simulator,id=$device"
+else
+  # By name, two simulators can match (one per iOS version), and xcodebuild picks either; take
+  # the one on the newest iOS so every run tests the same device.
+  id=$(xcrun simctl list devices available -j | python3 -I -c '
+import json, re, sys
+name = sys.argv[1]
+found = [(tuple(int(p) for p in m.groups()), d["udid"])
+         for runtime, devices in json.load(sys.stdin)["devices"].items()
+         if (m := re.search(r"SimRuntime\.iOS-(\d+)-(\d+)", runtime))
+         for d in devices if d["name"] == name]
+print(max(found)[1] if found else "")' "$device")
+  [[ -n $id ]] || { echo "no available simulator named $device" >&2; exit 2; }
+  destination="platform=iOS Simulator,id=$id"
+fi
 out=${UITEST_OUT:-$(mktemp -d)}
 # One build cache for every run: a cache per run left about 700 MB behind each time.
 derived=${UITEST_DERIVED:-${TMPDIR:-/tmp}/ferry-uitest-derived}
