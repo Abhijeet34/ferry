@@ -147,6 +147,13 @@ The torrent detail shows peers, trackers working, files chosen and data sent; th
 
 Proof: a local tracker plus seeder on this Mac serves a torrent the device completes with a SHA-256 match, then resumes after an app kill without a full recheck; `xcrun simctl openurl` with a magnet and opening a `.torrent` from Files both land on the file list; unit tests parse v1, v2 and hybrid magnets, a magnet with no name, a bad hash, and a corrupted `.torrent`; it then seeds to a second client until ratio 1.0 and stops; a dead tracker in the list shows as not answering while the others work.
 
+Slices, each shipped through `scripts/check.sh` with its own tests:
+
+1. Done 2026-11-30: `scripts/build-libtorrent.sh` builds libtorrent 2.0.15 and Boost 1.92.0 from SHA-256-pinned releases, with the shim, into `FerryKit/Vendor/FerryLT.xcframework` (not committed; about 3 minutes); the `FerryTorrent` product holds the session, so the Share extension never links libtorrent.
+1. Done 2026-11-30: `TorrentEngine` runs a queued magnet through one session into the downloads folder, with a numbered name on a clash, pause keeping what arrived, and magnet checking without a session. Proof: `TorrentEngineTests`, a loopback seeder found only through the magnet's `x.pe` hint, SHA-256 match.
+1. Next: the app runs both engines, the add sheet's torrent state, and the store fields for info hash, peers and data sent (a v9 migration).
+1. Then resume data, `.torrent` files and web links to them, choosing files, seeding, trackers with OpenSSL, network changes, and the Local Network permission, in the order listed above.
+
 ## Phase 4b: media links
 
 Paste or share a page link (YouTube and the other sites yt-dlp supports) and download the media through the Phase 0b route.
