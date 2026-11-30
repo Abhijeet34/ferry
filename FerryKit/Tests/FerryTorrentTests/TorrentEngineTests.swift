@@ -300,6 +300,27 @@ struct TorrentEngineTests {
         try await waitUntil(seconds: 60) { (try? store.download(id))?.state == .completed }
     }
 
+    /// LSD, UPnP and NAT-PMP start off, since they prompt for Local Network access; the switch
+    /// turns them on, and an engine that may not use discovery never does, even with a torrent.
+    @Test func localDiscoveryWaitsToBeTurnedOn() async throws {
+        let session = try TorrentSession(listen: "127.0.0.1:0", discovery: false)
+        #expect(!session.localDiscovery)
+        session.localDiscovery = true
+        #expect(session.localDiscovery)
+        session.localDiscovery = false
+        #expect(!session.localDiscovery)
+
+        let seed = try await seed(upload: 1 << 20)
+        defer { try? FileManager.default.removeItem(at: seed.root) }  // best effort: a temporary fixture
+        let store = try Store.inMemory()
+        let id = try #require(try store.add(url: seed.magnet).id)
+        let engine = try engine(store, in: seed.root)
+        await engine.start()
+        #expect(await engine.runningIDs == [id])
+        #expect(await !engine.localDiscovery, "an engine without discovery reached the local network")
+        try await engine.halt([id]) { $0.state = .paused }
+    }
+
     /// Web downloads take slots first: a torrent starts only in a free one and gives it back,
     /// waiting in the queue again, when a web download needs it.
     @Test func aTorrentStartsOnlyInAFreeSlotAndGivesItBack() async throws {

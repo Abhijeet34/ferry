@@ -97,9 +97,9 @@ ferry_session *ferry_session_create(const char *listen, int discovery, char *err
         pack.set_str(lt::settings_pack::listen_interfaces, listen);
         bool const on = discovery != 0;
         pack.set_bool(lt::settings_pack::enable_dht, on);
-        pack.set_bool(lt::settings_pack::enable_lsd, on);
-        pack.set_bool(lt::settings_pack::enable_upnp, on);
-        pack.set_bool(lt::settings_pack::enable_natpmp, on);
+        pack.set_bool(lt::settings_pack::enable_lsd, false);
+        pack.set_bool(lt::settings_pack::enable_upnp, false);
+        pack.set_bool(lt::settings_pack::enable_natpmp, false);
         // iOS gives OpenSSL no root certificates, so checking a tracker's would refuse every
         // HTTPS tracker; unchecked it is no weaker than an HTTP tracker (decision 0004).
         pack.set_bool(lt::settings_pack::validate_https_trackers, false);
@@ -117,6 +117,26 @@ void ferry_session_destroy(ferry_session *s) { delete s; }
 int ferry_session_listen_port(ferry_session *s) {
     try {
         return s->session.listen_port();
+    } catch (...) {
+        return -1;
+    }
+}
+
+void ferry_session_set_local_discovery(ferry_session *s, int on) {
+    // An exception must not cross into Swift; discovery that fails to change stays as it was.
+    try {
+        lt::settings_pack pack;
+        pack.set_bool(lt::settings_pack::enable_lsd, on != 0);
+        pack.set_bool(lt::settings_pack::enable_upnp, on != 0);
+        pack.set_bool(lt::settings_pack::enable_natpmp, on != 0);
+        s->session.apply_settings(std::move(pack));
+    } catch (...) {
+    }
+}
+
+int ferry_session_local_discovery(ferry_session *s) {
+    try {
+        return s->session.get_settings().get_bool(lt::settings_pack::enable_lsd) ? 1 : 0;
     } catch (...) {
         return -1;
     }

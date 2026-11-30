@@ -116,6 +116,8 @@ final class BackgroundRunner {
                                          seedGoal: { Seeding.goal.ratio },
                                          seedingAllowed: { Seeding.allowedNow },
                                          extraTrackers: { ExtraTrackers.current.withLock { $0 } }) { event in
+                // iOS has now asked about the local network, so Settings may say what was answered.
+                if event.hasPrefix("torrent-local-discovery on") { UserDefaults.standard.set(true, forKey: LocalNetwork.askedKey) }
                 logRelay.note(event)
             }
         } catch {
@@ -823,6 +825,41 @@ enum ExtraTrackers {
             current.withLock { $0 = list }
         } catch {
             EventLog.shared.append("extra-trackers-failed \(error)")
+        }
+    }
+}
+
+/// Local Network access, which LSD, UPnP and NAT-PMP need and iOS asks for the first time a
+/// torrent runs. iOS offers no way to read the answer; a Bonjour browser for Ferry's own service
+/// type waits with "policy denied" when access was refused (Apple TN3179).
+enum LocalNetwork {
+    static let askedKey = "localNetworkAsked"
+    static var asked: Bool { UserDefaults.standard.bool(forKey: askedKey) }
+
+    /// Whether access was refused; nil when iOS has not said within 2 s. Only asked once iOS has
+    /// put the question, so checking never asks it out of context.
+    @MainActor
+    static func refused() async -> Bool? {
+        if UserDefaults.standard.bool(forKey: "ferryPretendLocalNetworkRefused") { return true }
+        guard asked else { return nil }
+        let browser = NWBrowser(for: .bonjour(type: "_ferry._tcp", domain: nil), using: .tcp)
+        defer { browser.cancel() }
+        return await withCheckedContinuation { (done: CheckedContinuation<Bool?, Never>) in
+            let answered = Mutex(false)
+            let finish: @Sendable (Bool?) -> Void = { value in
+                guard answered.withLock({ let first = !$0; $0 = true; return first }) else { return }
+                done.resume(returning: value)
+            }
+            browser.stateUpdateHandler = { state in
+                switch state {
+                case .ready: finish(false)
+                case .waiting(let error), .failed(let error):
+                    if case .dns(let code) = error, code == kDNSServiceErr_PolicyDenied { finish(true) } else { finish(nil) }
+                default: break
+                }
+            }
+            browser.start(queue: .main)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { finish(nil) }
         }
     }
 }

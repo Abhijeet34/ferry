@@ -47,10 +47,16 @@ typedef struct {
 } ferry_tracker;
 
 // listen is a libtorrent listen_interfaces string, e.g. "127.0.0.1:0".
-// discovery != 0 enables DHT, LSD, UPnP and NAT-PMP; 0 disables all four.
+// discovery != 0 enables DHT; 0 disables it. LSD, UPnP and NAT-PMP, which reach the local
+// network, start off: ferry_session_set_local_discovery turns them on.
 ferry_session *ferry_session_create(const char *listen, int discovery, char *err, size_t errlen);
 void ferry_session_destroy(ferry_session *s);
 int ferry_session_listen_port(ferry_session *s);
+
+// Turns LSD, UPnP and NAT-PMP on or off. iOS asks for Local Network access the first time they
+// run, so Ferry turns them on with the first torrent, where the question makes sense.
+void ferry_session_set_local_discovery(ferry_session *s, int on);
+int ferry_session_local_discovery(ferry_session *s);
 
 // Opens the listen and outgoing sockets again, as after Wi-Fi gave way to cellular: sockets
 // bound to an address that went away would otherwise wait for timeouts. Returns 0 or -1.

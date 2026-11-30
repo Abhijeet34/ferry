@@ -684,6 +684,8 @@ struct SettingsSheet: View {
     @AppStorage(Seeding.goalKey) private var seedGoal = Seeding.Goal.off
     @AppStorage(Seeding.cellularKey) private var seedOnCellular = false
     @AppStorage(ExtraTrackers.key) private var extraTrackers = false
+    @State private var localNetworkRefused: Bool?
+    @Environment(\.openURL) private var openSettingsURL
     @AppStorage(QueueRules.lowPowerKey) private var pauseInLowPower = false
 
     var body: some View {
@@ -742,6 +744,17 @@ struct SettingsSheet: View {
                         .onChange(of: extraTrackers) { Task { await ExtraTrackers.refresh() } }
                         .font(.legible(.subheadline))
                         .tint(Palette.ok)
+                    if localNetworkRefused == true {
+                        // Refused, torrents still download over the internet; only nearby peers
+                        // and opening a port on the router are lost.
+                        Button {
+                            openSettingsURL(URL(string: UIApplication.openSettingsURLString)!)
+                        } label: {
+                            LabeledContent("Local network", value: "Off, allow in Settings")
+                        }
+                        .foregroundStyle(Palette.ink)
+                        .font(.legible(.subheadline))
+                    }
                 } header: {
                     Text("Torrents").sectionHeading()
                 } footer: {
@@ -769,6 +782,7 @@ struct SettingsSheet: View {
             .listSectionSpacing(28)
             .scrollContentBackground(.hidden)
             .background(Palette.ground)
+            .task { localNetworkRefused = await LocalNetwork.refused() }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

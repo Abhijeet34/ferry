@@ -76,6 +76,12 @@ public final class TorrentSession: @unchecked Sendable {
 
     public var listenPort: Int { Int(ferry_session_listen_port(raw)) }
 
+    /// LSD, UPnP and NAT-PMP, which reach the local network and so prompt for Local Network access.
+    public var localDiscovery: Bool {
+        get { ferry_session_local_discovery(raw) == 1 }
+        set { ferry_session_set_local_discovery(raw, newValue ? 1 : 0) }
+    }
+
     /// Opens the sockets again after the network changed under them.
     @discardableResult
     public func reopenSockets() -> Bool { ferry_session_reopen_sockets(raw) == 0 }

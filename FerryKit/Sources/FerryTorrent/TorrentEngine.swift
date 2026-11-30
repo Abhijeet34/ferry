@@ -17,6 +17,8 @@ public actor TorrentEngine {
     private let store: Store
     private let partials: URL
     private let session: TorrentSession
+    /// Whether this engine may use the local network at all; tests run on loopback without it.
+    private let discovery: Bool
     private let onEvent: @Sendable (String) -> Void
     private let saveTarget: @Sendable () -> DownloadEngine.SaveTarget
     private let freeSlots: @Sendable () -> Int
@@ -45,6 +47,7 @@ public actor TorrentEngine {
     private var chosen: Set<Int64> = []
 
     /// `listen` is a libtorrent listen-interfaces string; tests use loopback with discovery off.
+    /// Discovery on the local network waits for the first torrent, since it prompts for access.
     /// `freeSlots` is how many downloads may run besides the web ones (the app passes Downloads
     /// at once less the running web downloads); `saveTarget` is where finished ones go.
     public init(store: Store, directory: URL, partials: URL, listen: String = "0.0.0.0:0,[::]:0",
@@ -66,6 +69,7 @@ public actor TorrentEngine {
         self.seedingAllowed = seedingAllowed
         self.extraTrackers = extraTrackers
         self.onEvent = onEvent
+        self.discovery = discovery
         session = try TorrentSession(listen: listen, discovery: discovery)
     }
 
@@ -159,6 +163,7 @@ public actor TorrentEngine {
     }
 
     public var runningIDs: [Int64] { Array(handles.keys) }
+    public var localDiscovery: Bool { session.localDiscovery }
     public var seedingIDs: [Int64] { Array(seeders.keys) }
 
     /// The port peers reach this session on.
@@ -357,6 +362,11 @@ public actor TorrentEngine {
             }
             handles[id] = added
             started.append(id)
+            // The first torrent is where iOS's Local Network question makes sense, not launch.
+            if discovery, !session.localDiscovery {
+                session.localDiscovery = true
+                onEvent("torrent-local-discovery on")
+            }
             let extra = extraTrackers()
             if !extra.isEmpty {
                 do {

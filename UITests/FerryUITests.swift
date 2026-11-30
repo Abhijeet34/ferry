@@ -486,6 +486,21 @@ final class FerryUITests: XCTestCase {
         XCTAssertEqual(row.label, "Later.bin, Paused · 8 MB", "iOS fetched the lent download after Stop")
     }
 
+    /// Refused Local Network access is named in Settings with the way to allow it; with access
+    /// not refused, Settings says nothing about it.
+    func testRefusedLocalNetworkAccessIsNamedInSettings() {
+        launch()
+        openSettings()
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Off, allow in Settings'")).firstMatch
+        XCTAssertFalse(row.waitForExistence(timeout: 3), "Settings named a refusal that never happened")
+        app.buttons["Done"].firstMatch.tap()
+        app.terminate()
+        launch(["-ferryPretendLocalNetworkRefused", "YES"])
+        openSettings()
+        XCTAssertTrue(reveal(row), "a refused Local Network is not named in Settings")
+        shot("settings-local-network-off")
+    }
+
     func testCellularOffWaitsForWiFiAndOnCarriesOn() {
         launch(["-ferryPretendCellular", "YES"])
         flip("Use cellular data")
