@@ -246,6 +246,7 @@ struct DetailView: View {
                 Text(record.url.replacing(/^https?:\/\//, with: "")).lineLimit(1).truncationMode(.middle)
             }
         }
+        if record.kind == .torrent, record.state == .completed { sharingFacts(record) }
         if let sha = record.sha256, record.state != .failed {
             LabeledContent("Checksum") { Text(sha).lineLimit(1).truncationMode(.middle).monospaced() }
         }
@@ -257,6 +258,20 @@ struct DetailView: View {
         // A mismatch's facts are the two hashes and the link; when it was added does not help.
         if record.state != .completed, !(record.state == .failed && mismatch) {
             LabeledContent("Added", value: Format.day(record.createdAt))
+        }
+    }
+
+    /// A finished torrent: whether it is still shared, until when, and a way to stop.
+    @ViewBuilder
+    private func sharingFacts(_ record: DownloadRecord) -> some View {
+        if let goal = record.seedGoal {
+            let until = goal > 0 ? record.totalBytes.map { "until \(Format.bytes(Int64(goal * Double($0)))) sent" } : nil
+            LabeledContent("Sharing", value: until ?? "until you stop it")
+            LabeledContent("Sent to others", value: Format.bytes(record.uploadedBytes))
+            if record.peers > 0 { LabeledContent("Peers", value: "\(record.peers)") }
+            Button("Stop sharing", role: .destructive) { model.stopSharing(id) }
+        } else if record.uploadedBytes > 0 {
+            LabeledContent("Sent to others", value: Format.bytes(record.uploadedBytes))
         }
     }
 

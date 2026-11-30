@@ -566,7 +566,11 @@ struct DownloadRow: View {
             Label(Fault(record.lastError).short, systemImage: "exclamationmark.triangle")
         case .completed:
             let time = record.finishedAt.map(Format.clock) ?? ""
-            if record.sha256 != nil, !record.checksumMismatch {
+            if record.seedGoal != nil {
+                // Nothing sent yet: "Sharing" alone, not "0 bytes sent".
+                Label(record.uploadedBytes > 0 ? "Sharing · \(Format.bytes(record.uploadedBytes)) sent" : "Sharing",
+                      systemImage: "arrow.up.circle")
+            } else if record.sha256 != nil, !record.checksumMismatch {
                 Text("\(time) · \(Image(systemName: "checkmark")) checksum matches")
             } else {
                 Text([time, record.host.map { "from \($0)" }].compactMap { $0 }.joined(separator: " · "))

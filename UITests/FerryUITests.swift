@@ -868,6 +868,29 @@ final class FerryUITests: XCTestCase {
 
     /// A magnet link from the Add sheet downloads from a seeder on the Mac (scripts/uitest.sh)
     /// and lands in Finished: the sheet checks the link and names it, the row counts peers.
+    /// With sharing on, a finished torrent says it is shared in Finished, and Stop sharing in
+    /// its detail ends it.
+    func testAFinishedTorrentIsSharedUntilStopped() throws {
+        let magnet = try XCTUnwrap(ProcessInfo.processInfo.environment["FERRY_MAGNET"], "uitest.sh started no seeder")
+        app.launchArguments = ["-ferryReset", "YES", "-saveFolderAsked", "YES", "-seedGoal", "always"]
+        app.launch()
+        typeLink(magnet)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Magnet link'")).firstMatch.waitForExistence(timeout: 5))
+        app.buttons["Download"].firstMatch.tap()
+        tab("Finished")
+        let sharing = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Sharing'")).firstMatch
+        XCTAssertTrue(sharing.waitForExistence(timeout: 90), "the finished torrent does not say it is shared")
+        shot("finished-sharing")
+        app.staticTexts["Seeded-Sample.bin"].tap()
+        let stop = app.buttons["Stop sharing"]
+        XCTAssertTrue(reveal(stop), "the detail offers no Stop sharing")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'until you stop it'")).firstMatch.exists,
+                      "the detail does not say until when it is shared")
+        shot("detail-sharing")
+        stop.tap()
+        XCTAssertTrue(stop.waitForNonExistence(timeout: 5), "Stop sharing did not stop it")
+    }
+
     func testAMagnetLinkDownloadsFromPeersAndFinishes() throws {
         let magnet = try XCTUnwrap(ProcessInfo.processInfo.environment["FERRY_MAGNET"], "uitest.sh started no seeder")
         app.launchArguments = ["-ferryReset", "YES", "-saveFolderAsked", "YES"]

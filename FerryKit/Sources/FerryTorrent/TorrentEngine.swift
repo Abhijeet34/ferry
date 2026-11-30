@@ -10,7 +10,8 @@ import Foundation
 /// what arrived instead of checking every piece again.
 /// Files the owner skips are never fetched: the choice is kept beside the resume data and
 /// applied as soon as the torrent's file list is known.
-/// Not yet: seeding (the torrent leaves the session when it finishes).
+/// A finished torrent is shared from where it was placed, outside the slots, until it has sent
+/// its goal; its row keeps the goal, so sharing carries on after a relaunch.
 public actor TorrentEngine {
     public nonisolated let directory: URL
     private let store: Store
@@ -20,6 +21,12 @@ public actor TorrentEngine {
     private let saveTarget: @Sendable () -> DownloadEngine.SaveTarget
     private let freeSlots: @Sendable () -> Int
     private let speedLimit: @Sendable () -> Int64?
+    private let seedGoal: @Sendable () -> Double?
+    private let seedingAllowed: @Sendable () -> Bool
+    /// Finished torrents being shared, apart from the slots, which count downloads only.
+    private var seeders: [Int64: Int32] = [:]
+    /// The owner's folders a shared torrent is read from, held open while it is shared.
+    private var scoped: [Int64: URL] = [:]
     private var appliedLimit: Int64? = nil
     /// The session's id for each download it holds.
     private var handles: [Int64: Int32] = [:]
@@ -41,6 +48,8 @@ public actor TorrentEngine {
                 saveTarget: @escaping @Sendable () -> DownloadEngine.SaveTarget = { .ferry },
                 freeSlots: @escaping @Sendable () -> Int = { .max },
                 speedLimit: @escaping @Sendable () -> Int64? = { nil },
+                seedGoal: @escaping @Sendable () -> Double? = { nil },
+                seedingAllowed: @escaping @Sendable () -> Bool = { true },
                 onEvent: @escaping @Sendable (String) -> Void = { _ in }) throws {
         self.store = store
         self.directory = directory
@@ -48,6 +57,8 @@ public actor TorrentEngine {
         self.saveTarget = saveTarget
         self.freeSlots = freeSlots
         self.speedLimit = speedLimit
+        self.seedGoal = seedGoal
+        self.seedingAllowed = seedingAllowed
         self.onEvent = onEvent
         session = try TorrentSession(listen: listen, discovery: discovery)
     }
@@ -119,6 +130,15 @@ public actor TorrentEngine {
     }
 
     public var runningIDs: [Int64] { Array(handles.keys) }
+    public var seedingIDs: [Int64] { Array(seeders.keys) }
+
+    /// The port peers reach this session on.
+    public nonisolated var listenPort: Int { session.listenPort }
+
+    /// The owner's Stop sharing: each stops now and is not shared again.
+    public func stopSharing(_ ids: [Int64]) {
+        for id in ids { stopSharing(id, because: "owner") }
+    }
 
     /// Saves every running torrent's resume data now, as the app does on leaving the screen,
     /// since iOS may end it without another word.
@@ -141,7 +161,8 @@ public actor TorrentEngine {
     public func start() {
         applyLimit()
         let waiting = fill()
-        if beat == nil, !handles.isEmpty || waiting {
+        shareFinished()
+        if beat == nil, !handles.isEmpty || !seeders.isEmpty || waiting {
             beat = Task { [weak self] in
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(1))
@@ -182,6 +203,94 @@ public actor TorrentEngine {
             add(record, id: id)
         }
         return rows.contains { $0.id.map { handles[$0] == nil } ?? false }
+    }
+
+    /// Shares the finished torrents whose rows keep a goal, lets go of those whose rows no
+    /// longer do (stopped, or removed), and of every one while sharing is not allowed, such as
+    /// on cellular; their rows keep the goal, so they are shared again when it is.
+    private func shareFinished() {
+        let rows: [DownloadRecord]
+        do {
+            rows = try store.downloads(matching: .seeding)
+        } catch {
+            onEvent("torrent-seed-read-failed \(error)")
+            return
+        }
+        let allowed = seedingAllowed()
+        let wanted = allowed ? Set(rows.compactMap(\.id)) : []
+        for (id, handle) in seeders where !wanted.contains(id) { unshare(id, handle) }
+        for record in rows {
+            guard let id = record.id, wanted.contains(id) else { continue }
+            if let handle = seeders[id] {
+                share(record, id: id, handle: handle)
+            } else {
+                startSharing(record, id: id)
+            }
+        }
+    }
+
+    private func startSharing(_ record: DownloadRecord, id: Int64) {
+        let resume = resumeFile(for: id)
+        var folder = directory
+        if let bookmark = record.folder {
+            var stale = false
+            guard let url = try? URL(resolvingBookmarkData: bookmark, bookmarkDataIsStale: &stale) else {
+                return stopSharing(id, because: "folder-unavailable")
+            }
+            if url.startAccessingSecurityScopedResource() { scoped[id] = url }
+            folder = url
+        }
+        do {
+            seeders[id] = try session.addResume(resume.path, savePath: folder.path)
+        } catch {
+            stopSharing(id, because: "\(error)")
+        }
+    }
+
+    /// One beat of a shared torrent: what it sent, and whether it reached its goal or lost its files.
+    private func share(_ record: DownloadRecord, id: Int64, handle: Int32) {
+        guard let status = session.status(handle) else { return }
+        if !status.error.isEmpty {
+            // Moved or deleted in Files, say: there is nothing left to share.
+            return stopSharing(id, because: status.error)
+        }
+        let size = record.totalBytes ?? status.totalWanted
+        if let goal = record.seedGoal, goal > 0, size > 0, Double(status.totalUpload) >= goal * Double(size) {
+            try? store.update(id) { $0.uploadedBytes = status.totalUpload }
+            return stopSharing(id, because: "goal")
+        }
+        do {
+            try store.update(id) {
+                $0.uploadedBytes = status.totalUpload
+                $0.peers = Int(status.numPeers)
+            }
+        } catch {
+            onEvent("torrent-progress-failed id=\(id) \(error)")
+        }
+    }
+
+    /// Ends sharing for good: the row loses its goal and the resume data goes.
+    private func stopSharing(_ id: Int64, because reason: String) {
+        if let handle = seeders[id] { unshare(id, handle) }
+        onEvent("torrent-seed-stopped id=\(id) \(reason)")
+        do {
+            try store.update(id) {
+                $0.seedGoal = nil
+                $0.seedingSince = nil
+                $0.peers = 0
+            }
+        } catch {
+            onEvent("torrent-seed-record-failed id=\(id) \(error)")
+        }
+        // Best effort: resume data left behind is only wasted space.
+        try? FileManager.default.removeItem(at: resumeFile(for: id))
+    }
+
+    private func unshare(_ id: Int64, _ handle: Int32) {
+        _ = session.remove(handle, deleteFiles: false)
+        seeders[id] = nil
+        scoped.removeValue(forKey: id)?.stopAccessingSecurityScopedResource()
+        try? store.update(id) { $0.peers = 0 }  // best effort: a count of peers no one is connected to
     }
 
     private func add(_ record: DownloadRecord, id: Int64) {
@@ -279,7 +388,8 @@ public actor TorrentEngine {
                 onEvent("torrent-progress-failed id=\(id) \(error)")
             }
         }
-        if !fill(), handles.isEmpty, placed.isEmpty {
+        shareFinished()
+        if !fill(), handles.isEmpty, placed.isEmpty, seeders.isEmpty {
             beat?.cancel()
             beat = nil
         }
@@ -307,13 +417,25 @@ public actor TorrentEngine {
     }
 
     private func finish(_ id: Int64, _ handle: Int32, name: String, bytes: Int64, infoHash: String) {
+        // Shared from where it lands, which takes its resume data with every piece.
+        let goal = seedGoal()
+        if goal != nil { save(id, handle) }
         drop(id, handle)
         let preferred = FileName.sanitize(name)
         do {
             let placed = try DownloadEngine.place(partialFolder(for: id).appending(path: name), preferred: preferred,
                                                   target: saveTarget(), directory: directory, onEvent: onEvent)
+            // Shared only under the name libtorrent knows it by: a numbered name on a clash
+            // would have it look for files that are not there.
+            let shares = goal != nil && placed.name == name && FileManager.default.fileExists(atPath: resumeFile(for: id).path)
+            if goal != nil, !shares { onEvent("torrent-seed-skipped id=\(id) placed-as=\(placed.name)") }
             // Best effort: an empty partial folder left behind is only a directory entry.
-            discard(id)
+            if shares {
+                try? FileManager.default.removeItem(at: partialFolder(for: id))
+                try? FileManager.default.removeItem(at: choiceFile(for: id))
+            } else {
+                discard(id)
+            }
             let finished = Date()
             let record: @Sendable (inout DownloadRecord) -> Void = {
                 $0.state = .completed
@@ -326,6 +448,8 @@ public actor TorrentEngine {
                 $0.peers = 0
                 // A torrent can finish within one beat, before any progress wrote its hash.
                 if !infoHash.isEmpty { $0.infoHash = infoHash }
+                $0.seedGoal = shares ? goal : nil
+                $0.seedingSince = shares ? finished : nil
             }
             do {
                 try store.update(id, record)

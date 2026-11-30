@@ -112,7 +112,9 @@ final class BackgroundRunner {
                                              let web = ((try? store.unfinished()) ?? []).filter { $0.kind == .http && $0.state == .active }.count
                                              return DownloadsAtOnce.value - web
                                          },
-                                         speedLimit: { SpeedLimit.shares.withLock { $0.torrent } }) { event in
+                                         speedLimit: { SpeedLimit.shares.withLock { $0.torrent } },
+                                         seedGoal: { Seeding.goal.ratio },
+                                         seedingAllowed: { Seeding.allowedNow }) { event in
                 logRelay.note(event)
             }
         } catch {
@@ -567,6 +569,7 @@ final class BackgroundRunner {
                 guard let self else { return }
                 self.connected = connected
                 self.cellular = cellular
+                Seeding.onCellular.withLock { $0 = cellular || UserDefaults.standard.bool(forKey: "ferryPretendCellular") }
                 self.note("network \(connected ? "up" : "down")\(cellular ? " cellular" : "")")
                 await self.reevaluate()
             }
@@ -744,6 +747,40 @@ enum QueueRules {
     /// On unless turned off: a download manager that waits for Wi-Fi out of the box looks broken.
     static var useCellular: Bool { UserDefaults.standard.object(forKey: cellularKey) as? Bool ?? true }
     static var pauseInLowPower: Bool { UserDefaults.standard.bool(forKey: lowPowerKey) }
+}
+
+/// The owner's sharing rules for finished torrents, read by the torrent engine each beat.
+enum Seeding {
+    enum Goal: String, CaseIterable, Identifiable {
+        case off, size, twice, always
+        var id: Self { self }
+        var title: String {
+            switch self {
+            case .off: "Off"
+            case .size: "Until it has sent its size"
+            case .twice: "Until it has sent twice its size"
+            case .always: "Until you stop it"
+            }
+        }
+        /// What a finished torrent's row keeps: times its size to send, 0 for no end.
+        var ratio: Double? {
+            switch self {
+            case .off: nil
+            case .size: 1
+            case .twice: 2
+            case .always: 0
+            }
+        }
+    }
+
+    static let goalKey = "seedGoal"
+    static let cellularKey = "seedOnCellular"
+    /// Off unless chosen: sharing sends data the owner did not ask to send.
+    static var goal: Goal { UserDefaults.standard.string(forKey: goalKey).flatMap(Goal.init) ?? .off }
+    /// Written by the runner's network monitor, read from the torrent engine's actor.
+    static let onCellular = Mutex(false)
+    /// Cellular data is for the owner's own downloads unless they allow sharing on it too.
+    static var allowedNow: Bool { !onCellular.withLock { $0 } || UserDefaults.standard.bool(forKey: cellularKey) }
 }
 
 /// The owner's "Downloads at once", read by the engine each time a slot frees.

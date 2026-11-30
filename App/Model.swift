@@ -367,6 +367,15 @@ final class AppModel {
         }
     }
 
+    /// Stops sharing a finished torrent now; it is not shared again.
+    func stopSharing(_ id: Int64) {
+        guard let torrents = runner?.torrents else { return }
+        Task {
+            await torrents.stopSharing([id])
+            refresh()
+        }
+    }
+
     /// Keeps the owner's new choice of files and applies it at once to a running torrent.
     func choose(_ id: Int64, wanted: [Bool]) {
         guard let torrents = runner?.torrents else { return }

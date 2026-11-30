@@ -119,8 +119,8 @@ A setting ships only with its feature and a test that flips it and checks the be
 | Pause in Low Power Mode | Switch | `ProcessInfo.isLowPowerModeEnabled` and its change notification | Toggle Low Power Mode on the device mid-download | 3b |
 | Keep going when iOS would stop | Switch, off | Silent-audio keep-alive above | Unplugged run with battery logged | 3b |
 | When you remove a download | Picker: Ask, Keep file, Delete file | Remove asks or follows the choice; Undo for 5 s | XCUITest for each choice | 3a |
-| Seed after downloading | Picker: Off, Until its size, Until twice its size, Always; per torrent in the add sheet | Swift actor compares uploaded to downloaded and pauses at the ratio, since libtorrent's share limit is session-wide | Local seeder test stops at 1.0 | 4 |
-| Seed on cellular | Switch, off | Seeding paused on cellular | Device run | 4 |
+| Share after downloading | Picker: Off, Until it has sent its size, Until it has sent twice its size, Until you stop it | `TorrentEngine` compares data sent to the size each beat and stops at the goal, kept in the row (v10), since libtorrent's share limit is session-wide | `aFinishedTorrentIsSharedUntilItHasSentItsSize`: a second client fed only by Ferry, stopped at 1.0 | 4 |
+| Share on cellular | Switch, off | Sharing waits on cellular, the goal kept | `sharingWaitsWhileItIsNotAllowed`; device run | 4 |
 | Extra trackers | Screen with a switch | Daily fetch merged as a lower tier | Test with a local list server | 4 |
 | When a download finishes, When one needs attention | Switch | Ferry does not post that kind; greyed with a link to iOS Settings when notifications are denied | Unit test of the posting rules, device check | 5 |
 | Progress on the Lock Screen | Switch | No Live Activity is started; iOS's own Live Activities switch also wins | Device check | 5 |

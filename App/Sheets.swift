@@ -681,6 +681,8 @@ struct SettingsSheet: View {
     @AppStorage(DownloadsAtOnce.key) private var atOnce = DownloadsAtOnce.standard
     @AppStorage(SpeedLimit.key) private var speedLimit = 0
     @AppStorage(QueueRules.cellularKey) private var useCellular = true
+    @AppStorage(Seeding.goalKey) private var seedGoal = Seeding.Goal.off
+    @AppStorage(Seeding.cellularKey) private var seedOnCellular = false
     @AppStorage(QueueRules.lowPowerKey) private var pauseInLowPower = false
 
     var body: some View {
@@ -725,6 +727,20 @@ struct SettingsSheet: View {
                     Text("Network and battery").sectionHeading()
                 } footer: {
                     Text("Downloads waiting for Wi-Fi or for Low Power Mode to end carry on by themselves.")
+                }
+                .card()
+                Section {
+                    ChoiceRow(title: "Share after downloading", selection: $seedGoal, choices: Seeding.Goal.allCases, name: \.title)
+                    if seedGoal != .off {
+                        Toggle("Share on cellular", isOn: $seedOnCellular)
+                            .onChange(of: seedOnCellular) { model.queueRulesChanged() }
+                            .font(.legible(.subheadline))
+                            .tint(Palette.ok)
+                    }
+                } header: {
+                    Text("Torrents").sectionHeading()
+                } footer: {
+                    Text("A finished torrent is shared from where it was saved while Ferry is open, so others can download it too.")
                 }
                 .card()
                 Section {
