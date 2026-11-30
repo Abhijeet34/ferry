@@ -1139,8 +1139,11 @@ final class FerryUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Seeded-Sample.bin'")).firstMatch.exists)
         shot("add-torrent-file")
         app.buttons["Download"].firstMatch.tap()
-        let row = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Finding peers · '")).firstMatch
+        // Whatever the peers: the size is the .torrent's, known before any byte.
+        let row = app.staticTexts.matching(NSPredicate(format: "label CONTAINS ' · 25.2 MB'")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 15), "the row does not know the torrent's size")
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'File list from'")).firstMatch.exists,
+                       "the row waits for a file list the .torrent brought")
         shot("queue-torrent-file")
         // The same torrent again is named as already in the queue.
         typeLink("\(server)/torrent/Seeded-Sample")
