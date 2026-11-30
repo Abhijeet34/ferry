@@ -122,6 +122,16 @@ int ferry_session_listen_port(ferry_session *s) {
     }
 }
 
+void ferry_session_allow_peers_per_address(ferry_session *s) {
+    // An exception must not cross into Swift; the seeder then keeps libtorrent's default.
+    try {
+        lt::settings_pack pack;
+        pack.set_bool(lt::settings_pack::allow_multiple_connections_per_ip, true);
+        s->session.apply_settings(std::move(pack));
+    } catch (...) {
+    }
+}
+
 void ferry_session_set_local_discovery(ferry_session *s, int on) {
     // An exception must not cross into Swift; discovery that fails to change stays as it was.
     try {

@@ -779,8 +779,18 @@ final class FerryUITests: XCTestCase {
         app.buttons["Add"].firstMatch.tap()
         let field = app.textFields["Link"]
         XCTAssertTrue(field.waitForExistence(timeout: 5))
-        field.tap()
-        field.typeText(link)
+        // Typing while the keyboard still comes up can be lost: the field stayed empty and a
+        // later step failed far from the cause (simulator, 2026-11-30). Checked, and typed again.
+        for _ in 0..<3 {
+            field.tap()
+            let typed = field.value as? String ?? ""
+            if !typed.isEmpty, typed != field.placeholderValue {
+                field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: typed.count))
+            }
+            field.typeText(link)
+            if (field.value as? String)?.hasPrefix(String(link.prefix(12))) == true { return }
+        }
+        XCTFail("the link did not reach the field")
     }
 
     /// Picks from a menu; a tap made while the menu is still opening is lost, so try again until
@@ -950,6 +960,24 @@ final class FerryUITests: XCTestCase {
         shot("queue-torrent-kept-going")
         // 30 s at 0.5 MB/s is 15 MB; suspended, it moves only in the seconds before iOS stops it.
         XCTAssertGreaterThan(after - before, 9, "the torrent did not keep going in the background (\(before) MB to \(after) MB)")
+    }
+
+    /// A magnet link from another app and a .torrent opened from Files both arrive in Add, as
+    /// iOS hands them to Ferry: the magnet with its name, the file with its size and file count.
+    func testAMagnetAndATorrentFileOpenedFromOutsideArriveInAdd() throws {
+        let magnet = try XCTUnwrap(ProcessInfo.processInfo.environment["FERRY_MAGNET"], "uitest.sh started no seeder")
+        let file = try XCTUnwrap(ProcessInfo.processInfo.environment["FERRY_SEED_PACK_TORRENT"], "uitest.sh made no .torrent")
+        launch()
+        app.open(try XCTUnwrap(URL(string: magnet)))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Magnet link'")).firstMatch.waitForExistence(timeout: 10),
+                      "a magnet link from outside did not open Add")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Seeded-Sample.bin'")).firstMatch.exists)
+        shot("add-magnet-from-outside")
+        app.buttons["Cancel"].firstMatch.tap()
+        app.open(URL(fileURLWithPath: file))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Seeded-Pack'")).firstMatch.waitForExistence(timeout: 10),
+                      "a .torrent opened from Files did not open Add")
+        shot("add-torrent-file-from-outside")
     }
 
     /// With Keep going off, a torrent steps back into the queue when Ferry leaves the screen and

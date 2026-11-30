@@ -76,6 +76,9 @@ public final class TorrentSession: @unchecked Sendable {
 
     public var listenPort: Int { Int(ferry_session_listen_port(raw)) }
 
+    /// For a test seeder: every client on loopback shares one address.
+    public func allowPeersPerAddress() { ferry_session_allow_peers_per_address(raw) }
+
     /// LSD, UPnP and NAT-PMP, which reach the local network and so prompt for Local Network access.
     public var localDiscovery: Bool {
         get { ferry_session_local_discovery(raw) == 1 }

@@ -53,6 +53,10 @@ ferry_session *ferry_session_create(const char *listen, int discovery, char *err
 void ferry_session_destroy(ferry_session *s);
 int ferry_session_listen_port(ferry_session *s);
 
+// Lets several peers share one address, as every test client on loopback does; for the test
+// seeder only, since a client's lingering connection otherwise turns the next one away.
+void ferry_session_allow_peers_per_address(ferry_session *s);
+
 // Turns LSD, UPnP and NAT-PMP on or off. iOS asks for Local Network access the first time they
 // run, so Ferry turns them on with the first torrent, where the question makes sense.
 void ferry_session_set_local_discovery(ferry_session *s, int on);
