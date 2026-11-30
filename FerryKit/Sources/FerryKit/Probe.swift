@@ -10,6 +10,8 @@ public struct ProbeResult: Sendable, Equatable {
     public var fileName: String = FileName.fallback
     /// The server answered with a page for people to read, not a file to save.
     public var isWebPage = false
+    /// The server names it a .torrent file (`application/x-bittorrent`), whatever its link ends in.
+    public var isTorrent = false
 }
 
 public enum DownloadError: Error, Equatable {
@@ -62,13 +64,16 @@ public enum Probe {
         let mime = http.mimeType?.lowercased() ?? ""
         let attachment = http.value(forHTTPHeaderField: "Content-Disposition")?.lowercased().hasPrefix("attachment") ?? false
         let isWebPage = (mime == "text/html" || mime == "application/xhtml+xml") && !attachment
+        let isTorrent = mime == "application/x-bittorrent"
         switch http.statusCode {
         case 206:
             let total = http.value(forHTTPHeaderField: "Content-Range").flatMap(parseTotal)
-            return ProbeResult(length: total, acceptsRanges: total != nil, validator: validator, fileName: fileName, isWebPage: isWebPage)
+            return ProbeResult(length: total, acceptsRanges: total != nil, validator: validator, fileName: fileName,
+                               isWebPage: isWebPage, isTorrent: isTorrent)
         case 200:
             let length = http.expectedContentLength >= 0 ? http.expectedContentLength : nil
-            return ProbeResult(length: length, acceptsRanges: false, validator: validator, fileName: fileName, isWebPage: isWebPage)
+            return ProbeResult(length: length, acceptsRanges: false, validator: validator, fileName: fileName,
+                               isWebPage: isWebPage, isTorrent: isTorrent)
         default:
             throw DownloadError.httpStatus(http.statusCode)
         }

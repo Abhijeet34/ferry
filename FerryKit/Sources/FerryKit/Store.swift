@@ -469,6 +469,14 @@ public final class Store: Sendable {
         }
     }
 
+    /// The newest download of this torrent, matched by info hash, which two magnets for one
+    /// torrent share even when their trackers or names differ.
+    public func latest(infoHash: String) throws -> DownloadRecord? {
+        try writer.read { db in
+            try DownloadRecord.filter(Column("infoHash") == infoHash.lowercased()).order(Column("id").desc).fetchOne(db)
+        }
+    }
+
     public func downloads(matching filter: Filter, now: Date = Date(), calendar: Calendar = .current) throws -> [DownloadRecord] {
         try writer.read { db in try Self.request(filter, now: now, calendar: calendar).fetchAll(db) }
     }

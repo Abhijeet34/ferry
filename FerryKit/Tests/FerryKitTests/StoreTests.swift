@@ -126,6 +126,17 @@ struct StoreTests {
         }
     }
 
+    /// Two magnets for one torrent differ in trackers and names but share the info hash.
+    @Test func aTorrentIsFoundByItsInfoHash() throws {
+        let store = try Store.inMemory()
+        let hash = "0123456789abcdef0123456789abcdef01234567"
+        let id = try #require(try store.add(url: "magnet:?xt=urn:btih:\(hash)&dn=One").id)
+        #expect(try store.latest(infoHash: hash) == nil)
+        try store.update(id) { $0.infoHash = hash }
+        #expect(try store.latest(infoHash: hash.uppercased())?.id == id)
+        #expect(try store.latest(infoHash: String(repeating: "f", count: 40)) == nil)
+    }
+
     @Test func aDatabaseFromANewerBuildIsRefused() throws {
         let queue = try DatabaseQueue()
         try Store.migrator.migrate(queue)

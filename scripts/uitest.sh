@@ -50,6 +50,8 @@ derived=${UITEST_DERIVED:-${TMPDIR:-/tmp}/ferry-uitest-derived}
 port=8765
 mkdir -p "$out"
 
+# The seeder below writes its .torrent here; the server reads it when asked for /torrent/.
+export FERRY_SEED_TORRENT="$out/seed/seed.torrent"
 python3 -I scripts/test-server.py "$port" "$host" 2>"$out/server.log" &
 server=$!
 # A seeder for the magnet tests: 24 MiB at 4 MiB a second, so its row is seen running.

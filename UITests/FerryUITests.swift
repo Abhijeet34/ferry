@@ -886,6 +886,26 @@ final class FerryUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Seeded-Sample.bin"].waitForExistence(timeout: 60), "the torrent did not finish")
     }
 
+    /// A web link to a .torrent, known by its type rather than its name, opens in the sheet as
+    /// the torrent it holds, and its row knows the size before any peer answers, which only the
+    /// file can give.
+    func testALinkToATorrentFileOpensAsTheTorrent() {
+        app.launchArguments = ["-ferryReset", "YES", "-saveFolderAsked", "YES"]
+        app.launch()
+        typeLink("\(server)/torrent/Seeded-Sample")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Torrent file'")).firstMatch.waitForExistence(timeout: 10),
+                      "the sheet did not open the .torrent")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Seeded-Sample.bin'")).firstMatch.exists)
+        shot("add-torrent-file")
+        app.buttons["Download"].firstMatch.tap()
+        let row = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Finding peers · '")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 15), "the row does not know the torrent's size")
+        shot("queue-torrent-file")
+        // The same torrent again is named as already in the queue.
+        typeLink("\(server)/torrent/Seeded-Sample")
+        XCTAssertTrue(app.staticTexts["This link is already in your queue"].waitForExistence(timeout: 10))
+    }
+
     /// A bad magnet is refused in words before it reaches the queue.
     func testABadMagnetLinkIsRefusedInWords() {
         app.launchArguments = ["-ferryReset", "YES", "-saveFolderAsked", "YES"]

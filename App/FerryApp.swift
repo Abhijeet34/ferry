@@ -90,7 +90,9 @@ struct RootView: View {
         // Nothing is queued without the owner: the link lands in the Add sheet, which checks it
         // and offers Download, and Store.add stays the only gate (AGENTS.md).
         .onOpenURL { url in
-            guard let link = Self.link(from: url) else { return }
+            // A .torrent opened from Files or a browser's download: kept, and offered as its magnet.
+            let opened = url.isFileURL && url.pathExtension.lowercased() == "torrent" ? model.admitTorrent(url) : nil
+            guard let link = opened ?? Self.link(from: url) else { return }
             settings = false
             incoming = link
             if askedSaveFolder { adding = true }

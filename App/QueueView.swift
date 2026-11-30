@@ -516,7 +516,10 @@ struct DownloadRow: View {
             Text("Checking the file · \(model.checking[record.id ?? -1] ?? 0)%")
         case .active where record.kind == .torrent && reading.received == 0:
             // A magnet has no server to connect to: peers give the file list, then the bytes.
-            Label(record.peers == 0 ? "Looking for people sharing it…" : "Getting the file list from \(Format.peers(record.peers))",
+            // A .torrent file brought its size; a bare magnet learns it from peers.
+            let size = record.totalBytes.map { " · \(Format.bytes($0))" } ?? ""
+            // Short, so the size still fits beside the row's key (iPhone 17, 2026-11-30).
+            Label(record.peers == 0 ? "Finding peers\(size)" : "File list from \(Format.peers(record.peers))\(size)",
                   systemImage: "person.2")
         case .active where reading.received == 0:
             // Asking the server for the file; "Zero kB" would read as an empty file.

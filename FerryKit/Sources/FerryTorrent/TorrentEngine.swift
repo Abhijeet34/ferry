@@ -43,6 +43,9 @@ public actor TorrentEngine {
         session = try TorrentSession(listen: listen, discovery: discovery)
     }
 
+    /// The .torrent files Ferry was given, by info hash (TorrentFiles).
+    public nonisolated var library: URL { partials.appending(path: "torrents", directoryHint: .isDirectory) }
+
     /// Where a torrent's files gather until it finishes: inside the app, out of Files' reach.
     public nonisolated func partialFolder(for downloadID: Int64) -> URL {
         partials.appending(path: "t\(downloadID)", directoryHint: .isDirectory)
@@ -102,7 +105,21 @@ public actor TorrentEngine {
         do {
             let folder = partialFolder(for: id)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            handles[id] = try session.addMagnet(record.url, savePath: folder.path)
+            // A kept .torrent brings its file list; a bare magnet asks peers for it.
+            let hash = (try? TorrentSession.parse(magnet: record.url))?.infoHash ?? ""
+            if let kept = TorrentFiles.kept(infoHash: hash, in: library) {
+                let handle = try session.addTorrentFile(kept.path, savePath: folder.path)
+                for peer in TorrentFiles.peerHints(in: record.url) {
+                    do {
+                        try session.connectPeer(handle, ip: peer.ip, port: peer.port)
+                    } catch {
+                        onEvent("torrent-peer-hint-failed id=\(id) \(error)")
+                    }
+                }
+                handles[id] = handle
+            } else {
+                handles[id] = try session.addMagnet(record.url, savePath: folder.path)
+            }
             started.append(id)
             try store.update(id) {
                 $0.state = .active

@@ -195,7 +195,46 @@ final class AppModel {
 
     /// The same link already downloaded or in the queue, at any depth of Finished.
     func existing(link: String) -> DownloadRecord? {
-        shown([(try? store?.latest(url: link)) ?? nil].compactMap { $0 }).first
+        // A torrent by its info hash: two magnets for it differ in trackers and names.
+        if let hash = Self.infoHash(of: link), let found = (try? store?.latest(infoHash: hash)) ?? nil {
+            return shown([found]).first
+        }
+        return shown([(try? store?.latest(url: link)) ?? nil].compactMap { $0 }).first
+    }
+
+    static func infoHash(of link: String) -> String? {
+        guard link.lowercased().hasPrefix("magnet:") else { return nil }
+        return (try? TorrentSession.parse(magnet: link.trimmingCharacters(in: .whitespacesAndNewlines)))?.infoHash
+    }
+
+    /// Recorded when the link is added, so "already downloaded" finds it before it starts.
+    private func recordInfoHash(_ record: DownloadRecord) {
+        guard record.kind == .torrent, let id = record.id, let hash = Self.infoHash(of: record.url) else { return }
+        do {
+            try store?.update(id) { $0.infoHash = hash }
+        } catch {
+            notice = "Ferry could not save the torrent's details. \(error.localizedDescription)"
+        }
+    }
+
+    /// A .torrent opened in Ferry: checked, kept by info hash, and returned as the magnet link
+    /// the Add sheet takes; nil, with the reason in `notice`, when it cannot be used.
+    func admitTorrent(_ file: URL) -> String? {
+        guard let library = runner?.torrents?.library else {
+            notice = "Ferry could not start its torrent engine, so it cannot open .torrent files now."
+            return nil
+        }
+        // Opened in place from Files, it is readable only inside this scope.
+        let scoped = file.startAccessingSecurityScopedResource()
+        defer { if scoped { file.stopAccessingSecurityScopedResource() } }
+        do {
+            return try TorrentFiles.admit(file, into: library).magnet
+        } catch TorrentFiles.Refusal.tooLarge {
+            notice = "That .torrent file is over 10 MB, larger than any real one; Ferry did not open it."
+        } catch {
+            notice = "Ferry could not read that .torrent file: \(error). Download it again, or use its magnet link."
+        }
+        return nil
     }
 
     func download(_ id: Int64) -> DownloadRecord? {
@@ -279,8 +318,9 @@ final class AppModel {
     func add(_ text: String, sha256: String?, fileName: String? = nil, startAfter: Date? = nil, waitsForRoom: Bool = false) throws {
         guard let store else { return }
         let checksum = sha256?.trimmingCharacters(in: .whitespacesAndNewlines)
-        try store.add(url: text, sha256: (checksum?.isEmpty ?? true) ? nil : checksum, fileName: fileName,
-                      startAfter: startAfter, waitsForRoom: waitsForRoom)
+        let record = try store.add(url: text, sha256: (checksum?.isEmpty ?? true) ? nil : checksum, fileName: fileName,
+                                   startAfter: startAfter, waitsForRoom: waitsForRoom)
+        recordInfoHash(record)
         refresh()
         runner?.start()
     }
@@ -288,7 +328,11 @@ final class AppModel {
     /// Adds each link through the store's gate; returns the ones it refused.
     func addAll(_ links: [String]) -> [String] {
         guard let store else { return links }
-        let refused = links.filter { (try? store.add(url: $0)) == nil }
+        let refused = links.filter { link in
+            guard let record = try? store.add(url: link) else { return true }
+            recordInfoHash(record)
+            return false
+        }
         refresh()
         runner?.start()
         return refused

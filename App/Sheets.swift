@@ -198,14 +198,15 @@ struct AddSheet: View {
     @State private var link = ""
     @State private var checksum = ""
     @State private var probe: ProbeState = .empty
+    /// The magnet made from a .torrent this link fetched; added in place of the link.
+    @State private var fromTorrentFile: String?
     @State private var probing: Task<Void, Never>?
 
     enum ProbeState: Equatable {
         case empty, checking, ready(ProbeResult), notAFile, refused(String)
-        /// A checked magnet link: its name, when it carries one, and its info hash.
+        /// A checked magnet link, or one made from a .torrent file: its name, when it carries
+        /// one, and its info hash.
         case magnet(MagnetLink)
-        /// A link to a .torrent file, which a later slice of Phase 4 opens.
-        case torrentFile
         /// No connection to check the link with; it can still wait in the queue, as several
         /// links pasted at once always could.
         case offline
@@ -315,6 +316,7 @@ struct AddSheet: View {
                             .font(.legible(.body).monospacedDigit())
                     }
                     .card()
+                    if let existing { alreadyNote(existing) }
                 } else if case .ready(let result) = probe {
                     Section {
                         LabeledContent("Save as") {
@@ -350,20 +352,7 @@ struct AddSheet: View {
                         }
                     }
                     .card()
-                    if let existing {
-                        Section {
-                            // The check's own description is "Selected"; the line is represented by its words.
-                            // Checked against the whole store: only loaded Finished pages were, so a
-                            // link in Up next or finished long ago was queued twice without a word.
-                            let already = existing.state == .completed
-                                ? "You already downloaded this, \(existing.finishedAt.map { Format.day($0) } ?? "earlier")"
-                                : "This link is already in your queue"
-                            Label(already, systemImage: existing.state == .completed ? "checkmark.circle.fill" : "arrow.down.circle")
-                                .accessibilityRepresentation { Text(already) }
-                                .foregroundStyle(Palette.slate)
-                        }
-                        .card()
-                    }
+                    if let existing { alreadyNote(existing) }
                     Section {
                         // Folded until asked for: Harbour's sheet is the facts and the key, and most
                         // links have no published checksum.
@@ -469,11 +458,9 @@ struct AddSheet: View {
             }
         case .refused(let why): Label(why, systemImage: "exclamationmark.triangle").foregroundStyle(Palette.fault)
         case .magnet:
-            Label("Magnet link · the files come from other people sharing it", systemImage: "checkmark")
+            Label(fromTorrentFile != nil ? "Torrent file · the files come from other people sharing it"
+                                         : "Magnet link · the files come from other people sharing it", systemImage: "checkmark")
                 .foregroundStyle(Palette.ok)
-        case .torrentFile:
-            Label("Ferry can't open .torrent files yet. Copy the magnet link instead.", systemImage: "info.circle")
-                .foregroundStyle(Palette.slate)
         case .offline:
             Label("No connection to check this link. Add it now and it downloads when you are back online.", systemImage: "wifi.slash")
                 .foregroundStyle(Palette.slate)
@@ -497,6 +484,7 @@ struct AddSheet: View {
 
     private func check(_ text: String) {
         probing?.cancel()
+        fromTorrentFile = nil
         existing = several ? nil : model.existing(link: text)
         saveAs = ""
         if several { probe = .empty; return }
@@ -511,7 +499,6 @@ struct AddSheet: View {
             }
             return
         }
-        if url.pathExtension.lowercased() == "torrent" { probe = .torrentFile; return }
         guard scheme == "http" || scheme == "https", url.host() != nil else { probe = .empty; return }
         // Asking with no connection only fails; the queue already knows how to wait for one.
         if model.hold == .noConnection { probe = .offline; return }
@@ -522,8 +509,17 @@ struct AddSheet: View {
             let session = URLSession(configuration: .ephemeral)
             defer { session.finishTasksAndInvalidate() }
             do {
+                // A .torrent is fetched and opened here, so the sheet shows what it holds.
+                if url.pathExtension.lowercased() == "torrent" {
+                    try await openTorrentFile(url, session: session)
+                    return
+                }
                 let result = try await Probe.run(url, session: session)
                 guard !Task.isCancelled else { return }
+                if result.isTorrent {
+                    try await openTorrentFile(url, session: session)
+                    return
+                }
                 probe = result.isWebPage ? .notAFile : .ready(result)
             } catch let error as URLError where [.notConnectedToInternet, .dataNotAllowed, .internationalRoamingOff].contains(error.code) {
                 guard !Task.isCancelled else { return }
@@ -533,6 +529,46 @@ struct AddSheet: View {
                 probe = .refused(Fault.linkCheck(error))
             }
         }
+    }
+
+    /// Checked against the whole store: only loaded Finished pages were, so a link in Up next or
+    /// finished long ago was queued twice without a word. A torrent matches by its info hash.
+    private func alreadyNote(_ existing: DownloadRecord) -> some View {
+        Section {
+            // The check's own description is "Selected"; the line is represented by its words.
+            let already = existing.state == .completed
+                ? "You already downloaded this, \(existing.finishedAt.map { Format.day($0) } ?? "earlier")"
+                : "This link is already in your queue"
+            Label(already, systemImage: existing.state == .completed ? "checkmark.circle.fill" : "arrow.down.circle")
+                .accessibilityRepresentation { Text(already) }
+                .foregroundStyle(Palette.slate)
+        }
+        .card()
+    }
+
+    /// Fetches a .torrent, capped at TorrentFiles.maxBytes, and opens it as a magnet.
+    private func openTorrentFile(_ url: URL, session: URLSession) async throws {
+        let (data, response) = try await session.data(from: url)
+        guard !Task.isCancelled else { return }
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            throw DownloadError.httpStatus(http.statusCode)
+        }
+        guard data.count <= TorrentFiles.maxBytes else {
+            probe = .refused("That .torrent file is over 10 MB, larger than any real one.")
+            return
+        }
+        let file = URL.temporaryDirectory.appending(path: "\(UUID().uuidString).torrent")
+        try data.write(to: file)
+        // Best effort: a leftover in the temporary folder is cleared by the system.
+        defer { try? FileManager.default.removeItem(at: file) }
+        guard let magnet = model.admitTorrent(file) else {
+            probe = .refused("This link is not a .torrent file Ferry can read.")
+            model.notice = nil
+            return
+        }
+        fromTorrentFile = magnet
+        existing = model.existing(link: magnet)
+        probe = (try? TorrentSession.parse(magnet: magnet)).map { .magnet($0) } ?? .refused("This link is not a .torrent file Ferry can read.")
     }
 
     private func download() {
@@ -548,7 +584,7 @@ struct AddSheet: View {
             return
         }
         do {
-            try model.add(link, sha256: checksum, fileName: saveAs, startAfter: startAfter, waitsForRoom: start == .room)
+            try model.add(fromTorrentFile ?? link, sha256: checksum, fileName: saveAs, startAfter: startAfter, waitsForRoom: start == .room)
             dismiss()
         } catch StoreError.invalidChecksum {
             probe = .refused("A checksum is 64 letters and numbers. Check the one you pasted.")

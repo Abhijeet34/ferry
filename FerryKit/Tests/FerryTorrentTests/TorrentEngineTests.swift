@@ -172,6 +172,49 @@ struct TorrentEngineTests {
         #expect(took > .seconds(3), "4 MiB under a 1 MiB/s limit took \(took)")
     }
 
+    /// A .torrent file brings its file list: added from the kept file, the row knows its size
+    /// before any peer answers, which a bare magnet cannot; the magnet's peer hint then finds
+    /// the seeder.
+    @Test func aKeptTorrentFileGivesItsFileListWithoutPeers() async throws {
+        let seed = try await seed(upload: 1 << 20)
+        defer { try? FileManager.default.removeItem(at: seed.root) }  // best effort: a temporary fixture
+        let store = try Store.inMemory()
+        let engine = try engine(store, in: seed.root)
+        let admitted = try TorrentFiles.admit(seed.root.appending(path: "seed.torrent"), into: engine.library)
+        #expect(admitted.link.name == "payload.bin")
+
+        // No peer hint: nothing can be fetched, yet the size is known from the file.
+        let lone = try #require(try store.add(url: admitted.magnet).id)
+        await engine.start()
+        await engine.tick()
+        #expect(try store.download(lone)?.totalBytes == Int64(seed.payload.count))
+        #expect(try store.download(lone)?.receivedBytes == 0)
+        try await engine.halt([lone]) { $0.state = .paused }
+
+        let hinted = try #require(try store.add(url: admitted.magnet + "&x.pe=127.0.0.1:\(seed.seeder.listenPort)").id)
+        await engine.start()
+        try await waitUntil(seconds: 60) { (try? store.download(hinted))?.state == .completed }
+        let file = engine.directory.appending(path: "payload.bin")
+        #expect(SHA256.hash(data: try Data(contentsOf: file)) == SHA256.hash(data: seed.payload))
+    }
+
+    @Test func aTorrentFileIsCheckedBeforeItIsKept() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "ferry-tf-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }  // best effort: a temporary fixture
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let library = root.appending(path: "torrents")
+        let corrupt = root.appending(path: "corrupt.torrent")
+        try Data("d8:announce3:abce".utf8).write(to: corrupt)
+        #expect(throws: TorrentError.self) { try TorrentFiles.admit(corrupt, into: library) }
+        let huge = root.appending(path: "huge.torrent")
+        try Data(count: TorrentFiles.maxBytes + 1).write(to: huge)
+        #expect(throws: TorrentFiles.Refusal.tooLarge) { try TorrentFiles.admit(huge, into: library) }
+        #expect((try? FileManager.default.contentsOfDirectory(atPath: library.path)) ?? [] == [], "a refused file was kept")
+        let hints = TorrentFiles.peerHints(in: "magnet:?xt=urn:btih:00&x.pe=10.0.0.2:6881&x.pe=[::1]:51413&x.pe=bad")
+        #expect(hints.map(\.ip) == ["10.0.0.2", "::1"])
+        #expect(hints.map(\.port) == [6881, 51413])
+    }
+
     @Test func aMagnetIsCheckedAndNamedWithoutASession() throws {
         let hash = "0123456789abcdef0123456789abcdef01234567"
         let link = try TorrentSession.parse(magnet: "magnet:?xt=urn:btih:\(hash)&dn=Field%20Notes.pdf")
