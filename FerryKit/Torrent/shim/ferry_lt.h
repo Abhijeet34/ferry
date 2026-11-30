@@ -13,6 +13,13 @@ extern "C" {
 typedef struct ferry_session ferry_session;
 
 typedef struct {
+    char path[1024];        // inside the torrent, folders joined by '/', the torrent's name first
+    int64_t size;
+    int64_t done;           // bytes of it checked, for a running torrent; 0 from a .torrent file
+    int32_t priority;       // 0 skipped, 1 to 7 wanted
+} ferry_file;
+
+typedef struct {
     int32_t state;          // lt::torrent_status::state_t
     float progress;         // 0...1
     int64_t total_done;
@@ -24,6 +31,7 @@ typedef struct {
     int32_t is_paused;
     int32_t has_metadata;   // a magnet's file list has arrived from peers
     int64_t total_upload;   // bytes sent to peers, all time
+    int32_t is_finished;    // every chosen file arrived and was checked; seeding needs every file
     char error[256];        // empty when the torrent has no error
     char name[512];         // the magnet's dn until metadata arrives, then the torrent's name
     char info_hash[65];     // v1 SHA-1 in hex, or the v2 SHA-256 when there is no v1
@@ -60,6 +68,15 @@ int ferry_add_resume(ferry_session *s, const char *resume_path, const char *save
 // Saves a torrent's resume data (finished pieces, file list, peers) to path, replacing it
 // whole: written beside it, then renamed. Waits up to 10 s for libtorrent. Returns 0 or -1.
 int ferry_save_resume(ferry_session *s, int id, const char *path, char *err, size_t errlen);
+
+// The files of a .torrent on disk, or of a running torrent once its file list is known, in the
+// torrent's order. Writes up to max into out and returns how many the torrent has, which may be
+// more than max; -1 with a reason when there is no file list yet.
+int ferry_torrent_file_files(const char *torrent_path, ferry_file *out, int max, char *err, size_t errlen);
+int ferry_files(ferry_session *s, int id, ferry_file *out, int max, char *err, size_t errlen);
+
+// One priority a file, in the torrent's order: 0 skips a file, 4 is libtorrent's default.
+int ferry_set_file_priorities(ferry_session *s, int id, const uint8_t *priorities, int count, char *err, size_t errlen);
 
 int ferry_connect_peer(ferry_session *s, int id, const char *ip, int port, char *err, size_t errlen);
 int ferry_pause(ferry_session *s, int id);

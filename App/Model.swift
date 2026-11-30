@@ -315,12 +315,18 @@ final class AppModel {
 
     // MARK: - Actions
 
-    func add(_ text: String, sha256: String?, fileName: String? = nil, startAfter: Date? = nil, waitsForRoom: Bool = false) throws {
+    /// `wanted` is a torrent's chosen files in its order, nil for every file.
+    func add(_ text: String, sha256: String?, fileName: String? = nil, startAfter: Date? = nil, waitsForRoom: Bool = false,
+             wanted: [Bool]? = nil) throws {
         guard let store else { return }
         let checksum = sha256?.trimmingCharacters(in: .whitespacesAndNewlines)
         let record = try store.add(url: text, sha256: (checksum?.isEmpty ?? true) ? nil : checksum, fileName: fileName,
                                    startAfter: startAfter, waitsForRoom: waitsForRoom)
         recordInfoHash(record)
+        // Kept before the queue starts, so a skipped file is never begun.
+        if let wanted, wanted.contains(false), let id = record.id, let torrents = runner?.torrents {
+            try torrents.keepChoice(id, wanted: wanted)
+        }
         refresh()
         runner?.start()
     }
@@ -340,6 +346,38 @@ final class AppModel {
 
     func pause(_ id: Int64) {
         pause([id])
+    }
+
+    /// The files of a torrent Ferry keeps the .torrent of, every one wanted; nil for a magnet
+    /// whose file list has not arrived.
+    func torrentFiles(link: String) -> [TorrentFile]? {
+        guard let library = runner?.torrents?.library, let hash = try? TorrentSession.parse(magnet: link).infoHash,
+              let kept = TorrentFiles.kept(infoHash: hash, in: library) else { return nil }
+        return try? TorrentSession.files(ofTorrent: kept.path)
+    }
+
+    /// A torrent's files with the owner's choice and, while it runs, what arrived of each.
+    func torrentFiles(_ id: Int64) async -> [TorrentFile]? {
+        guard let torrents = runner?.torrents, let record = download(id) else { return nil }
+        if let running = await torrents.files(id) { return running }
+        guard let files = torrentFiles(link: record.url) else { return nil }
+        let wanted = torrents.wanted(id)
+        return files.enumerated().map { index, file in
+            TorrentFile(path: file.path, size: file.size, done: 0, wanted: wanted.map { index < $0.count ? $0[index] : true } ?? true)
+        }
+    }
+
+    /// Keeps the owner's new choice of files and applies it at once to a running torrent.
+    func choose(_ id: Int64, wanted: [Bool]) {
+        guard let torrents = runner?.torrents else { return }
+        Task {
+            do {
+                try await torrents.choose(id, wanted: wanted)
+            } catch {
+                notice = "Ferry could not change the files. \(error.localizedDescription)"
+            }
+            refresh()
+        }
     }
 
     /// Only what is running or waiting pauses: a download that finished or failed between the

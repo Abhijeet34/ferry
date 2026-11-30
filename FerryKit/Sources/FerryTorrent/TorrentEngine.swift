@@ -8,7 +8,9 @@ import Foundation
 /// gives its slot back, waiting in the queue again, when a web download needs it.
 /// Resume data is saved when a torrent stops and every 30 s while it runs, so a restart trusts
 /// what arrived instead of checking every piece again.
-/// Not yet: seeding (the torrent leaves the session when it finishes) and file choice.
+/// Files the owner skips are never fetched: the choice is kept beside the resume data and
+/// applied as soon as the torrent's file list is known.
+/// Not yet: seeding (the torrent leaves the session when it finishes).
 public actor TorrentEngine {
     public nonisolated let directory: URL
     private let store: Store
@@ -28,6 +30,8 @@ public actor TorrentEngine {
     /// Placed in the save folder but not yet recorded as finished: the write is tried again each
     /// beat, and the torrent is never added again meanwhile, which would fetch it a second time.
     private var placed: [Int64: @Sendable (inout DownloadRecord) -> Void] = [:]
+    /// Running torrents whose chosen files libtorrent has been told.
+    private var chosen: Set<Int64> = []
 
     /// `listen` is a libtorrent listen-interfaces string; tests use loopback with discovery off.
     /// `freeSlots` is how many downloads may run besides the web ones (the app passes Downloads
@@ -66,6 +70,52 @@ public actor TorrentEngine {
     public nonisolated func discard(_ downloadID: Int64) {
         try? FileManager.default.removeItem(at: partialFolder(for: downloadID))
         try? FileManager.default.removeItem(at: resumeFile(for: downloadID))
+        try? FileManager.default.removeItem(at: choiceFile(for: downloadID))
+    }
+
+    /// Which of a torrent's files the owner wants, in the torrent's order, when they chose.
+    public nonisolated func choiceFile(for downloadID: Int64) -> URL {
+        partials.appending(path: "resume", directoryHint: .isDirectory).appending(path: "\(downloadID).files")
+    }
+
+    /// The owner's choice of files, or nil when they never chose and every file is wanted.
+    public nonisolated func wanted(_ downloadID: Int64) -> [Bool]? {
+        guard let data = try? Data(contentsOf: choiceFile(for: downloadID)) else { return nil }
+        return try? JSONDecoder().decode([Bool].self, from: data)
+    }
+
+    /// Keeps the owner's choice, before the torrent starts or while it runs. At least one file
+    /// stays wanted, since a torrent with none would finish with nothing to place.
+    public func choose(_ downloadID: Int64, wanted: [Bool]) throws {
+        try keepChoice(downloadID, wanted: wanted)
+        chosen.remove(downloadID)
+        if let handle = handles[downloadID] { applyChoice(downloadID, handle) }
+    }
+
+    /// Writes the choice without applying it, for a torrent not yet started: it is applied as
+    /// the torrent is added. The Add sheet keeps it this way before the queue can start it.
+    public nonisolated func keepChoice(_ downloadID: Int64, wanted: [Bool]) throws {
+        guard wanted.contains(true) else { throw TorrentFailure.noFileChosen }
+        let file = choiceFile(for: downloadID)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(wanted).write(to: file, options: .atomic)
+    }
+
+    /// A running torrent's files and how much of each arrived; nil until its file list is known
+    /// or when it is not running.
+    public func files(_ downloadID: Int64) -> [TorrentFile]? {
+        guard let handle = handles[downloadID] else { return nil }
+        return try? session.files(handle)
+    }
+
+    private func applyChoice(_ id: Int64, _ handle: Int32) {
+        guard !chosen.contains(id), let wanted = wanted(id) else { return }
+        do {
+            try session.setWanted(handle, wanted)
+            chosen.insert(id)
+        } catch {
+            // Throws until the file list arrives; the next beat tries again.
+        }
     }
 
     public var runningIDs: [Int64] { Array(handles.keys) }
@@ -165,6 +215,8 @@ public actor TorrentEngine {
             }
             handles[id] = added
             started.append(id)
+            // Before a byte arrives when the file list came with it, so a skipped file is never begun.
+            applyChoice(id, added)
             do {
                 try store.update(id) {
                     $0.state = .active
@@ -204,8 +256,11 @@ public actor TorrentEngine {
                 fail(id, TorrentFailure.libtorrent(status.error))
                 continue
             }
-            // Finished means every wanted byte arrived and was checked against its piece hash.
-            if status.hasMetadata, status.totalWanted > 0, status.totalDone >= status.totalWanted, status.isSeeding {
+            if status.hasMetadata { applyChoice(id, handle) }
+            // Finished means every wanted byte arrived and was checked against its piece hash;
+            // only a torrent with no file skipped also counts as seeding.
+            if status.hasMetadata, chosen.contains(id) || wanted(id) == nil, status.totalWanted > 0,
+               status.totalDone >= status.totalWanted, status.isFinished {
                 finish(id, handle, name: status.name, bytes: status.totalWanted, infoHash: status.infoHash)
                 continue
             }
@@ -288,6 +343,7 @@ public actor TorrentEngine {
     private func drop(_ id: Int64, _ handle: Int32) {
         _ = session.remove(handle, deleteFiles: false)
         handles[id] = nil
+        chosen.remove(id)
         started.removeAll { $0 == id }
     }
 
@@ -305,9 +361,11 @@ public actor TorrentEngine {
 
 public enum TorrentFailure: Error, CustomStringConvertible {
     case libtorrent(String)
+    case noFileChosen
     public var description: String {
         switch self {
         case .libtorrent(let reason): "torrent(\(reason))"
+        case .noFileChosen: "torrent(no file chosen)"
         }
     }
 }

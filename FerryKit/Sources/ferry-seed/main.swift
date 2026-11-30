@@ -3,17 +3,19 @@ import Foundation
 
 // A test-only seeder for scripts/uitest.sh: makes a file of random bytes, seeds it on loopback
 // with discovery off, and prints a magnet link whose x.pe hint points at it. Runs until killed.
-// Usage: ferry-seed <folder> <name> <MiB> [upload bytes a second]
+// With a file count above 1, <name> is a folder of that many files sharing the MiB, for the
+// file chooser. Usage: ferry-seed <folder> <name> <MiB> [upload bytes a second] [files]
 let arguments = CommandLine.arguments
 guard arguments.count >= 4, let mib = Int(arguments[3]) else {
-    FileHandle.standardError.write(Data("usage: ferry-seed <folder> <name> <MiB> [upload bytes a second]\n".utf8))
+    FileHandle.standardError.write(Data("usage: ferry-seed <folder> <name> <MiB> [upload bytes a second] [files]\n".utf8))
     exit(2)
 }
 let folder = URL(fileURLWithPath: arguments[1], isDirectory: true)
 let file = folder.appending(path: arguments[2])
-do {
-    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    var bytes = Data(count: mib << 20)
+let count = arguments.count > 5 ? max(1, Int(arguments[5]) ?? 1) : 1
+
+func randomBytes(_ count: Int) -> Data {
+    var bytes = Data(count: count)
     bytes.withUnsafeMutableBytes { buffer in
         var rng = SystemRandomNumberGenerator()
         for i in stride(from: 0, to: buffer.count, by: 8) {
@@ -22,7 +24,17 @@ do {
             }
         }
     }
-    try bytes.write(to: file)
+    return bytes
+}
+
+do {
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    if count == 1 {
+        try randomBytes(mib << 20).write(to: file)
+    } else {
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: true)
+        for part in 1...count { try randomBytes((mib << 20) / count).write(to: file.appending(path: "Part-\(part).bin")) }
+    }
     let torrent = folder.appending(path: "seed.torrent")
     try TorrentSession.createTorrent(file: file.path, output: torrent.path)
     let session = try TorrentSession(listen: "127.0.0.1:0", discovery: false)

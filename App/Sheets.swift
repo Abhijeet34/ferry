@@ -200,6 +200,10 @@ struct AddSheet: View {
     @State private var probe: ProbeState = .empty
     /// The magnet made from a .torrent this link fetched; added in place of the link.
     @State private var fromTorrentFile: String?
+    /// A torrent's files when Ferry has its .torrent, and the owner's choice of them.
+    @State private var torrentFiles: [TorrentFile]?
+    @State private var wantedFiles: [Bool]?
+    @State private var choosingFiles = false
     @State private var probing: Task<Void, Never>?
 
     enum ProbeState: Equatable {
@@ -314,6 +318,9 @@ struct AddSheet: View {
                         // Enough of the hash to tell two links apart; the whole one is in the link.
                         LabeledContent("Info hash", value: String(magnet.infoHash.prefix(12)) + "…")
                             .font(.legible(.body).monospacedDigit())
+                        if let files = torrentFiles {
+                            filesRow(files)
+                        }
                     }
                     .card()
                     if let existing { alreadyNote(existing) }
@@ -482,9 +489,39 @@ struct AddSheet: View {
         return nil
     }
 
+    /// One file says its size; several open the chooser, which says how many are chosen.
+    @ViewBuilder
+    private func filesRow(_ files: [TorrentFile]) -> some View {
+        let wanted = wantedFiles ?? files.map { _ in true }
+        let bytes = zip(files, wanted).filter(\.1).reduce(Int64(0)) { $0 + $1.0.size }
+        if files.count == 1 {
+            LabeledContent("Size", value: Format.bytes(bytes))
+        } else {
+            Button {
+                choosingFiles = true
+            } label: {
+                LabeledContent("Files") {
+                    HStack(spacing: 6) {
+                        Text("\(wanted.filter { $0 }.count) of \(files.count) · \(Format.bytes(bytes))").monospacedDigit()
+                        Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).accessibilityHidden(true)
+                    }
+                }
+            }
+            .foregroundStyle(Palette.ink)
+            .accessibilityHint("Choose which files to download")
+            .sheet(isPresented: $choosingFiles) {
+                FileChooser(files: zip(files, wanted).map { TorrentFile(path: $0.path, size: $0.size, done: 0, wanted: $1) }) {
+                    wantedFiles = $0
+                }
+            }
+        }
+    }
+
     private func check(_ text: String) {
         probing?.cancel()
         fromTorrentFile = nil
+        torrentFiles = nil
+        wantedFiles = nil
         existing = several ? nil : model.existing(link: text)
         saveAs = ""
         if several { probe = .empty; return }
@@ -494,6 +531,7 @@ struct AddSheet: View {
             // Checked here, so a bad hash is refused in words before it reaches the queue.
             do {
                 probe = .magnet(try TorrentSession.parse(magnet: trimmed))
+                torrentFiles = model.torrentFiles(link: trimmed)
             } catch {
                 probe = .refused("This magnet link is not valid: \(error). Copy it again from where you found it.")
             }
@@ -567,6 +605,7 @@ struct AddSheet: View {
             return
         }
         fromTorrentFile = magnet
+        torrentFiles = model.torrentFiles(link: magnet)
         existing = model.existing(link: magnet)
         probe = (try? TorrentSession.parse(magnet: magnet)).map { .magnet($0) } ?? .refused("This link is not a .torrent file Ferry can read.")
     }
@@ -584,7 +623,8 @@ struct AddSheet: View {
             return
         }
         do {
-            try model.add(fromTorrentFile ?? link, sha256: checksum, fileName: saveAs, startAfter: startAfter, waitsForRoom: start == .room)
+            try model.add(fromTorrentFile ?? link, sha256: checksum, fileName: saveAs, startAfter: startAfter, waitsForRoom: start == .room,
+                          wanted: wantedFiles)
             dismiss()
         } catch StoreError.invalidChecksum {
             probe = .refused("A checksum is 64 letters and numbers. Check the one you pasted.")

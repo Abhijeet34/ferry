@@ -889,6 +889,30 @@ final class FerryUITests: XCTestCase {
     /// A web link to a .torrent, known by its type rather than its name, opens in the sheet as
     /// the torrent it holds, and its row knows the size before any peer answers, which only the
     /// file can give.
+    /// A torrent of several files opens the chooser from Add; a skipped file is left out of what
+    /// the queue counts.
+    func testATorrentsFilesAreChosenBeforeItDownloads() {
+        app.launchArguments = ["-ferryReset", "YES", "-saveFolderAsked", "YES"]
+        app.launch()
+        typeLink("\(server)/pack/Seeded-Pack")
+        let files = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Files'")).firstMatch
+        XCTAssertTrue(files.waitForExistence(timeout: 10), "a torrent of several files offered no choice")
+        XCTAssertTrue(files.label.contains("3 of 3"), "not every file was chosen to begin with: \(files.label)")
+        files.tap()
+        let part = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Part-2.bin'")).firstMatch
+        XCTAssertTrue(part.waitForExistence(timeout: 5), "the chooser did not list the files")
+        part.tap()
+        XCTAssertEqual(part.value as? String, "not chosen")
+        shot("add-torrent-files")
+        app.buttons["Done"].tap()
+        XCTAssertTrue(files.waitForExistence(timeout: 5))
+        XCTAssertTrue(files.label.contains("2 of 3"), "the choice did not come back to Add: \(files.label)")
+        app.buttons["Download"].firstMatch.tap()
+        // 2 of 3 files of 2 MiB each: 4 MiB, which Ferry writes as 4.19 MB; all 3 would be 6.29 MB.
+        let row = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Finding peers · 4.19 MB'")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 15), "the queue counted a skipped file")
+    }
+
     func testALinkToATorrentFileOpensAsTheTorrent() {
         app.launchArguments = ["-ferryReset", "YES", "-saveFolderAsked", "YES"]
         app.launch()

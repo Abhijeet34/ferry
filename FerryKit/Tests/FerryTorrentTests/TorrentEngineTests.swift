@@ -148,6 +148,46 @@ struct TorrentEngineTests {
         #expect(SHA256.hash(data: try Data(contentsOf: file)) == SHA256.hash(data: seed.payload))
     }
 
+    /// A skipped file is never fetched, and the row counts only the chosen ones.
+    @Test func onlyTheChosenFilesAreFetchedAndPlaced() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "ferry-te-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }  // best effort: a temporary fixture
+        let folder = root.appending(path: "seed/pack")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var payloads: [String: Data] = [:]
+        for (name, size) in [("a.bin", 2 << 20), ("b.bin", 2 << 20), ("c.bin", 1 << 20)] {
+            let data = Data((0..<size).map { _ in UInt8.random(in: 0...255) })
+            try data.write(to: folder.appending(path: name))
+            payloads[name] = data
+        }
+        let torrent = root.appending(path: "pack.torrent")
+        try TorrentSession.createTorrent(file: folder.path, output: torrent.path)
+        let seeder = try TorrentSession(listen: "127.0.0.1:0", discovery: false)
+        seeder.setRateLimits(upload: 1 << 20, download: 0)
+        let seeding = try seeder.addTorrentFile(torrent.path, savePath: root.appending(path: "seed").path)
+        try await waitUntil(seconds: 30) { seeder.status(seeding)?.isSeeding == true }
+
+        let listed = try TorrentSession.files(ofTorrent: torrent.path)
+        #expect(listed.map(\.path) == ["pack/a.bin", "pack/b.bin", "pack/c.bin"])
+        let store = try Store.inMemory()
+        let engine = try engine(store, in: root)
+        let admitted = try TorrentFiles.admit(torrent, into: engine.library)
+        let id = try #require(try store.add(url: admitted.magnet + "&x.pe=127.0.0.1:\(seeder.listenPort)").id)
+        await #expect(throws: TorrentFailure.self) { try await engine.choose(id, wanted: [false, false, false]) }
+        try await engine.choose(id, wanted: [true, false, true])
+        await engine.start()
+        try await waitUntil(seconds: 60) { (try? store.download(id))?.state == .completed }
+
+        let record = try #require(try store.download(id))
+        #expect(record.totalBytes == 3 << 20, "the row counted skipped bytes")
+        let placed = engine.directory.appending(path: "pack")
+        #expect(try Data(contentsOf: placed.appending(path: "a.bin")) == payloads["a.bin"])
+        #expect(try Data(contentsOf: placed.appending(path: "c.bin")) == payloads["c.bin"])
+        let skipped = (try? FileManager.default.attributesOfItem(atPath: placed.appending(path: "b.bin").path)[.size] as? Int) ?? 0
+        #expect(skipped < 2 << 20, "the skipped file arrived whole")
+        #expect(engine.wanted(id) == nil, "the choice outlived the finished torrent")
+    }
+
     /// Web downloads take slots first: a torrent starts only in a free one and gives it back,
     /// waiting in the queue again, when a web download needs it.
     @Test func aTorrentStartsOnlyInAFreeSlotAndGivesItBack() async throws {

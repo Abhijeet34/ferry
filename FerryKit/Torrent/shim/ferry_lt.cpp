@@ -62,6 +62,22 @@ std::string hash_hex(lt::info_hash_t const &hashes) {
     return out.str();
 }
 
+int write_files(lt::file_storage const &fs, std::vector<std::int64_t> const &done,
+                std::vector<lt::download_priority_t> const &priorities, ferry_file *out, int max) {
+    int const count = fs.num_files();
+    for (int i = 0; i < count && i < max; ++i) {
+        lt::file_index_t const index{i};
+        out[i] = ferry_file{};
+        set_err(out[i].path, sizeof(out[i].path), fs.file_path(index).c_str());
+        out[i].size = fs.file_size(index);
+        out[i].done = static_cast<size_t>(i) < done.size() ? done[static_cast<size_t>(i)] : 0;
+        out[i].priority = static_cast<size_t>(i) < priorities.size()
+            ? static_cast<int32_t>(static_cast<std::uint8_t>(priorities[static_cast<size_t>(i)]))
+            : 4;
+    }
+    return count;
+}
+
 int add(ferry_session *s, lt::add_torrent_params params) {
     lt::torrent_handle h = s->session.add_torrent(std::move(params));
     std::lock_guard<std::mutex> guard(s->lock);
@@ -268,6 +284,54 @@ int ferry_save_resume(ferry_session *s, int id, const char *path, char *err, siz
     }
 }
 
+int ferry_torrent_file_files(const char *torrent_path, ferry_file *out, int max, char *err, size_t errlen) {
+    try {
+        lt::torrent_info const info{std::string(torrent_path)};
+        return write_files(info.files(), {}, {}, out, max);
+    } catch (std::exception const &e) {
+        set_err(err, errlen, e.what());
+        return -1;
+    }
+}
+
+int ferry_files(ferry_session *s, int id, ferry_file *out, int max, char *err, size_t errlen) {
+    try {
+        lt::torrent_handle h = handle_for(s, id);
+        if (!h.is_valid()) {
+            set_err(err, errlen, "unknown torrent id");
+            return -1;
+        }
+        std::shared_ptr<lt::torrent_info const> const info = h.torrent_file();
+        if (!info) {
+            set_err(err, errlen, "the file list has not arrived yet");
+            return -1;
+        }
+        return write_files(info->files(), h.file_progress(lt::torrent_handle::piece_granularity),
+                           h.get_file_priorities(), out, max);
+    } catch (std::exception const &e) {
+        set_err(err, errlen, e.what());
+        return -1;
+    }
+}
+
+int ferry_set_file_priorities(ferry_session *s, int id, const uint8_t *priorities, int count, char *err, size_t errlen) {
+    try {
+        lt::torrent_handle h = handle_for(s, id);
+        if (!h.is_valid()) {
+            set_err(err, errlen, "unknown torrent id");
+            return -1;
+        }
+        std::vector<lt::download_priority_t> wanted;
+        wanted.reserve(static_cast<size_t>(count));
+        for (int i = 0; i < count; ++i) wanted.emplace_back(priorities[i]);
+        h.prioritize_files(wanted);
+        return 0;
+    } catch (std::exception const &e) {
+        set_err(err, errlen, e.what());
+        return -1;
+    }
+}
+
 int ferry_connect_peer(ferry_session *s, int id, const char *ip, int port, char *err, size_t errlen) {
     try {
         lt::torrent_handle h = handle_for(s, id);
@@ -333,6 +397,7 @@ int ferry_status_get(ferry_session *s, int id, ferry_status *out) {
         out->upload_rate = st.upload_rate;
         out->num_peers = st.num_peers;
         out->is_seeding = st.is_seeding ? 1 : 0;
+        out->is_finished = st.is_finished ? 1 : 0;
         out->is_paused = (st.flags & lt::torrent_flags::paused) ? 1 : 0;
         out->has_metadata = st.has_metadata ? 1 : 0;
         out->total_upload = st.all_time_upload;
