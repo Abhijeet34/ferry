@@ -889,7 +889,8 @@ final class FerryUITests: XCTestCase {
     func testAboutShowsTheBuiltVersion() {
         launch()
         openSettings()
-        XCTAssertTrue(app.buttons["When you remove a download"].waitForExistence(timeout: 5) || app.staticTexts["When you remove a download"].exists)
+        // Below the fold on a short screen (the iPhone Duo's outer one is 678 points).
+        XCTAssertTrue(reveal(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'When you remove a download'")).firstMatch))
         shot("settings")
         // The list builds rows as they scroll in; About is the last.
         XCTAssertTrue(reveal(app.buttons["About Ferry"]))
@@ -1158,11 +1159,12 @@ final class FerryUITests: XCTestCase {
     func testEachRowIsTheControlItsGlyphPromises() {
         launch()
         openSettings()
-        XCTAssertTrue(reveal(app.buttons["About Ferry"]), "About is not a button")
-        // A menu picker's label carries its value: "When you remove a download, Ask".
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'When you remove a download'")).firstMatch.exists, "the Remove choice is not a menu button")
+        // Top to bottom: the list drops rows scrolled far off, so a short screen loses the top ones.
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Ferry uses'")).firstMatch.waitForExistence(timeout: 5), "Ferry's size does not open its folder")
         XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS 'free on this'")).firstMatch.exists, "a fixed value is a control")
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Ferry uses'")).firstMatch.exists, "Ferry's size does not open its folder")
+        // A menu picker's label carries its value: "When you remove a download, Ask".
+        XCTAssertTrue(reveal(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'When you remove a download'")).firstMatch), "the Remove choice is not a menu button")
+        XCTAssertTrue(reveal(app.buttons["About Ferry"]), "About is not a button")
         app.buttons["Done"].firstMatch.tap()
 
         tab("Finished")
