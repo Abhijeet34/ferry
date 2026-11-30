@@ -136,13 +136,19 @@ struct QueueView: View {
 /// The full-width ferry line for the whole queue, and the rate in ink in the line beneath.
 private struct QueueHeader: View {
     let model: AppModel
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let reading = model.queueReading
         let waiting = model.queue.filter { $0.state == .queued || $0.state == .paused }.count
         let pausable = model.queue.filter(AppModel.pausable).compactMap(\.id)
         let paused = model.queue.filter { $0.state == .paused }.compactMap(\.id)
-        HStack(alignment: .center, spacing: 8) {
+        // At accessibility sizes the key goes beneath the line: beside it, the key's fixed width
+        // left the rate one letter wide and pushed every row off the screen (iPhone 17, 2026-11-30).
+        let stacked = typeSize.isAccessibilitySize
+        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                             : AnyLayout(HStackLayout(alignment: .center, spacing: 8))
+        layout {
             VStack(alignment: .leading, spacing: 8) {
                 if !pausable.isEmpty {
                     FerryLine(fraction: reading.total.map { $0 > 0 ? Double(reading.received) / Double($0) : 0 } ?? 0, speed: reading.bytesPerSecond)
@@ -163,14 +169,14 @@ private struct QueueHeader: View {
             // Named in words: a bare play or pause icon read as the queue's state as easily as
             // the key's action, beside rows that each show their own (owner, 2026-11-30).
             if !pausable.isEmpty {
-                queueKey("Pause all", icon: "pause.fill") { model.pause(pausable) }
+                queueKey("Pause all", icon: "pause.fill", stacked: stacked) { model.pause(pausable) }
             } else if !paused.isEmpty {
-                queueKey("Resume all", icon: "play.fill") { model.resume(paused) }
+                queueKey("Resume all", icon: "play.fill", stacked: stacked) { model.resume(paused) }
             }
         }
     }
 
-    private func queueKey(_ title: String, icon: String, run: @escaping () -> Void) -> some View {
+    private func queueKey(_ title: String, icon: String, stacked: Bool, run: @escaping () -> Void) -> some View {
         Button(action: run) {
             Label(title, systemImage: icon)
                 .font(.legible(.subheadline, weight: .semibold))
@@ -184,7 +190,8 @@ private struct QueueHeader: View {
         }
         .buttonStyle(.borderless)
         .accessibilityIdentifier("queue \(title)")
-        .padding(.trailing, -12)
+        // The capsule's inset hangs outside, so its text lines up with the edge it sits against.
+        .padding(stacked ? .leading : .trailing, -12)
     }
 
     private func rateLine(_ reading: LiveMeter.Reading, waiting: Int) -> Text {
