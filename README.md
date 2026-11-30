@@ -17,6 +17,7 @@ It is for my own devices only and is never submitted to the App Store, which is 
 ```bash
 git clone https://github.com/Abhijeet34/ferry.git
 cd ferry
+scripts/build-libtorrent.sh       # libtorrent and Boost from pinned sources, about 3 minutes, once
 xcrun devicectl list devices      # note the iPhone's UDID
 xcodebuild -project Ferry.xcodeproj -scheme Ferry -configuration Release \
   -destination 'id=<udid>' -allowProvisioningUpdates build
@@ -27,22 +28,27 @@ xcodebuild -project Ferry.xcodeproj -scheme Ferry -configuration Release \
 
 ## Usage
 
-The engine and its tests run on the Mac without a phone:
+The engines and their tests run on the Mac without a phone:
 
 ```bash
 cd FerryKit && swift test
 ```
 
 ```text
-✔ Test run with 19 tests in 2 suites passed after 21.0 seconds.
+✔ Test run with 5 tests in 2 suites passed after 17.896 seconds.
+✔ Test run with 129 tests in 12 suites passed after 60.472 seconds.
 ```
 
-On the phone, Ferry lists the downloads in its store; adding them from the app, the Share sheet and Shortcuts arrives in later phases of `PLAN.md`.
+On the phone, tap + and paste a web or magnet link, or share one to Ferry; the Queue shows what is downloading and Finished what has arrived.
+Shortcuts and the Live Activity arrive in later phases of `PLAN.md`.
 
-## Contributing and security
+## Contributing, security and support
 
-[CONTRIBUTING.md](CONTRIBUTING.md) says how a change is proposed and [SECURITY.md](SECURITY.md) how to report a vulnerability privately.
+- [CONTRIBUTING.md](CONTRIBUTING.md) says how to propose a change, and [AGENTS.md](AGENTS.md) holds this project's own build, check and sharp-edge rules; `scripts/check.sh` runs the checks.
+- [SECURITY.md](SECURITY.md) gives the private route for reporting a vulnerability, never an issue.
+- [SUPPORT.md](SUPPORT.md) says where a bug report, a feature request or a question goes, and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) applies in every project space.
 
 ## Licence
 
-Proprietary, all rights reserved; `LICENSE` sets the terms.
+Licensed under the Apache License 2.0; see `LICENSE` and `NOTICE`.
+libtorrent (BSD 3-Clause), Boost (Boost Software License 1.0) and GRDB (MIT) keep their own licences; `scripts/build-libtorrent.sh` fetches the first two at build time, and none of their source is in this repository.

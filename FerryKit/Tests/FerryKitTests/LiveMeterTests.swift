@@ -77,4 +77,18 @@ struct LiveMeterTests {
         #expect(meter.reading().bytesPerSecond == nil)
         #expect(meter.reading().received == 10)
     }
+
+    /// No readings for a while means the download was not running (the network dropped, or it was
+    /// paused); time left after it resumes comes from the pace since then, not the idle gap.
+    @Test func timeLeftAfterAGapUsesOnlyThePaceSinceTheResume() {
+        let mb: Int64 = 1_000_000
+        var meter = LiveMeter(total: 100 * mb)
+        for second in 0...5 { meter.record(received: Int64(second) * mb, at: Double(second)) }
+        for second in 25...27 { meter.record(received: Int64(second - 20) * mb, at: Double(second)) }
+        let reading = meter.reading()
+        #expect(reading.received == 7 * mb)
+        #expect(reading.bytesPerSecond == Double(mb))
+        #expect(reading.secondsLeft == 93)
+    }
 }
+

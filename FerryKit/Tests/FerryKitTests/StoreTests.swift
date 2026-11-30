@@ -23,6 +23,15 @@ struct StoreTests {
         #expect(try store.downloads().isEmpty)
     }
 
+    @Test func latestFindsTheNewestDownloadOfALink() throws {
+        let store = try Store.inMemory()
+        _ = try store.add(url: "https://example.com/a.iso")
+        let newer = try store.add(url: "https://example.com/a.iso")
+        _ = try store.add(url: "https://example.com/b.iso")
+        #expect(try store.latest(url: " https://example.com/a.iso\n")?.id == newer.id)
+        #expect(try store.latest(url: "https://example.com/c.iso") == nil)
+    }
+
     @Test func downloadsComeInSchedulerOrder() throws {
         let store = try Store.inMemory()
         let base = Date(timeIntervalSince1970: 1_000)
@@ -117,6 +126,17 @@ struct StoreTests {
         }
     }
 
+    /// Two magnets for one torrent differ in trackers and names but share the info hash.
+    @Test func aTorrentIsFoundByItsInfoHash() throws {
+        let store = try Store.inMemory()
+        let hash = "0123456789abcdef0123456789abcdef01234567"
+        let id = try #require(try store.add(url: "magnet:?xt=urn:btih:\(hash)&dn=One").id)
+        #expect(try store.latest(infoHash: hash) == nil)
+        try store.update(id) { $0.infoHash = hash }
+        #expect(try store.latest(infoHash: hash.uppercased())?.id == id)
+        #expect(try store.latest(infoHash: String(repeating: "f", count: 40)) == nil)
+    }
+
     @Test func aDatabaseFromANewerBuildIsRefused() throws {
         let queue = try DatabaseQueue()
         try Store.migrator.migrate(queue)
@@ -125,4 +145,31 @@ struct StoreTests {
         }
         #expect(throws: StoreError.databaseTooRecent) { try Store(writer: queue) }
     }
+
+    /// "Paste a new link" on a failed download: the new link passes the same gate as adding one,
+    /// and the download starts over from it with nothing of the old fault left.
+    @Test func aNewLinkReplacesTheOldOneThroughTheSameGate() throws {
+        let store = try Store.inMemory()
+        let id = try #require(try store.add(url: "https://old.example.com/a.iso").id)
+        try store.update(id) {
+            $0.state = .failed
+            $0.lastError = "httpStatus(404)"
+            $0.serverReply = "Not Found"
+            $0.receivedBytes = 10
+            $0.totalBytes = 100
+            $0.fileName = "a.iso"
+        }
+        #expect(throws: StoreError.unsupportedURL("file:///etc/passwd")) { try store.replaceLink(id, with: "file:///etc/passwd") }
+        #expect(throws: StoreError.unsupportedURL("magnet:?xt=urn:btih:abc")) { try store.replaceLink(id, with: "magnet:?xt=urn:btih:abc") }
+        #expect(try store.download(id)?.url == "https://old.example.com/a.iso")
+
+        try store.replaceLink(id, with: "  https://new.example.org/b.iso\n")
+        let record = try #require(try store.download(id))
+        #expect(record.url == "https://new.example.org/b.iso")
+        #expect(record.host == "new.example.org")
+        #expect(record.state == .queued)
+        #expect(record.lastError == nil && record.serverReply == nil)
+        #expect(record.receivedBytes == 0 && record.totalBytes == nil && record.fileName == nil)
+    }
 }
+

@@ -18,7 +18,7 @@ struct SegmentedDownloadTests {
         let (server, url, dir, _) = try await serve(size: 3 * Self.mib + 7)
         defer { server.stop(); try? FileManager.default.removeItem(at: dir) }
         let result = try await Probe.run(url, session: URLSession(configuration: .ephemeral))
-        #expect(result == ProbeResult(length: Int64(3 * Self.mib + 7), acceptsRanges: true, validator: "\"v1\"", fileName: "file.bin"))
+        #expect(result == ProbeResult(length: Int64(3 * Self.mib + 7), acceptsRanges: true, validator: "\"v1\"", fileName: "file.bin", isWebPage: false))
     }
 
     @Test func probeDetectsServerWithoutRanges() async throws {
@@ -40,6 +40,24 @@ struct SegmentedDownloadTests {
         let stats = try await SegmentedDownload(url: url, destination: output, connections: connections).run()
         #expect(stats.bytes == Int64(64 * Self.mib + 12_345))
         #expect(try Fixtures.sha256(output) == expected)
+    }
+
+    /// A sharing link answers with a page for people (a viewer, a sign-in) under a name that
+    /// looks like a file; the type says it is a page, unless the server asks for it to be saved.
+    @Test(arguments: [
+        ("text/html; charset=utf-8", nil, true),
+        ("application/xhtml+xml", nil, true),
+        ("text/html", "attachment; filename=\"report.html\"", false),
+        ("application/octet-stream", nil, false),
+    ] as [(String, String?, Bool)])
+    func probeTellsAWebPageFromAFile(type: String, disposition: String?, isPage: Bool) async throws {
+        var options = RangeServer.Options()
+        options.contentType = type
+        options.contentDisposition = disposition
+        let (server, url, dir, _) = try await serve(size: 1024, options)
+        defer { server.stop(); try? FileManager.default.removeItem(at: dir) }
+        let result = try await Probe.run(url, session: URLSession(configuration: .ephemeral))
+        #expect(result.isWebPage == isPage)
     }
 
     @Test func probeNamesTheFileFromContentDispositionSanitized() async throws {
@@ -124,6 +142,63 @@ struct SegmentedDownloadTests {
         await #expect(throws: DownloadError.validatorChanged) {
             _ = try await download.run()
         }
+    }
+
+    /// RFC 9110 section 13.1.5: a weak ETag may not go in If-Range, and a strict server ignores
+    /// Range when it does; the download must still run in parallel and come out whole.
+    @Test func aWeakETagStillDownloadsInParallel() async throws {
+        var options = RangeServer.Options()
+        options.etag = "W/\"v1\""
+        let (server, url, dir, expected) = try await serve(size: 16 * Self.mib + 3, options)
+        defer { server.stop(); try? FileManager.default.removeItem(at: dir) }
+        let output = dir.appendingPathComponent("out.bin")
+        let stats = try await SegmentedDownload(url: url, destination: output, connections: 4).run()
+        #expect(try Fixtures.sha256(output) == expected)
+        #expect(stats.connectionLimit == 4)
+    }
+
+    @Test func aWeakETagThatChangesIsRefusedNotSpliced() async throws {
+        var options = RangeServer.Options()
+        options.etag = "W/\"v1\""
+        options.etagAfterFirstRequest = "W/\"v2\""
+        let (server, url, dir, _) = try await serve(size: 16 * Self.mib, options)
+        defer { server.stop(); try? FileManager.default.removeItem(at: dir) }
+        let download = SegmentedDownload(url: url, destination: dir.appendingPathComponent("out.bin"), connections: 4)
+        await #expect(throws: DownloadError.validatorChanged) {
+            _ = try await download.run()
+        }
+    }
+
+    /// RFC 9110 section 14.4: a server may send less of a range than asked. That is not a fault,
+    /// so the rest is asked for at once and the connection count holds.
+    @Test func aServerThatCapsEachRangeKeepsEveryConnection() async throws {
+        var options = RangeServer.Options()
+        options.partialCap = Int64(Self.mib)
+        let (server, url, dir, expected) = try await serve(size: 12 * Self.mib + 5, options)
+        defer { server.stop(); try? FileManager.default.removeItem(at: dir) }
+        let output = dir.appendingPathComponent("out.bin")
+        let stats = try await SegmentedDownload(url: url, destination: output, connections: 4).run()
+        #expect(try Fixtures.sha256(output) == expected)
+        #expect(stats.connectionLimit == 4, "capped replies halved the connections to \(stats.connectionLimit)")
+        #expect(stats.retries == 0)
+    }
+
+    /// One reset halves the connections; a calm spell after it earns them back.
+    @Test func connectionsGrowBackAfterACalmSpell() async throws {
+        var options = RangeServer.Options()
+        options.bytesPerSecond = 4 * Self.mib
+        options.dropAfterBytes = Self.mib / 2
+        options.drops = 1
+        let (server, url, dir, expected) = try await serve(size: 24 * Self.mib, options)
+        defer { server.stop(); try? FileManager.default.removeItem(at: dir) }
+        let output = dir.appendingPathComponent("out.bin")
+        let stats = try await SegmentedDownload(
+            url: url, destination: output, connections: 4, minSplit: Int64(Self.mib),
+            retryBaseDelay: .milliseconds(10), regrowAfter: .milliseconds(300)
+        ).run()
+        #expect(try Fixtures.sha256(output) == expected)
+        #expect(stats.retries >= 1, "the reset never happened")
+        #expect(stats.connectionLimit == 4, "the limit stayed at \(stats.connectionLimit) after the calm spell")
     }
 
     @Test func progressIsMonotonicAndEndsAtTheFileSize() async throws {

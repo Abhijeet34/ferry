@@ -4,7 +4,7 @@ import SQLite3
 
 public struct DownloadRecord: Codable, Sendable, Equatable, Identifiable, FetchableRecord, MutablePersistableRecord {
     public enum Kind: String, Codable, Sendable { case http, torrent }
-    public enum State: String, Codable, Sendable { case queued, active, paused, completed, failed }
+    public enum State: String, Codable, Sendable, CaseIterable { case queued, active, paused, completed, failed }
 
     public static let databaseTableName = "download"
 
@@ -36,6 +36,31 @@ public struct DownloadRecord: Codable, Sendable, Equatable, Identifiable, Fetcha
     public var retryAt: Date? = nil
     /// Automatic retries in a row since the download last made progress or the owner acted.
     public var autoRetries: Int = 0
+    /// A bookmark to the owner's folder the file was saved in; nil means Ferry's own folder.
+    public var folder: Data? = nil
+    /// The owner's folder could not be used when the file finished, so it went to Ferry's.
+    public var folderMissed: Bool = false
+    /// Not before this time: the owner chose Start later.
+    public var startAfter: Date? = nil
+    /// Starts only once the file fits; until then it waits in Up next instead of failing.
+    public var waitsForRoom: Bool = false
+    /// Seconds spent fetching, by Ferry's runs and by iOS's session, without pauses or waits:
+    /// what "Time downloading" and its average speed are measured over.
+    public var activeSeconds: Double = 0
+    /// A torrent's info hash in hex (v1, or v2 when it has no v1), known once it is added.
+    public var infoHash: String? = nil
+    /// Peers a torrent is connected to, as of its engine's last beat.
+    public var peers: Int = 0
+    /// Bytes a torrent has sent to peers, all time.
+    public var uploadedBytes: Int64 = 0
+
+    /// The owner's Start choice allows it now: not before its time, and, waiting for room, only
+    /// once it fits. A size not known yet lets it run far enough to learn it.
+    public func startAllowed(now: Date = Date(), freeSpace: Int64?) -> Bool {
+        if state == .queued, let startAfter, startAfter > now { return false }
+        if waitsForRoom, let totalBytes, let freeSpace, totalBytes - receivedBytes > freeSpace { return false }
+        return true
+    }
 
     public mutating func didInsert(_ inserted: InsertionSuccess) {
         id = inserted.rowID
@@ -67,6 +92,19 @@ public enum StoreError: Error, Equatable {
     case appGroupUnavailable(String)
     /// A newer build migrated this database; opening it would risk writing an old schema's rows.
     case databaseTooRecent
+}
+
+/// Words for the owner: the Add and Share sheets show these after "Ferry could not add this
+/// link.", where the default text was "FerryKit.StoreError error 0".
+extension StoreError: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .unsupportedURL: "Only web links (http or https) and magnet links can be added."
+        case .invalidChecksum: "A checksum is 64 letters and numbers."
+        case .appGroupUnavailable: "Ferry's storage is not available. Restart Ferry and try again."
+        case .databaseTooRecent: "A newer version of Ferry made this list. Update Ferry to open it."
+        }
+    }
 }
 
 /// The one database the app, its extensions and widgets share.
@@ -205,6 +243,30 @@ public final class Store: Sendable {
                 t.add(column: "autoRetries", .integer).notNull().defaults(to: 0)
             }
         }
+        migrator.registerMigration("v6") { db in
+            try db.alter(table: "download") { t in
+                t.add(column: "folder", .blob)
+                t.add(column: "folderMissed", .boolean).notNull().defaults(to: false)
+            }
+        }
+        migrator.registerMigration("v7") { db in
+            try db.alter(table: "download") { t in
+                t.add(column: "startAfter", .datetime)
+                t.add(column: "waitsForRoom", .boolean).notNull().defaults(to: false)
+            }
+        }
+        migrator.registerMigration("v8") { db in
+            try db.alter(table: "download") { t in
+                t.add(column: "activeSeconds", .double).notNull().defaults(to: 0)
+            }
+        }
+        migrator.registerMigration("v9") { db in
+            try db.alter(table: "download") { t in
+                t.add(column: "infoHash", .text)
+                t.add(column: "peers", .integer).notNull().defaults(to: 0)
+                t.add(column: "uploadedBytes", .integer).notNull().defaults(to: 0)
+            }
+        }
         return migrator
     }
 
@@ -213,37 +275,110 @@ public final class Store: Sendable {
     /// Queues a URL. Only http, https and magnet are accepted, so a hostile share or deep link
     /// cannot make the engine open a file:// or custom-scheme URL.
     @discardableResult
-    public func add(url string: String, sha256: String? = nil, now: Date = Date()) throws -> DownloadRecord {
+    /// `fileName` is a name the owner chose; it passes the same sanitizing as a server's name.
+    /// `startAfter` and `waitsForRoom` are the owner's Start choice; neither starts it early.
+    public func add(url string: String, sha256: String? = nil, fileName: String? = nil, startAfter: Date? = nil,
+                    waitsForRoom: Bool = false, now: Date = Date()) throws -> DownloadRecord {
         let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
         // Checked here, when the owner can still fix it, not after the download finishes.
         let checksum = sha256?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if let checksum, checksum.count != 64 || !checksum.allSatisfy(\.isHexDigit) {
             throw StoreError.invalidChecksum(sha256 ?? "")
         }
-        guard let url = URL(string: trimmed), let scheme = url.scheme?.lowercased() else {
-            throw StoreError.unsupportedURL(trimmed)
-        }
-        let kind: DownloadRecord.Kind
-        if scheme == "http" || scheme == "https", let host = url.host(), !host.isEmpty {
-            kind = .http
-        } else if scheme == "magnet" {
-            kind = .torrent
-        } else {
-            throw StoreError.unsupportedURL(trimmed)
-        }
+        let kind = try Self.kind(ofLink: trimmed)
+        let chosenName = fileName.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : FileName.sanitize($0) }
         var record = DownloadRecord(
-            id: nil, url: trimmed, kind: kind, state: .queued, fileName: nil, totalBytes: nil,
+            id: nil, url: trimmed, kind: kind, state: .queued, fileName: chosenName, totalBytes: nil,
             receivedBytes: 0, validator: nil, priority: 0, sha256: checksum, lastError: nil, createdAt: now, updatedAt: now,
             startedAt: nil, finishedAt: nil, attempts: 0, host: Self.host(of: trimmed), serverReply: nil
         )
+        record.startAfter = startAfter.flatMap { $0 > now ? $0 : nil }
+        record.waitsForRoom = waitsForRoom
         try writer.write { db in try record.insert(db) }
         return record
+    }
+
+    /// The one rule for what Ferry accepts as a link, shared by every way a link gets in:
+    /// http(s) with a host, or magnet. Widening it is a security change (AGENTS.md).
+    private static func kind(ofLink trimmed: String) throws -> DownloadRecord.Kind {
+        guard let url = URL(string: trimmed), let scheme = url.scheme?.lowercased() else {
+            throw StoreError.unsupportedURL(trimmed)
+        }
+        if scheme == "http" || scheme == "https", let host = url.host(), !host.isEmpty { return .http }
+        if scheme == "magnet" { return .torrent }
+        throw StoreError.unsupportedURL(trimmed)
+    }
+
+    /// Points a web download at a new link, for a file that moved or a link that expired. The
+    /// link passes the same gate as `add(url:)`, web only, since a magnet is a different download;
+    /// it starts over, since nothing fetched from the old link is known to belong to the new one.
+    public func replaceLink(_ id: Int64, with string: String, now: Date = Date()) throws {
+        let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
+        // A failed web download takes only another web link; a magnet is a new download.
+        guard try Self.kind(ofLink: trimmed) == .http else { throw StoreError.unsupportedURL(trimmed) }
+        try writer.write { db in
+            try SegmentRecord.filter(Column("downloadID") == id).deleteAll(db)
+            guard var record = try DownloadRecord.fetchOne(db, key: id) else { return }
+            record.url = trimmed
+            record.host = Self.host(of: trimmed)
+            record.state = .queued
+            record.lastError = nil
+            record.serverReply = nil
+            record.receivedBytes = 0
+            record.totalBytes = nil
+            record.fileName = nil
+            record.validator = nil
+            record.retryAt = nil
+            record.autoRetries = 0
+            record.updatedAt = now
+            try record.update(db)
+        }
     }
 
     /// Highest priority first, then oldest first: the order the scheduler starts them.
     public func downloads() throws -> [DownloadRecord] {
         try writer.read { db in
             try DownloadRecord.order(Column("priority").desc, Column("createdAt"), Column("id")).fetchAll(db)
+        }
+    }
+
+    /// `unfinished()`'s query, one value so its plan test checks the query that runs.
+    private static var unfinishedRequest: QueryInterfaceRequest<DownloadRecord> {
+        let states = DownloadRecord.State.allCases.filter { $0 != .completed }.map(\.rawValue)
+        return DownloadRecord
+            .filter(states.contains(Column("state")))
+            .order(Column("priority").desc, Column("createdAt"), Column("id"))
+    }
+
+    /// Every download not yet finished, in queue order. Read on every beat of the screen, so it
+    /// reads through the state index instead of every row: with 20,000 finished downloads the
+    /// whole-table read took the main thread about 190 ms a second on the iPhone 13.
+    public func unfinished() throws -> [DownloadRecord] {
+        try writer.read { db in try Self.unfinishedRequest.fetchAll(db) }
+    }
+
+    /// Bytes received and expected across this run of the queue, for the background task's
+    /// progress: web downloads not yet finished or failed, plus those finished since `since`.
+    /// History before it is left out, or thousands of old files held the bar near full. Unfinished
+    /// rows read through the state index; finished ones through the Finished index from `since`.
+    public func webByteTotals(finishedSince since: Date) throws -> (received: Int64, total: Int64) {
+        try writer.read { db in
+            let row = try Row.fetchOne(db, sql: """
+                SELECT COALESCE(SUM(receivedBytes), 0) AS received, COALESCE(SUM(totalBytes), 0) AS total
+                FROM download WHERE kind = ? AND (state IN (?, ?, ?) OR (state = ? AND finishedAt >= ?))
+                """, arguments: [DownloadRecord.Kind.http.rawValue, DownloadRecord.State.queued.rawValue,
+                                 DownloadRecord.State.active.rawValue, DownloadRecord.State.paused.rawValue,
+                                 DownloadRecord.State.completed.rawValue, since])
+            return (row?["received"] ?? 0, row?["total"] ?? 0)
+        }
+    }
+
+    /// The query plan of `unfinished()`, for the test that keeps it on the index.
+    func explainUnfinished() throws -> String {
+        try writer.read { db in
+            let statement = try Self.unfinishedRequest.makePreparedRequest(db).statement
+            return try Row.fetchAll(db, sql: "EXPLAIN QUERY PLAN " + statement.sql, arguments: statement.arguments)
+                .map { $0["detail"] as String? ?? "" }.joined(separator: "; ")
         }
     }
 
@@ -262,18 +397,35 @@ public final class Store: Sendable {
         }
     }
 
-    /// Each month with finished downloads, newest first, with how many finished in it. Reads only
-    /// finish times, which the Finished index covers, so 20,000 rows cost one index walk.
-    public func finishedMonths(calendar: Calendar = .current) throws -> [(month: Date, count: Int)] {
-        let times = try writer.read { db in
-            try Date.fetchAll(db, sql: "SELECT finishedAt FROM download WHERE state = 'completed' AND finishedAt IS NOT NULL ORDER BY finishedAt DESC")
+    /// Each month with finished downloads, newest first, with how many finished in it and their
+    /// bytes, for the month header ("412 files, 1.3 TB"). Walks the Finished index in order.
+    public func finishedMonths(calendar: Calendar = .current) throws -> [(month: Date, count: Int, bytes: Int64)] {
+        let rows = try writer.read { db in
+            try Row.fetchAll(db, sql: "SELECT finishedAt, totalBytes FROM download WHERE state = 'completed' AND finishedAt IS NOT NULL ORDER BY finishedAt DESC")
         }
-        var months: [(month: Date, count: Int)] = []
-        for time in times {
-            guard let month = calendar.dateInterval(of: .month, for: time)?.start else { continue }
-            if months.last?.month == month { months[months.count - 1].count += 1 } else { months.append((month, 1)) }
+        var months: [(month: Date, count: Int, bytes: Int64)] = []
+        for row in rows {
+            guard let time: Date = row[0], let month = calendar.dateInterval(of: .month, for: time)?.start else { continue }
+            let bytes: Int64 = row[1] ?? 0
+            if months.last?.month == month {
+                months[months.count - 1].count += 1
+                months[months.count - 1].bytes += bytes
+            } else {
+                months.append((month, 1, bytes))
+            }
         }
         return months
+    }
+
+    /// How many downloads finished in `period`, and their bytes, for Finished's Earlier rows.
+    public func finishedTotals(in period: Range<Date>) throws -> (count: Int, bytes: Int64) {
+        try writer.read { db in
+            let row = try Row.fetchOne(db, sql: """
+                SELECT count(*), coalesce(sum(totalBytes), 0) FROM download
+                WHERE state = 'completed' AND finishedAt >= ? AND finishedAt < ?
+                """, arguments: [period.lowerBound, period.upperBound])
+            return (row?[0] ?? 0, row?[1] ?? 0)
+        }
     }
 
     /// Every finished download from `date` to now, newest first, for a jump to an older month.
@@ -305,6 +457,24 @@ public final class Store: Sendable {
     /// The search screen's filters, each one a stored state, so a filter is exact.
     public enum Filter: String, CaseIterable, Sendable {
         case downloading, paused, needsAttention, seeding, finishedToday, torrents
+    }
+
+    /// The newest download of this exact link, in the queue or finished at any time, for the
+    /// add sheet's duplicate warning. Read once per link typed or pasted; a scan of 20,000 rows
+    /// is well inside that, so the link has no index of its own.
+    public func latest(url: String) throws -> DownloadRecord? {
+        let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        return try writer.read { db in
+            try DownloadRecord.filter(Column("url") == trimmed).order(Column("id").desc).fetchOne(db)
+        }
+    }
+
+    /// The newest download of this torrent, matched by info hash, which two magnets for one
+    /// torrent share even when their trackers or names differ.
+    public func latest(infoHash: String) throws -> DownloadRecord? {
+        try writer.read { db in
+            try DownloadRecord.filter(Column("infoHash") == infoHash.lowercased()).order(Column("id").desc).fetchOne(db)
+        }
     }
 
     public func downloads(matching filter: Filter, now: Date = Date(), calendar: Calendar = .current) throws -> [DownloadRecord] {
@@ -375,6 +545,14 @@ public final class Store: Sendable {
     /// Persists an engine checkpoint: the segment map and the download's length, validator and
     /// received bytes change together, so a reader never sees a map from one file and a
     /// validator from another.
+    /// Adds time spent fetching; one statement, so concurrent runs and chunks cannot lose a sum.
+    public func addActiveSeconds(_ seconds: Double, for downloadID: Int64) throws {
+        guard seconds > 0 else { return }
+        try writer.write { db in
+            try db.execute(sql: "UPDATE download SET activeSeconds = activeSeconds + ? WHERE id = ?", arguments: [seconds, downloadID])
+        }
+    }
+
     public func saveCheckpoint(_ checkpoint: Checkpoint, for downloadID: Int64, now: Date = Date()) throws {
         try writer.write { db in
             try SegmentRecord.filter(Column("downloadID") == downloadID).deleteAll(db)

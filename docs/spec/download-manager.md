@@ -98,7 +98,7 @@ Secrets go in the Keychain.
 
 - The add sheet probes as you paste, so the user sees name, size and resumability (or a torrent's file list to pick from) before tapping Download.
 - The task detail leads with one large number and states the connections in one line; a progress line with a small ferry on it is the signature visual (changed from a segment map in the high-fidelity design, 2026-11-18).
-- Two tabs: Queue (Needs attention, Downloading, Up next) and Finished (grouped by day, loaded in pages); search is a button beside the tab bar, shown once there are two downloads; iPad gets a sidebar and a detail column.
+- Three places in one floating tab bar: Queue (Needs attention, Downloading, Up next), Finished (grouped by day, loaded in pages) and Search; Queue and Finished's folds have Select for acting on several downloads at once; iPad gets a sidebar and a detail column.
 - Speeds use a smoothed rate, not instantaneous bytes, so numbers stop flickering.
 - Every error names the cause and the next action ("Server stopped supporting resume; restart from 0?"), never a raw code.
 

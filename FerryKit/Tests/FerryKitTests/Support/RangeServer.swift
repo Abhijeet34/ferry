@@ -16,6 +16,7 @@ final class RangeServer: @unchecked Sendable {
         var etagAfterFirstRequest: String?
         /// Sent verbatim as the `Content-Disposition` header.
         var contentDisposition: String?
+        var contentType = "application/octet-stream"
         /// False omits `Content-Length`, so the body ends when the connection closes.
         var sendsLength = true
         /// Requests beyond this many open bodies get `overLimitStatus` and no body, as servers
@@ -35,7 +36,15 @@ final class RangeServer: @unchecked Sendable {
         /// The first this many requests, the probe included, answer 503 with no body, as a
         /// server that is briefly down does.
         var unavailableFirst = 0
+        /// The first request, the probe, is answered only after this many seconds, as a slow
+        /// server's is, so a test knows the engine is inside its probe.
+        var firstAnswerDelay: Double = 0
+        /// Each 206 carries at most this many bytes, as CDNs that cap a range reply do; RFC 9110
+        /// section 14.4 allows a subset of the range asked for.
+        var partialCap: Int64?
     }
+
+    private var delayedFirst = false
 
     /// What the server saw, for tests to assert on.
     struct Seen {
@@ -106,7 +115,16 @@ final class RangeServer: @unchecked Sendable {
             var head = accumulated
             if let data { head.append(data) }
             if let end = head.range(of: Data("\r\n\r\n".utf8)) {
-                respond(connection, head: String(decoding: head[..<end.lowerBound], as: UTF8.self))
+                let text = String(decoding: head[..<end.lowerBound], as: UTF8.self)
+                lock.lock()
+                let delay = !delayedFirst && options.firstAnswerDelay > 0
+                delayedFirst = true
+                lock.unlock()
+                if delay {
+                    DispatchQueue.global().asyncAfter(deadline: .now() + options.firstAnswerDelay) { self.respond(connection, head: text) }
+                } else {
+                    respond(connection, head: text)
+                }
             } else if error != nil || isComplete || head.count > 64 * 1024 {
                 connection.cancel()
             } else {
@@ -158,12 +176,15 @@ final class RangeServer: @unchecked Sendable {
         var start: Int64 = 0
         var end: Int64 = size - 1
         var partial = false
-        let ifRangeHolds = headers["if-range"].map { $0 == etag } ?? true
+        // RFC 9110 section 13.1.5: If-Range compares strongly, so a weak tag never holds and
+        // the whole file is sent, as a strict server does.
+        let ifRangeHolds = headers["if-range"].map { !$0.hasPrefix("W/") && $0 == etag } ?? true
         if options.supportsRanges, ifRangeHolds, let range = headers["range"], range.hasPrefix("bytes=") {
             let bounds = range.dropFirst(6).split(separator: "-", omittingEmptySubsequences: false)
             if bounds.count == 2, let lower = Int64(bounds[0]) {
                 start = lower
                 end = Int64(bounds[1]).map { min($0, size - 1) } ?? size - 1
+                if let cap = options.partialCap { end = min(end, start + cap - 1) }
                 partial = true
             }
         }
@@ -176,7 +197,7 @@ final class RangeServer: @unchecked Sendable {
         let length = size == 0 ? 0 : end - start + 1
         var header = partial ? "HTTP/1.1 206 Partial Content\r\n" : "HTTP/1.1 200 OK\r\n"
         if options.sendsLength { header += "Content-Length: \(length)\r\n" }
-        header += "ETag: \(etag)\r\nConnection: close\r\nContent-Type: application/octet-stream\r\n"
+        header += "ETag: \(etag)\r\nConnection: close\r\nContent-Type: \(options.contentType)\r\n"
         if let disposition = options.contentDisposition { header += "Content-Disposition: \(disposition)\r\n" }
         if options.supportsRanges { header += "Accept-Ranges: bytes\r\n" }
         if partial { header += "Content-Range: bytes \(start)-\(end)/\(size)\r\n" }

@@ -8,6 +8,10 @@ public struct ProbeResult: Sendable, Equatable {
     public var validator: String?
     /// Already sanitized: from `Content-Disposition`, else the final URL after redirects.
     public var fileName: String = FileName.fallback
+    /// The server answered with a page for people to read, not a file to save.
+    public var isWebPage = false
+    /// The server names it a .torrent file (`application/x-bittorrent`), whatever its link ends in.
+    public var isTorrent = false
 }
 
 public enum DownloadError: Error, Equatable {
@@ -25,6 +29,22 @@ public enum DownloadError: Error, Equatable {
     case checksumNotMismatched
 }
 
+public enum Validator {
+    /// The validator to send in `If-Range`, or nil for a weak ETag, which RFC 9110 section
+    /// 13.1.5 forbids there: a strict server then ignores Range and sends the whole file.
+    public static func ifRange(_ validator: String?) -> String? {
+        guard let validator, !validator.hasPrefix("W/") else { return nil }
+        return validator
+    }
+
+    /// Whether a 206 still comes from the file that was probed. With If-Range the server checks
+    /// that itself; with a weak ETag, which cannot go in If-Range, the response's own ETag must match.
+    public static func holds(_ validator: String?, for response: HTTPURLResponse?) -> Bool {
+        guard let validator, validator.hasPrefix("W/") else { return true }
+        return response?.value(forHTTPHeaderField: "ETag") == validator
+    }
+}
+
 public enum Probe {
     /// Probes with a one-byte ranged GET rather than HEAD, because many servers answer HEAD
     /// with different headers (or not at all) than the GET that follows.
@@ -40,13 +60,20 @@ public enum Probe {
             contentDisposition: http.value(forHTTPHeaderField: "Content-Disposition"),
             url: http.url ?? url
         )
+        // A page says so in its type; `attachment` means the server wants even a page saved.
+        let mime = http.mimeType?.lowercased() ?? ""
+        let attachment = http.value(forHTTPHeaderField: "Content-Disposition")?.lowercased().hasPrefix("attachment") ?? false
+        let isWebPage = (mime == "text/html" || mime == "application/xhtml+xml") && !attachment
+        let isTorrent = mime == "application/x-bittorrent"
         switch http.statusCode {
         case 206:
             let total = http.value(forHTTPHeaderField: "Content-Range").flatMap(parseTotal)
-            return ProbeResult(length: total, acceptsRanges: total != nil, validator: validator, fileName: fileName)
+            return ProbeResult(length: total, acceptsRanges: total != nil, validator: validator, fileName: fileName,
+                               isWebPage: isWebPage, isTorrent: isTorrent)
         case 200:
             let length = http.expectedContentLength >= 0 ? http.expectedContentLength : nil
-            return ProbeResult(length: length, acceptsRanges: false, validator: validator, fileName: fileName)
+            return ProbeResult(length: length, acceptsRanges: false, validator: validator, fileName: fileName,
+                               isWebPage: isWebPage, isTorrent: isTorrent)
         default:
             throw DownloadError.httpStatus(http.statusCode)
         }

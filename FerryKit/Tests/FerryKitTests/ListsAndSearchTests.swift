@@ -199,9 +199,72 @@ struct ListsAndSearchTests {
 
         let months = try store.finishedMonths(calendar: calendar)
         #expect(months.map(\.count) == [3, 1, 2])
+        #expect(months.map(\.bytes) == [3, 1, 2])
         #expect(months.map { calendar.component(.month, from: $0.month) } == [1, 12, 11])
 
         let sinceDecember = try store.finished(since: months[1].month)
         #expect(sinceDecember.compactMap(\.fileName) == ["jan-c", "jan-b", "jan-a", "dec-a"])
     }
+
+    @Test func finishedTotalsCountOnlyTheirPeriod() throws {
+        let store = try Store.inMemory()
+        let day: TimeInterval = 86_400
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        try seedFinished(store, names: ["old"], start: now.addingTimeInterval(-10 * day))
+        try seedFinished(store, names: ["yesterday-a", "yesterday-b"], start: now.addingTimeInterval(-day))
+        try seedFinished(store, names: ["today"], start: now)
+        try store.add(url: "https://cdn.example.org/waiting.iso")
+
+        let yesterday = try store.finishedTotals(in: now.addingTimeInterval(-1.5 * day)..<now.addingTimeInterval(-0.5 * day))
+        #expect(yesterday.count == 2)
+        #expect(yesterday.bytes == 2)
+        let older = try store.finishedTotals(in: .distantPast..<now.addingTimeInterval(-7 * day))
+        #expect(older.count == 1)
+        #expect(try store.finishedTotals(in: now.addingTimeInterval(day)..<now.addingTimeInterval(2 * day)).count == 0)
+    }
+
+    /// The screen reads unfinished downloads every second; with thousands finished it must read
+    /// only the unfinished ones, through the state index.
+    @Test func unfinishedSkipsFinishedRowsAndReadsThroughTheIndex() throws {
+        let store = try Store.inMemory()
+        let waiting = try #require(try store.add(url: "https://example.com/a.iso").id)
+        let failed = try #require(try store.add(url: "https://example.com/b.iso").id)
+        try store.update(failed) { $0.state = .failed }
+        for index in 0..<50 {
+            let id = try #require(try store.add(url: "https://example.com/done-\(index).zip").id)
+            try store.update(id) {
+                $0.state = .completed
+                $0.finishedAt = Date()
+            }
+        }
+        #expect(try store.unfinished().compactMap(\.id) == [waiting, failed])
+        let plan = try store.explainUnfinished()
+        // Any state index will do; what matters is that the beat never walks the whole table.
+        #expect(plan.contains("USING INDEX") && !plan.contains("SCAN download"), "the query scans the table: \(plan)")
+    }
+
+    /// The background task's progress covers this run of the queue: web downloads still to come
+    /// and those finished since the task began, never the history before it. Counting history made
+    /// the bar sit near full with thousands of old files. Failures are left out.
+    @Test func webByteTotalsCoverOnlyThisRunOfTheQueue() throws {
+        let store = try Store.inMemory()
+        let began = Date(timeIntervalSince1970: 1_000_000)
+        let rows: [(DownloadRecord.State, Int64, Int64?, Date?)] = [
+            (.completed, 100, 100, began.addingTimeInterval(60)),
+            (.completed, 9_000, 9_000, began.addingTimeInterval(-86_400)),
+            (.active, 40, 90, nil), (.queued, 0, nil, nil), (.failed, 70, 500, nil), (.paused, 5, 10, nil),
+        ]
+        for (index, (state, received, total, finished)) in rows.enumerated() {
+            let id = try #require(try store.add(url: "https://example.com/\(index).bin").id)
+            try store.update(id) {
+                $0.state = state
+                $0.receivedBytes = received
+                $0.totalBytes = total
+                $0.finishedAt = finished
+            }
+        }
+        let sums = try store.webByteTotals(finishedSince: began)
+        #expect(sums.received == 145 && sums.total == 200)
+    }
 }
+

@@ -32,6 +32,11 @@ skip() {
   skipped+=("$1")
 }
 
+# libtorrent is built, not committed; a fresh clone builds it once, about 4 minutes.
+if [ ! -d FerryKit/Vendor/FerryLT.xcframework ]; then
+  step "libtorrent build" scripts/build-libtorrent.sh
+fi
+
 step "engine tests" bash -c 'cd FerryKit && swift test 2>&1 | tail -3; exit ${PIPESTATUS[0]}'
 
 if [ $fast -eq 1 ]; then

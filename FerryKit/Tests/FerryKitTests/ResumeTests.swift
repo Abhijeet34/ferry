@@ -40,6 +40,22 @@ struct ResumeTests {
         return try #require(latest.withLock { $0 })
     }
 
+    /// Pause tapped while a resumed download is still asking the server: its saved ranges must
+    /// survive, or the next run starts again from zero.
+    @Test func stoppingAResumeBeforeItStartsKeepsTheSavedRanges() async throws {
+        let (server, url, dir, _) = try await serve(size: 24 * Self.mib + 5, throttled)
+        defer { server.stop(); try? FileManager.default.removeItem(at: dir) }
+        let output = dir.appendingPathComponent("out.bin")
+        let saved = try await pause(url, to: output, after: Int64(4 * Self.mib))
+        let reported = Mutex<[Checkpoint]>([])
+        let download = SegmentedDownload(url: url, destination: output, resume: saved, checkpoint: { checkpoint in
+            reported.withLock { $0.append(checkpoint) }
+        })
+        download.cancel()
+        await #expect(throws: CancellationError.self) { try await download.run() }
+        #expect(reported.withLock { $0 }.allSatisfy { !$0.ranges.isEmpty }, "an empty checkpoint would erase the saved progress")
+    }
+
     @Test func pauseThenResumeFetchesOnlyTheRest() async throws {
         let (server, url, dir, expected) = try await serve(size: 24 * Self.mib + 5, throttled)
         defer { server.stop(); try? FileManager.default.removeItem(at: dir) }

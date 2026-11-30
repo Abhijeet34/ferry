@@ -55,3 +55,29 @@ The runs also surfaced engine requirements that are not about background executi
 
 The spike's logs in [`data/0002/`](data/0002/) reproduce every number above through the summary script described in `spikes/bgthroughput/README.md`.
 Phase 2's acceptance test repeats the `continued` row on battery, unlocked and locked, and fails if background throughput falls below 80 percent of foreground or the task expires within 10 minutes.
+
+## Addendum, 2026-11-19: Stop on the banner pauses
+
+iOS calls the continued task's `expirationHandler` both when the owner presses Stop on its banner and when it takes the time back, and offers no way to tell the two apart ([Apple forums 818889](https://developer.apple.com/forums/thread/818889), [805088](https://developer.apple.com/forums/thread/805088)).
+The task's `progress.isCancelled` read `false` for the owner's Stop on the iPhone 13.
+Every expiry logged on the phone that day was the owner's Stop.
+Ferry therefore pauses every web download that is running or waiting on any expiry, keeps its bytes, and shows Resume.
+The rejected alternative, handing off to the background session, kept downloading after Stop, with nothing in Ferry to resume.
+The cost: if iOS itself ever ends the time, the owner returns to paused downloads, one tap from resuming.
+The store stays open until the pauses are saved; closing it as the task ended refused every pause and the downloads started again on return.
+The request is made when a run starts while Ferry is in use; a request made as the owner left was accepted but never run.
+One banner covers the queue: the file's name for one download, "N downloads" for several, and the run's combined bytes as the subtitle.
+
+## Addendum, 2026-11-30: an expiry while Ferry is in use is not Stop, and a stall ends the task first
+
+Two corrections to the 2026-11-19 addendum, both from Ferry's event log on the iPhone 13.
+
+iOS also expires the task while Ferry is on screen: 6 s into a task on 2026-11-22 and 9 s into one on 2026-11-30, both with bytes moving and `state=active`.
+Stop on the banner needs the Lock Screen or Notification Center, so Ferry is not active then; an expiry while `UIApplication.applicationState` is `.active` is the system's.
+Ferry now keeps downloading, ends the task and asks for a fresh one, at most every 30 s; every other expiry still pauses, as before.
+
+iOS posts its own "Task Failed" entry, which the owner cannot swipe away, when a task reports no progress for about 30 s, whatever `setTaskCompleted` is passed ([Apple forums 808756](https://developer.apple.com/forums/thread/808756)).
+Ferry reported only received bytes in MiB, so a retry wait, a server not answering, a checksum check of a large file or a link under 35 KB/s looked stalled, and the resulting expiry paused the queue.
+Progress now counts checked bytes too, in KiB, and after 20 s without progress Ferry ends the task itself with a summary title; it asks again when bytes move while Ferry is open.
+
+Confirmation: on the iPhone 13 a download whose server never answers, left in the background for 45 s, logged `continued-stalled` 21 s after the task began and no `continued-expired`, and came back unpaused (`testNothingMovingInTheBackgroundEndsQuietlyWithoutPausing`); `testAnExpiryWhileFerryIsInUseDoesNotPauseTheQueue` runs the expiry path while in use and the queue keeps downloading.

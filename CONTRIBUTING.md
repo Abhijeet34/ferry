@@ -3,7 +3,8 @@
 A native iOS and iPadOS download manager for personal devices: segmented HTTP, BitTorrent through libtorrent, and downloads that keep going in the background and on a locked phone.
 
 ferry has one maintainer, Abhijeet Halder, and changes are proposed as pull requests against `main`.
-The repository is private, so only accounts the owner has granted access can read it or propose a change.
+Open an issue before starting anything larger than a small fix.
+Agreeing on the approach in an issue costs far less than a pull request that has to be turned down.
 
 ## Where this project's own rules live
 
@@ -34,6 +35,5 @@ A vulnerability is never reported in a pull request or anywhere public.
 
 ## Licence
 
-ferry is proprietary, and reading this repository grants no licence to its code.
-`LICENSE` sets the terms.
-Changes come from the owner, or from someone the owner has asked for one.
+ferry is licensed under the Apache License 2.0, and section 5 of that licence covers what you submit: a contribution is accepted under the same terms.
+`LICENSE` holds the full text and `NOTICE` the attribution.

@@ -1,7 +1,7 @@
 import Foundation
 
-/// Runs the store's HTTP downloads one at a time, highest priority first, until the queue is
-/// empty or `stop()` is called. Each download is written to `<id>` inside `partials`, a private
+/// Runs the store's HTTP downloads, highest priority first and up to `downloadsAtOnce` together,
+/// until the queue is empty or `stop()` is called. Each download is written to `<id>` inside `partials`, a private
 /// folder outside `directory`, and moved into `directory` under its probed, sanitized name only
 /// once it is complete and, when a SHA-256 was supplied, matches it. Files and other apps never
 /// see a half-written or unverified file.
@@ -28,7 +28,27 @@ public actor DownloadEngine {
             try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage
         }
 
+        /// Where a finished file goes, asked each time one finishes so a change applies at once.
+        public var saveTarget: @Sendable () -> SaveTarget = { .ferry }
+
+        /// How many downloads run together, asked each time a slot frees or `start()` is called,
+        /// so a change applies without a restart. Below 1 counts as 1.
+        public var downloadsAtOnce: @Sendable () -> Int = { 1 }
+
+        /// Bytes a second for all downloads together, asked on each read; nil is no limit.
+        public var speedLimit: @Sendable () -> Int64? = { nil }
+
         public init() {}
+    }
+
+    /// Where the owner wants finished files.
+    public enum SaveTarget: Sendable {
+        /// Ferry's own folder, `directory`.
+        case ferry
+        /// A folder the owner picked, resolved from `bookmark`, which the record keeps.
+        case folder(URL, bookmark: Data)
+        /// A folder was picked but cannot be found now, such as a drive that was unplugged.
+        case unavailable
     }
 
     private let store: Store
@@ -38,9 +58,22 @@ public actor DownloadEngine {
     private let options: Options
     private let onProgress: @Sendable (Progress) -> Void
     private let onEvent: @Sendable (String) -> Void
-    private var current: SegmentedDownload?
-    private var loop: Task<Void, Never>?
+    /// One task per running download, and its transfer once the probe has set it up.
+    private var runs: [Int64: Task<Void, Never>] = [:]
+    /// Running downloads in the order they started, for choosing who gives up a slot.
+    private var started: [Int64] = []
+    private var transfers: [Int64: SegmentedDownload] = [:]
+    /// The engine's own probe for a download whose size is not known yet, so Pause and Stop
+    /// can end it; it runs before `transfers` holds the download.
+    private var probes: [Int64: URLSession] = [:]
+    /// Being stopped on their own (Pause, Remove): not started again until the change is saved.
+    private var halting: Set<Int64> = []
+    /// Downloads handed to the background session to start later; the engine leaves them alone
+    /// until taken back, so the same bytes are never fetched twice.
+    private var lent: Set<Int64> = []
+    private var idleWaiters: [CheckedContinuation<Void, Never>] = []
     private var stopping = false
+    private let rateLimit: RateLimit
     private var online = true
     /// Starts the queue again when the earliest retry wait ends.
     private var wake: Task<Void, Never>?
@@ -59,6 +92,7 @@ public actor DownloadEngine {
         self.directory = directory
         self.partials = partials
         self.options = options
+        self.rateLimit = RateLimit(bytesPerSecond: options.speedLimit)
         Self.adoptLegacyPartials(from: directory.appending(path: ".partial"), into: partials)
         self.onProgress = onProgress
         self.onEvent = onEvent
@@ -83,7 +117,7 @@ public actor DownloadEngine {
     /// Download again after a checksum mismatch: the unverified file and its checkpoint are
     /// deleted, so the next run fetches every byte instead of re-checking the same ones.
     public func downloadAgain(_ id: Int64) async throws {
-        if runningID == id { await stop() }
+        try await halt(id)
         try removePartial(id)
         try store.replaceSegments([], for: id)
         try store.update(id) {
@@ -101,14 +135,16 @@ public actor DownloadEngine {
               record.lastError?.contains("checksumMismatch") == true else {
             throw DownloadError.checksumNotMismatched
         }
-        let final = try moveToFinalName(partialFile(for: id), preferred: record.fileName ?? FileName.fallback)
+        let placed = try place(partialFile(for: id), preferred: record.fileName ?? FileName.fallback)
         try store.replaceSegments([], for: id)
         try store.update(id) {
             $0.state = .completed
             $0.finishedAt = Date()
-            $0.fileName = final
+            $0.fileName = placed.name
+            $0.folder = placed.folder
+            $0.folderMissed = placed.missed
         }
-        return final
+        return placed.name
     }
 
     private nonisolated func removePartial(_ id: Int64) throws {
@@ -119,39 +155,165 @@ public actor DownloadEngine {
         }
     }
 
-    /// Starts working through the queue unless it already is; returns at once.
+    /// Starts downloads until the limit is reached or nothing is runnable; returns at once.
+    /// Called again while running, it fills any slot a raised limit opened.
     public func start() {
-        guard loop == nil, online else { return }
+        guard online else { return }
         stopping = false
-        loop = Task { await self.drain() }
+        fill()
     }
 
-    /// Waits until the queue is empty or the engine was stopped.
+    /// Waits until nothing is running: the queue is empty, waiting on retries, or stopped.
     public func idle() async {
-        await loop?.value
+        guard !runs.isEmpty else { return }
+        await withCheckedContinuation { idleWaiters.append($0) }
     }
 
-    /// Cancels the running download after its last checkpoint is saved, and leaves it queued.
+    /// Cancels every running download after its last checkpoint is saved, and leaves each queued.
     public func stop() async {
         stopping = true
         wake?.cancel()
         wake = nil
-        current?.cancel()
-        await loop?.value
+        for transfer in transfers.values { transfer.cancel() }
+        for session in probes.values { session.invalidateAndCancel() }
+        for run in Array(runs.values) { await run.value }
     }
 
-    /// The download the engine is running, if any, for a hand-off when the app loses time.
-    public private(set) var runningID: Int64?
+    /// Stops one download, leaves the others running, and applies `update` before anything can
+    /// start it again; a download that is not running is only updated.
+    public func halt(_ id: Int64, update: (@Sendable (inout DownloadRecord) -> Void)? = nil) async throws {
+        try await halt([id], update: update)
+    }
 
-    private func drain() async {
+    /// Several at once, as Select does. Every one is held out of the queue before any is
+    /// cancelled: halted one by one, the slot the first freed went to the next picked download,
+    /// which started only to be stopped. Each is updated even when an earlier one fails.
+    public func halt(_ ids: [Int64], update: (@Sendable (inout DownloadRecord) -> Void)? = nil) async throws {
+        let ids = Set(ids)
+        halting.formUnion(ids)
         defer {
-            loop = nil
-            runningID = nil
+            halting.subtract(ids)
+            if !stopping { fill() }
         }
-        while !stopping, let next = nextRunnable() {
-            await run(next)
+        for id in ids {
+            transfers[id]?.cancel()
+            probes[id]?.invalidateAndCancel()
         }
-        if !stopping { scheduleWake() }
+        for id in ids { await runs[id]?.value }
+        guard let update else { return }
+        var failure: Error?
+        for id in ids {
+            // A run past its last byte cannot be cancelled and may finish while this waits;
+            // a Pause then turned the saved file back into a download that fetched it again.
+            do { try store.update(id) { if $0.state != .completed { update(&$0) } } } catch { failure = failure ?? error }
+        }
+        if let failure { throw failure }
+    }
+
+    /// Resume means now: the download runs at once, and when every slot is taken the one that
+    /// started last gives up its slot, keeping its bytes, and waits first in Up next. Resuming
+    /// otherwise left it behind whatever took its slot when it was paused (found on the phone,
+    /// 2026-11-19).
+    public func runNow(_ id: Int64, update: @escaping @Sendable (inout DownloadRecord) -> Void) async throws {
+        try store.update(id) {
+            update(&$0)
+            // `active` with no run is what nextRunnable takes first. Run now means now: a
+            // start time or a wait for room the owner set earlier no longer applies.
+            $0.state = .active
+            $0.startAfter = nil
+            $0.waitsForRoom = false
+        }
+        guard online, runs[id] == nil else { return }
+        if runs.count >= max(1, options.downloadsAtOnce()), let youngest = started.last(where: { $0 != id }) {
+            try await halt(youngest) { $0.state = .queued }
+        } else {
+            start()
+        }
+    }
+
+    /// Readies a download set to start later so the background session can fetch it with Ferry
+    /// closed: checks the link, makes its file at full size, and saves a checkpoint of empty
+    /// ranges, which is what a hand-off needs. Returns nil when it cannot be handed off: not
+    /// scheduled, or a server without ranges and a strong validator, since each chunk must be
+    /// refused rather than spliced if the file changes before the time.
+    public func prepareForLater(_ id: Int64) async throws -> Checkpoint? {
+        guard let record = try store.download(id), record.kind == .http, record.state == .queued,
+              let after = record.startAfter, after > Date(), let url = URL(string: record.url) else { return nil }
+        let file = partialFile(for: id)
+        if let saved = try store.checkpoint(for: id), FileManager.default.fileExists(atPath: file.path) { return saved }
+        let session = URLSession(configuration: options.configuration)
+        defer { session.finishTasksAndInvalidate() }
+        let probe = try await Probe.run(url, session: session)
+        guard probe.acceptsRanges, let length = probe.length, length > 0, Validator.ifRange(probe.validator) != nil,
+              let validator = probe.validator else { return nil }
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let fd = open(file.path, O_RDWR | O_CREAT | O_TRUNC, 0o644)
+        guard fd >= 0 else { throw DownloadError.io(errno: errno) }
+        defer { close(fd) }
+        guard ftruncate(fd, off_t(length)) == 0 else { throw DownloadError.io(errno: errno) }
+        // As many ranges as connections, as a fresh download splits it, so taking it back runs
+        // at full width.
+        let count = Int64(max(1, min(options.connections, 16)))
+        let step = (length + count - 1) / count
+        let ranges = stride(from: Int64(0), to: length, by: Int(step)).map {
+            Checkpoint.ByteRange(start: $0, end: min($0 + step, length), flushed: $0)
+        }
+        let checkpoint = Checkpoint(length: length, validator: validator, ranges: ranges)
+        try store.saveCheckpoint(checkpoint, for: id)
+        try store.update(id) {
+            $0.fileName = $0.fileName ?? probe.fileName
+            $0.totalBytes = length
+        }
+        return checkpoint
+    }
+
+    public var lentIDs: Set<Int64> { lent }
+
+    private func addActive(since began: Date, for id: Int64) {
+        do {
+            try store.addActiveSeconds(Date().timeIntervalSince(began), for: id)
+        } catch {
+            onEvent("active-seconds-failed id=\(id) \(error)")
+        }
+    }
+
+    /// Lends downloads to the background session; the engine will not start them.
+    public func lend(_ ids: Set<Int64>) { lent.formUnion(ids) }
+
+    /// Takes every lent download back, once the session's chunks for it are done or cancelled.
+    public func takeBack() {
+        lent.removeAll()
+        start()
+    }
+
+    /// The downloads running now, for a hand-off when the app loses time.
+    public var runningIDs: [Int64] { Array(runs.keys) }
+
+    private func fill() {
+        guard online, !stopping else { return }
+        let limit = max(1, options.downloadsAtOnce())
+        while runs.count < limit, let next = nextRunnable(), let id = next.id {
+            started.append(id)
+            runs[id] = Task { await self.run(next); self.ended(id) }
+        }
+        // Armed even while others run: armed only when idle, a retry wait or a start time
+        // passed unnoticed until the running download ended, hours later for a long one.
+        scheduleWake()
+        settleIfIdle()
+    }
+
+    private func ended(_ id: Int64) {
+        runs[id] = nil
+        started.removeAll { $0 == id }
+        fill()
+        settleIfIdle()
+    }
+
+    private func settleIfIdle() {
+        guard runs.isEmpty else { return }
+        let waiters = idleWaiters
+        idleWaiters = []
+        for waiter in waiters { waiter.resume() }
     }
 
     /// Whether the device has a route; while it has none the queue holds instead of failing.
@@ -168,20 +330,39 @@ public actor DownloadEngine {
             }
             start()
         } else {
+            // The cut-off download is still the one under way: run's catch keeps it active while
+            // `online` is false, so it stays under Downloading and nextRunnable resumes it first.
             await stop()
         }
     }
 
     private func scheduleWake() {
         wake?.cancel()
-        let waits = ((try? store.downloads()) ?? []).compactMap { $0.kind == .http && $0.state == .queued ? $0.retryAt : nil }
-        guard let next = waits.min() else { return }
-        let delay = max(0, next.timeIntervalSinceNow)
+        let now = Date()
+        let delay: TimeInterval
+        if let rows = queueRows() {
+            let waits = rows.flatMap { record -> [Date] in
+                guard record.kind == .http, record.state == .queued else { return [] }
+                return [record.retryAt, record.startAfter].compactMap { $0 }.filter { $0 > now }
+            }
+            guard let next = waits.min() else { return }
+            delay = max(0, next.timeIntervalSinceNow)
+        } else {
+            // Unread, the queue looked empty and nothing would wake it; look again shortly.
+            delay = Self.unreadRetry
+        }
         wake = Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled else { return }
             await self?.start()
         }
+    }
+
+    /// Which automatic retry this failure is. Counted only in a row without progress, as
+    /// `autoRetries` says: a large file on a flaky server that gained ground on every attempt
+    /// ran out of retries and failed for good.
+    static func retryNumber(previous: Int, progressed: Bool) -> Int {
+        progressed ? 1 : previous + 1
     }
 
     /// Failures that may pass on their own: no route, a refused or dropped connection, a
@@ -204,16 +385,46 @@ public actor DownloadEngine {
         return false
     }
 
+    /// Free space less what the running downloads, other than `id`, have still to write. Files
+    /// are sparse until written, so those bytes are already spoken for: two that each fit alone
+    /// both started, then ran the disk full partway.
+    private func freeSpace(besides id: Int64?) -> Int64? {
+        guard let volume = options.freeSpace(directory) else { return nil }
+        let others = Set(runs.keys).subtracting(id.map { [$0] } ?? [])
+        guard !others.isEmpty else { return volume }
+        let reserved = (queueRows() ?? []).filter { others.contains($0.id ?? -1) }
+            .reduce(Int64(0)) { $0 + max(0, ($1.totalBytes ?? 0) - $1.receivedBytes) }
+        return volume - reserved
+    }
+
+    static let unreadRetry: TimeInterval = 30
+
+    /// The unfinished rows for scheduling, or nil when the store cannot be read (suspended,
+    /// say). The failure is reported: read as an empty queue it stalled the queue silently.
+    private func queueRows() -> [DownloadRecord]? {
+        do {
+            return try store.unfinished()
+        } catch {
+            onEvent("queue-read-failed \(error)")
+            return nil
+        }
+    }
+
     private func nextRunnable() -> DownloadRecord? {
         // A download left `active` was interrupted by a kill or an expiry; it resumes first.
         let now = Date()
-        let all = ((try? store.downloads()) ?? []).filter { $0.retryAt.map { $0 <= now } ?? true }
+        // Only unfinished rows, through the state index: Finished can hold tens of thousands.
+        let busy = Set(runs.keys).union(halting).union(lent)
+        let free = freeSpace(besides: nil)
+        let all = (queueRows() ?? []).filter { record in
+            guard !busy.contains(record.id ?? -1), record.retryAt.map({ $0 <= now }) ?? true else { return false }
+            return record.startAllowed(now: now, freeSpace: free)
+        }
         return all.first { $0.kind == .http && $0.state == .active } ?? all.first { $0.kind == .http && $0.state == .queued }
     }
 
     private func run(_ record: DownloadRecord) async {
         guard let id = record.id, let url = URL(string: record.url) else { return }
-        runningID = id
         do {
             try store.update(id) {
                 $0.state = .active
@@ -224,12 +435,25 @@ public actor DownloadEngine {
             }
             try FileManager.default.createDirectory(at: partialFile(for: id).deletingLastPathComponent(), withIntermediateDirectories: true)
             var fileName = record.fileName
-            if fileName == nil {
+            // Probed until the size is known: a name chosen when adding skips only the naming.
+            if fileName == nil || record.totalBytes == nil {
                 let session = URLSession(configuration: options.configuration)
-                defer { session.finishTasksAndInvalidate() }
-                let probe = try await Probe.run(url, session: session)
-                fileName = probe.fileName
-                try store.update(id) { $0.fileName = probe.fileName; $0.totalBytes = probe.length }
+                probes[id] = session
+                defer {
+                    probes[id] = nil
+                    session.finishTasksAndInvalidate()
+                }
+                // A Pause that came while this run was being set up is honoured before asking.
+                if stopping || halting.contains(id) { throw CancellationError() }
+                let probe: ProbeResult
+                do {
+                    probe = try await Probe.run(url, session: session)
+                } catch where stopping || halting.contains(id) {
+                    throw CancellationError()
+                }
+                let name = fileName ?? probe.fileName
+                fileName = name
+                try store.update(id) { $0.fileName = name; $0.totalBytes = probe.length }
             }
             let store = self.store
             let onProgress = self.onProgress
@@ -237,11 +461,20 @@ public actor DownloadEngine {
             let total = try store.download(id)?.totalBytes
             // A file that cannot fit stops before any of it is fetched, not partway through with the
             // disk full. Waiting for room is Phase 3b's stored waitingForSpace state (PLAN.md).
-            if let total, let free = options.freeSpace(directory) {
+            if let total, let free = freeSpace(besides: id) {
                 let needed = total - ((try? store.checkpoint(for: id)).flatMap { $0 }.map { checkpoint in
                     checkpoint.ranges.reduce(Int64(0)) { $0 + ($1.flushed - $1.start) }
                 } ?? 0)
-                if needed > free { throw DownloadError.notEnoughSpace(needed: needed - free) }
+                if needed > free {
+                    // The owner chose to wait: it stays in Up next, and nextRunnable passes it over
+                    // until it fits, now that its size is known.
+                    if record.waitsForRoom {
+                        try store.update(id) { $0.state = .queued }
+                        onEvent("waiting-for-room id=\(id) needs=\(needed - free)")
+                        return
+                    }
+                    throw DownloadError.notEnoughSpace(needed: needed - free)
+                }
             }
             let download = SegmentedDownload(
                 url: url,
@@ -253,8 +486,14 @@ public actor DownloadEngine {
                 userAgent: options.userAgent,
                 retryBaseDelay: options.retryBaseDelay,
                 sha256: record.sha256,
+                rateLimit: rateLimit,
                 progress: { bytes in onProgress(Progress(downloadID: id, receivedBytes: bytes, totalBytes: total)) },
-                checking: { hashed in onProgress(Progress(downloadID: id, receivedBytes: total ?? hashed, totalBytes: total, checkedBytes: hashed)) },
+                checking: { hashed in
+                    // The run log times the check from these two notes.
+                    if hashed == 0 { onEvent("check-start id=\(id)") }
+                    if let total, hashed == total { onEvent("check-end id=\(id)") }
+                    onProgress(Progress(downloadID: id, receivedBytes: total ?? hashed, totalBytes: total, checkedBytes: hashed))
+                },
                 checkpoint: { checkpoint in
                     // The download goes on, but a resume would repeat everything since the last
                     // saved checkpoint, so the failure is reported rather than dropped.
@@ -265,28 +504,44 @@ public actor DownloadEngine {
                     }
                 }
             )
-            current = download
-            if stopping { download.cancel() }
-            let stats = try await download.run()
-            current = nil
-            let final = try moveToFinalName(partialFile(for: id), preferred: fileName ?? FileName.fallback)
+            transfers[id] = download
+            defer { transfers[id] = nil }
+            if stopping || halting.contains(id) { download.cancel() }
+            // Time fetching counts however the run ends, paused or finished; a lost sum only
+            // lowers the speed shown, so a failed write is noted, not thrown.
+            let began = Date()
+            let stats: DownloadStats
+            do {
+                stats = try await download.run()
+                addActive(since: began, for: id)
+            } catch {
+                addActive(since: began, for: id)
+                throw error
+            }
+            let placed = try place(partialFile(for: id), preferred: fileName ?? FileName.fallback)
             try store.replaceSegments([], for: id)
             try store.update(id) {
                 $0.state = .completed
-                $0.finishedAt = Date()
-                $0.fileName = final
+                let now = Date()
+                $0.finishedAt = now
+                $0.fileName = placed.name
+                $0.folder = placed.folder
+                $0.folderMissed = placed.missed
                 $0.receivedBytes = stats.bytes
                 $0.totalBytes = stats.bytes
                 $0.retryAt = nil
                 $0.autoRetries = 0
             }
-        } catch is CancellationError {
-            current = nil
-            try? store.update(id) { $0.state = .queued }
+        } catch where !online || error is CancellationError {
+            // Stopped, or cut off by the route going away, which can surface as a URL error
+            // rather than a cancellation: neither is the download's fault, so no retry is spent.
+            let state: DownloadRecord.State = online ? .queued : .active
+            try? store.update(id) { $0.state = state }
         } catch {
-            current = nil
             let delays = options.retryDelays
-            let tries = ((try? store.download(id))?.autoRetries ?? 0) + 1
+            let now = try? store.download(id)
+            let tries = Self.retryNumber(previous: now?.autoRetries ?? 0,
+                                         progressed: (now?.receivedBytes ?? 0) > record.receivedBytes)
             let waits = Self.mayPass(error) && tries <= delays.count
             do {
                 try store.update(id) {
@@ -307,20 +562,30 @@ public actor DownloadEngine {
         }
     }
 
-    /// Moves a finished file to `preferred`, or `preferred 2.ext`, `preferred 3.ext` and so on
-    /// when the name is taken, so a new download never overwrites an older one.
-    private func moveToFinalName(_ source: URL, preferred: String) throws -> String {
-        let stem = (preferred as NSString).deletingPathExtension
-        let ext = (preferred as NSString).pathExtension
-        var attempt = 1
-        while true {
-            let name = attempt == 1 ? preferred : "\(stem) \(attempt)" + (ext.isEmpty ? "" : ".\(ext)")
-            let target = directory.appending(path: name)
+    /// Moves a finished file into the owner's folder, or into `directory` when there is none or
+    /// it cannot take the file; a finished download is never lost to a missing folder.
+    private func place(_ source: URL, preferred: String) throws -> (name: String, folder: Data?, missed: Bool) {
+        try Self.place(source, preferred: preferred, target: options.saveTarget(), directory: directory, onEvent: onEvent)
+    }
+
+    /// The placing rule both engines share: a file or a torrent's folder goes to `target`, or to
+    /// `directory` when there is none or it cannot take it, under a numbered name on a clash.
+    public nonisolated static func place(_ source: URL, preferred: String, target: SaveTarget, directory: URL,
+                                         onEvent: (String) -> Void) throws -> (name: String, folder: Data?, missed: Bool) {
+        switch target {
+        case .ferry:
+            return (try FileName.move(source, preferred: preferred, into: directory), nil, false)
+        case .unavailable:
+            onEvent("save-folder-unavailable")
+            return (try FileName.move(source, preferred: preferred, into: directory), nil, true)
+        case let .folder(url, bookmark):
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             do {
-                try FileManager.default.moveItem(at: source, to: target)
-                return name
-            } catch CocoaError.fileWriteFileExists {
-                attempt += 1
+                return (try FileName.move(source, preferred: preferred, into: url), bookmark, false)
+            } catch {
+                onEvent("save-folder-failed \(error)")
+                return (try FileName.move(source, preferred: preferred, into: directory), nil, true)
             }
         }
     }

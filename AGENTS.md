@@ -6,6 +6,7 @@ A personal-use iOS download manager; never an App Store build, so on-device BitT
 ## Build
 
 ```bash
+scripts/build-libtorrent.sh   # once per clone: FerryKit/Vendor/FerryLT.xcframework, not committed
 cd FerryKit && swift build
 xcodebuild -project Ferry.xcodeproj -scheme Ferry -destination 'id=<udid>' -allowProvisioningUpdates build
 ```
@@ -18,8 +19,10 @@ Both need to run outside the agent sandbox:
 
 `scripts/check.sh` is the gate every change passes before it is committed, about 55 s: the engine tests, an unsigned iOS build of the app, `repo-standard check`, the docs shape rule, Markdown, a secret scan, zizmor and shellcheck; `--fast` skips the iOS build.
 It replaces macOS CI, which the owner turned down on cost; GitHub Actions runs only the dependency-advisory caller.
-`cd FerryKit && swift test` alone runs the engine and store tests, 78 tests in about 35 s.
-`scripts/uitest.sh [simulator]` runs the 19 UI tests against `scripts/test-server.py` in about 6 min (10 on a simulator booting cold), and exports each screen's screenshot; run it outside the sandbox.
+`cd FerryKit && swift test` alone runs the engine, store and torrent tests, 134 tests in about 75 s.
+`scripts/uitest.sh [simulator]` runs the 52 UI tests against `scripts/test-server.py` in about 30 min, and exports each screen's screenshot; run it outside the sandbox.
+On a simulator it grants Ferry Paste from Other Apps in the simulator's TCC store, and builds libtorrent first if a clone lacks it.
+`TEST_RUNNER_FERRY_TOUR=1` adds a screen tour in light and dark for design review (`UITests/FerryTourTests.swift`).
 Runs share one build cache, `$TMPDIR/ferry-uitest-derived` (`UITEST_DERIVED` overrides it); a run's own folder holds only its results and screenshots.
 Run it outside the agent sandbox: inside it, `NSFileCoordinator` fails with Cocoa error 512 and `aSecondProcessSeesWritesThroughTheSharedFile` fails, measured 2026-11-17.
 `FERRY_BENCH=1 swift test -c release --filter benchmark` adds a 1 GiB loopback benchmark.

@@ -1,50 +1,84 @@
 import FerryKit
+import FerryTorrent
 import SwiftUI
 
 /// Search over the Queue and Finished. Before typing, the filters sit as a list with live
 /// counts; a chosen filter becomes a token in the field.
 struct SearchView: View {
     let model: AppModel
-    @State private var text = ""
-    @State private var tokens: [FilterToken] = []
+    @Binding var text: String
+    @Binding var tokens: [FilterToken]
 
     var body: some View {
         SelectableList {
-            if text.isEmpty && tokens.isEmpty {
+            let offered = FilterToken.all.filter { (model.counts[$0.filter] ?? 0) > 0 }
+            // No heading over nothing: with no filter to offer, the screen is the field alone,
+            // or the empty state when there is nothing to search at all.
+            if text.isEmpty && tokens.isEmpty && !offered.isEmpty {
                 Section {
-                    ForEach(FilterToken.all.filter { (model.counts[$0.filter] ?? 0) > 0 }) { token in
+                    ForEach(offered) { token in
                         Button { tokens = [token] } label: {
-                            LabeledContent(token.title, value: "\(model.counts[token.filter] ?? 0)")
-                                .foregroundStyle(Palette.ink)
+                            // Harbour's compact filter rows: 15 points, the count in slate.
+                            HStack {
+                                Text(token.title).foregroundStyle(Palette.ink)
+                                Spacer()
+                                Text("\(model.counts[token.filter] ?? 0)").foregroundStyle(Palette.slate).monospacedDigit()
+                            }
+                            .font(.legible(.subheadline))
                         }
                         .frame(minHeight: 44)
+                        .accessibilityHint(token.hint)
+                        // Harbour's compact rows: the 44-point target is the row, with no inset around it.
+                        .listRowInsets(.vertical, 0)
                     }
                 } header: {
-                    Text("Show only").textCase(nil).font(.legible(.subheadline, weight: .semibold))
+                    // A whole word: "Show only" read as half a sentence above the rows (2026-11-19).
+                    Text("Filters").sectionHeading()
                 }
-            } else {
-                ForEach(groups, id: \.title) { group in
+                .card()
+            } else if !text.isEmpty || !tokens.isEmpty {
+                let found = groups
+                let count = found.reduce(0) { $0 + $1.rows.count }
+                ForEach(found, id: \.title) { group in
                     Section {
                         ForEach(group.rows) { DownloadRow(record: $0, model: model) }
                     } header: {
-                        Text(group.title).textCase(nil).font(.legible(.subheadline, weight: .semibold))
+                        // The count heads the first group, so the results start at the top.
+                        VStack(alignment: .leading, spacing: 14) {
+                            if group.title == found.first?.title {
+                                Text(count == 1 ? "1 result" : "\(count) results")
+                                    .font(.legible(.footnote))
+                                    .foregroundStyle(Palette.slate)
+                            }
+                            Text(group.title).font(.legible(.subheadline, weight: .semibold))
+                        }
+                        .textCase(nil)
                     }
+                    .card()
                 }
+                .environment(\.searchMatch, text.trimmingCharacters(in: .whitespaces))
             }
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .background(Palette.ground)
         .overlay {
-            if (!text.isEmpty || !tokens.isEmpty) && groups.isEmpty {
+            if model.queue.isEmpty && model.finished.isEmpty {
+                ContentUnavailableView("Nothing to search yet", systemImage: "magnifyingglass",
+                                       description: Text("Downloads can be found here by name or site."))
+            } else if (!text.isEmpty || !tokens.isEmpty) && groups.isEmpty {
                 ContentUnavailableView.search(text: text)
             }
         }
         .navigationTitle("Search")
-        // Pinned under the title: the tab-bar field does not appear with the side tab rail.
+        // The field sits under the title, always there, as every other search on the phone.
         .searchable(text: $text, tokens: $tokens, placement: .navigationBarDrawer(displayMode: .always), prompt: "Name or site") { token in
             Text(token.title)
         }
+        // Names and hosts are lower case far more often than not.
+        .textInputAutocapitalization(.never)
+        .autocorrectionDisabled()
+
     }
 
     private var results: [DownloadRecord] {
@@ -85,67 +119,268 @@ struct FilterToken: Identifiable, Hashable {
         case .torrents: "Torrents"
         }
     }
+    /// What choosing it does, said by VoiceOver after the row's name.
+    var hint: String {
+        switch filter {
+        case .downloading: "Shows only downloads under way."
+        case .paused: "Shows only paused downloads."
+        case .needsAttention: "Shows only downloads that need you."
+        case .seeding: "Shows only torrents being shared."
+        case .finishedToday: "Shows only what finished today."
+        case .torrents: "Shows only torrents."
+        }
+    }
     static let all = Store.Filter.allCases.map(FilterToken.init)
 }
 
 /// New download: paste or type a link, see what the server says, then download.
+/// Each copied link is offered once. A link Add filled in and the owner then left, or one
+/// Ferry copied itself, does not come back each time Add opens; Paste stays one tap away.
+/// iOS gives no time of copying, only a count that changes with each copy, so "until the next
+/// copy" is the rule, and it holds across relaunches (the count resets only on restart).
+enum Clipboard {
+    static let offeredKey = "clipboardOffered"
+
+    /// A copy not offered yet that holds a link: typed as one, or text that reads as a web
+    /// link, as Notes and Messages copy them. Neither check reads the contents, so no paste
+    /// prompt appears.
+    static func hasFreshLink() async -> Bool {
+        let board = UIPasteboard.general
+        guard board.changeCount != UserDefaults.standard.integer(forKey: offeredKey) else { return false }
+        if board.hasURLs { return true }
+        guard board.hasStrings else { return false }
+        // Refused when the owner denied pasting: nothing is offered, and the Paste key still works.
+        let found = (try? await board.detectedPatterns(for: [\.probableWebURL])) ?? []
+        return found.contains(\.probableWebURL)
+    }
+
+    /// The links in the copy, read once `hasFreshLink` said there are some; this read is the
+    /// one iOS may ask about.
+    static func links() -> String? {
+        let board = UIPasteboard.general
+        if let urls = board.urls, !urls.isEmpty { return urls.map(\.absoluteString).joined(separator: " ") }
+        guard let text = board.string else { return nil }
+        return links(in: text)
+    }
+
+    /// Web links and magnets in free text, so "see https://x.org/a.iso" yields only the link.
+    static func links(in text: String) -> String? {
+        var found: [String] = []
+        let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+        for match in detector?.matches(in: text, range: NSRange(text.startIndex..., in: text)) ?? [] {
+            if let url = match.url, ["http", "https", "magnet"].contains(url.scheme?.lowercased() ?? "") {
+                found.append(url.absoluteString)
+            }
+        }
+        for word in text.split(whereSeparator: \.isWhitespace) where word.lowercased().hasPrefix("magnet:?") {
+            if !found.contains(String(word)) { found.append(String(word)) }
+        }
+        return found.isEmpty ? nil : found.joined(separator: " ")
+    }
+
+    static func offered() {
+        UserDefaults.standard.set(UIPasteboard.general.changeCount, forKey: offeredKey)
+    }
+
+    /// Ferry's own copy is never offered back to it as a new download.
+    static func copy(_ url: URL) {
+        UIPasteboard.general.url = url
+        offered()
+    }
+}
+
 struct AddSheet: View {
     let model: AppModel
+    /// A link sent from another app, which takes the place of the clipboard.
+    var incoming: String?
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
     @State private var link = ""
     @State private var checksum = ""
     @State private var probe: ProbeState = .empty
+    /// The magnet made from a .torrent this link fetched; added in place of the link.
+    @State private var fromTorrentFile: String?
     @State private var probing: Task<Void, Never>?
 
     enum ProbeState: Equatable {
-        case empty, checking, ready(ProbeResult), notAFile, refused(String), torrent
+        case empty, checking, ready(ProbeResult), notAFile, refused(String)
+        /// A checked magnet link, or one made from a .torrent file: its name, when it carries
+        /// one, and its info hash.
+        case magnet(MagnetLink)
+        /// No connection to check the link with; it can still wait in the queue, as several
+        /// links pasted at once always could.
+        case offline
     }
+
+    @State private var showsChecksum = false
+    @FocusState private var checksumFocused: Bool
+    /// Harbour's floating sheet: half height over the queue, full height once the keyboard is
+    /// up; at half height the keyboard left the key over the last row (2026-11-19).
+    @State private var detent = PresentationDetent.medium
+    /// The name the file is saved as: the server's until the owner edits it.
+    @State private var saveAs = ""
+    @State private var start = StartChoice.now
+    /// The owner picked Start themselves, so a later size check does not change it.
+    @State private var startChosen = false
+    /// The same link already in the queue or finished, read once per link rather than per frame.
+    @State private var existing: DownloadRecord?
+    @State private var startTime = Date.now.addingTimeInterval(3600)
+
+    /// Harbour frame 50. Tonight is after 01:00, when a phone on its charger is idle; the copy
+    /// says "after", as iOS may start it a little later than the minute.
+    enum StartChoice: CaseIterable, Identifiable {
+        case now, tonight, room, later
+        var id: Self { self }
+        var title: String {
+            switch self {
+            case .now: "Now"
+            case .tonight: "Tonight, after \(Format.clock(Calendar.current.date(bySettingHour: 1, minute: 0, second: 0, of: .now) ?? .now))"
+            case .room: "When there is room"
+            case .later: "Choose a time…"
+            }
+        }
+    }
+
+    private var startAfter: Date? {
+        switch start {
+        case .tonight: Calendar.current.nextDate(after: .now, matching: DateComponents(hour: 1, minute: 0), matchingPolicy: .nextTime)
+        case .later: startTime
+        case .now, .room: nil
+        }
+    }
+
+    /// The file is larger than the room left, from the link check.
+    private var doesNotFit: Bool {
+        if case .ready(let result) = probe, let length = result.length, let free = model.freeSpace { return length > free }
+        return false
+    }
+
+    /// Every link in what was pasted, for a paste of several at once. Split on any space, line
+    /// break or comma; only http(s) and magnet count, the rest is the text around them.
+    private var links: [String] {
+        link.split(whereSeparator: { $0.isWhitespace || $0 == "," })
+            .map(String.init)
+            .filter { word in
+                guard let scheme = URL(string: word)?.scheme?.lowercased() else { return false }
+                return scheme == "http" || scheme == "https" || scheme == "magnet"
+            }
+    }
+
+    private var several: Bool { links.count > 1 }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("Link", text: $link, axis: .vertical)
-                        .font(.legible(.body))
+                    // One line, as Harbour draws it: the end of a link (its file name) is what tells
+                    // links apart, so the field keeps the end in view.
+                    TextField("Link", text: $link)
+                        .font(.legible(.subheadline))
                         .keyboardType(.URL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                        .lineLimit(1...3)
-                    PasteButton(payloadType: URL.self) { urls in
-                        if let url = urls.first { link = url.absoluteString }
+                        .truncationMode(.head)
+                        .listRowBackground(Palette.fill)
+                    if link.isEmpty {
+                        // Pastes without the system's paste prompt, so it stays while there is nothing in.
+                        PasteButton(payloadType: URL.self) { urls in
+                            if let url = urls.first { link = url.absoluteString }
+                        }
+                        .labelStyle(.titleAndIcon)
                     }
-                    .labelStyle(.titleAndIcon)
                 } footer: {
                     status
                 }
-                if case .ready(let result) = probe {
+                .card()
+                if several {
                     Section {
-                        LabeledContent("Save as", value: result.fileName)
+                        ForEach(Array(links.enumerated()), id: \.offset) { _, each in
+                            // The file's name leads in ink; the site is the quieter fact.
+                            LabeledContent {
+                                Text(URL(string: each)?.host() ?? "").foregroundStyle(Palette.slate)
+                            } label: {
+                                Text(URL(string: each)?.lastPathComponent.removingPercentEncoding ?? each).foregroundStyle(Palette.ink)
+                            }
+                        }
+                    } header: {
+                        Text("\(links.count) links").sectionHeading()
+                    } footer: {
+                        Text("Each is checked when its turn comes, and any that fails waits under Needs attention.")
+                    }
+                    .card()
+                } else if case .magnet(let magnet) = probe {
+                    Section {
+                        LabeledContent("Name", value: magnet.name.isEmpty ? "Known once it starts" : magnet.name)
+                        // Enough of the hash to tell two links apart; the whole one is in the link.
+                        LabeledContent("Info hash", value: String(magnet.infoHash.prefix(12)) + "…")
+                            .font(.legible(.body).monospacedDigit())
+                    }
+                    .card()
+                    if let existing { alreadyNote(existing) }
+                } else if case .ready(let result) = probe {
+                    Section {
+                        LabeledContent("Save as") {
+                            HStack(spacing: 6) {
+                                TextField("Name", text: $saveAs)
+                                    .multilineTextAlignment(.trailing)
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                                    .submitLabel(.done)
+                                // The one fact here the owner can change says so.
+                                Image(systemName: "pencil")
+                                    .font(.footnote.weight(.medium))
+                                    .foregroundStyle(Palette.slate)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                        .onAppear { if saveAs.isEmpty { saveAs = result.fileName } }
                         if let host = URL(string: link)?.host() { LabeledContent("From", value: host) }
                         LabeledContent("Size", value: result.length.map(Format.bytes) ?? "Unknown until it arrives")
-                        if let length = result.length, let free = freeSpace {
-                            LabeledContent("Free after download", value: free >= length ? Format.bytes(free - length) : "Not enough space")
+                        if let length = result.length, let free = model.freeSpace, free >= length {
+                            LabeledContent("Free after download", value: Format.bytes(free - length))
+                        }
+                        // One valid value is shown as fixed text (PLAN, Phase 3a): any other start
+                        // would fail at once for want of room.
+                        if doesNotFit {
+                            LabeledContent("Start", value: StartChoice.room.title)
+                        } else {
+                            ChoiceRow(title: "Start", selection: Binding(get: { start }, set: { start = $0; startChosen = true }),
+                                      choices: StartChoice.allCases, name: \.title)
+                        }
+                        if start == .later {
+                            DatePicker("Start at", selection: $startTime, in: Date.now..., displayedComponents: [.date, .hourAndMinute])
                         }
                     }
-                    if let existing {
-                        Section {
-                            // The check's own description is "Selected"; the line is represented by its words.
-                            let already = "You already have this, from \(existing.finishedAt.map(Format.clock) ?? "earlier")"
-                            Label(already, systemImage: "checkmark.circle.fill")
-                                .accessibilityRepresentation { Text(already) }
-                                .foregroundStyle(Palette.slate)
-                        }
-                    }
+                    .card()
+                    if let existing { alreadyNote(existing) }
                     Section {
-                        TextField("SHA-256 (optional)", text: $checksum)
-                            .font(.legible(.footnote).monospaced())
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
+                        // Folded until asked for: Harbour's sheet is the facts and the key, and most
+                        // links have no published checksum.
+                        if showsChecksum || !checksum.isEmpty {
+                            TextField("Checksum (SHA-256)", text: $checksum)
+                                .font(.legible(.footnote).monospaced())
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .focused($checksumFocused)
+                        } else {
+                            Button {
+                                showsChecksum = true
+                                checksumFocused = true
+                            } label: {
+                                Label("Add a checksum", systemImage: "checkmark.shield")
+                                    .font(.legible(.subheadline))
+                                    .foregroundStyle(Palette.slate)
+                            }
+                        }
                     } footer: {
-                        Text("Paste the checksum the site publishes, and Ferry checks the file against it.")
+                        if showsChecksum || !checksum.isEmpty {
+                            Text("Paste the checksum the site publishes, and Ferry checks the file against it.")
+                        }
                     }
+                    .card()
                 }
             }
+            .factList()
             .scrollContentBackground(.hidden)
             .background(Palette.ground)
             .navigationTitle("New download")
@@ -156,19 +391,51 @@ struct AddSheet: View {
                 }
             }
             .safeAreaInset(edge: .bottom) {
+                if probe == .notAFile, let page = URL(string: link.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                    // The check failed, so the key becomes what helps: the page, in the owner's browser.
+                    Button("Open in browser", systemImage: "safari") { openURL(page) }
+                        .buttonStyle(.primary)
+                        .padding(.horizontal, 20)
+                        .padding(.bottom, 8)
+                        .bottomBarBacking()
+                } else {
                 Button(action: download) {
-                    Text(downloadTitle).frame(maxWidth: .infinity)
+                    // The cost sits beside the verb, quieter, as Harbour's key: "Download  2.3 GB".
+                    Group {
+                        if several {
+                            Text("Download \(links.count)")
+                        } else if let cost = downloadCost {
+                            Text("\(verb)  \(Text(cost).fontWeight(.medium).foregroundStyle(Palette.onKey.opacity(0.62)))")
+                        } else {
+                            Text(verb)
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
                 }
+                .accessibilityLabel(several ? "Download \(links.count)" : downloadCost.map { "\(verb) \($0)" } ?? verb)
                 .buttonStyle(.primary)
                 .disabled(!canDownload)
                 .padding(.horizontal, 20)
                 .padding(.bottom, 8)
                 .bottomBarBacking()
+                }
             }
             .onChange(of: link) { _, new in check(new) }
-            .onAppear {
-                if link.isEmpty, UIPasteboard.general.hasURLs, let url = UIPasteboard.general.url { link = url.absoluteString }
+            // Frame 49: a file that does not fit is offered the wait, not a disabled key.
+            .onChange(of: doesNotFit) { _, tooBig in if tooBig { start = .room } else if !startChosen { start = .now } }
+            .onChange(of: incoming) { _, new in if let new { link = new } }
+            .task {
+                if let incoming {
+                    link = incoming
+                } else if link.isEmpty, await Clipboard.hasFreshLink(), let links = Clipboard.links() {
+                    link = links
+                }
+                Clipboard.offered()
             }
+        }
+        .presentationDetents([.medium, .large], selection: $detent)
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            detent = .large
         }
     }
 
@@ -176,39 +443,65 @@ struct AddSheet: View {
         switch probe {
         case .empty: EmptyView()
         case .checking: Label("Asking the server about this link…", systemImage: "ellipsis").foregroundStyle(Palette.slate)
+        case .ready(let result) where doesNotFit:
+            Label("Not enough space: needs \(result.length.map(Format.bytes) ?? ""), \(model.freeSpace.map(Format.bytes) ?? "") free",
+                  systemImage: "exclamationmark.triangle")
+                .foregroundStyle(Palette.fault)
         case .ready(let result):
-            Label(result.acceptsRanges ? "Link works · resumes after a drop" : "Link works · starts over if it drops", systemImage: "checkmark")
+            Label(result.acceptsRanges ? "Link works · resumes if the connection drops" : "Link works · starts over if the connection drops", systemImage: "checkmark")
                 .foregroundStyle(Palette.ok)
-        case .notAFile: Label("This link opens a web page, not a file.", systemImage: "exclamationmark.triangle").foregroundStyle(Palette.fault)
+        case .notAFile:
+            VStack(alignment: .leading, spacing: 4) {
+                Label("This link opens a web page, not a file.", systemImage: "exclamationmark.triangle").foregroundStyle(Palette.fault)
+                Text("Open it in your browser, find the download button, and copy that link instead.")
+                    .foregroundStyle(Palette.slate)
+            }
         case .refused(let why): Label(why, systemImage: "exclamationmark.triangle").foregroundStyle(Palette.fault)
-        case .torrent: Label("Torrents and magnet links arrive with the torrent engine.", systemImage: "info.circle").foregroundStyle(Palette.slate)
+        case .magnet:
+            Label(fromTorrentFile != nil ? "Torrent file · the files come from other people sharing it"
+                                         : "Magnet link · the files come from other people sharing it", systemImage: "checkmark")
+                .foregroundStyle(Palette.ok)
+        case .offline:
+            Label("No connection to check this link. Add it now and it downloads when you are back online.", systemImage: "wifi.slash")
+                .foregroundStyle(Palette.slate)
         }
     }
 
-    private var existing: DownloadRecord? {
-        model.finished.first { $0.url == link.trimmingCharacters(in: .whitespacesAndNewlines) }
-    }
-
-    private var freeSpace: Int64? {
-        try? URL.documentsDirectory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage
-    }
+    /// "Download" starts it; any other Start puts it in the queue to wait (frame 50).
+    private var verb: String { start == .now && probe != .offline ? "Download" : "Add to queue" }
 
     private var canDownload: Bool {
+        if several { return true }
         if case .ready = probe { return true }
-        return false
+        if case .magnet = probe { return true }
+        return probe == .offline
     }
 
-    private var downloadTitle: String {
-        if case .ready(let result) = probe, let length = result.length { return "Download \(Format.bytes(length))" }
-        return "Download"
+    private var downloadCost: String? {
+        if case .ready(let result) = probe, let length = result.length { return Format.bytes(length) }
+        return nil
     }
 
     private func check(_ text: String) {
         probing?.cancel()
+        fromTorrentFile = nil
+        existing = several ? nil : model.existing(link: text)
+        saveAs = ""
+        if several { probe = .empty; return }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: trimmed), let scheme = url.scheme?.lowercased() else { probe = .empty; return }
-        if scheme == "magnet" || url.pathExtension.lowercased() == "torrent" { probe = .torrent; return }
+        if scheme == "magnet" {
+            // Checked here, so a bad hash is refused in words before it reaches the queue.
+            do {
+                probe = .magnet(try TorrentSession.parse(magnet: trimmed))
+            } catch {
+                probe = .refused("This magnet link is not valid: \(error). Copy it again from where you found it.")
+            }
+            return
+        }
         guard scheme == "http" || scheme == "https", url.host() != nil else { probe = .empty; return }
+        // Asking with no connection only fails; the queue already knows how to wait for one.
+        if model.hold == .noConnection { probe = .offline; return }
         probe = .checking
         probing = Task {
             try? await Task.sleep(for: .milliseconds(350))
@@ -216,22 +509,85 @@ struct AddSheet: View {
             let session = URLSession(configuration: .ephemeral)
             defer { session.finishTasksAndInvalidate() }
             do {
+                // A .torrent is fetched and opened here, so the sheet shows what it holds.
+                if url.pathExtension.lowercased() == "torrent" {
+                    try await openTorrentFile(url, session: session)
+                    return
+                }
                 let result = try await Probe.run(url, session: session)
                 guard !Task.isCancelled else { return }
-                probe = result.fileName.lowercased().hasSuffix(".html") || result.fileName.lowercased().hasSuffix(".htm") ? .notAFile : .ready(result)
+                if result.isTorrent {
+                    try await openTorrentFile(url, session: session)
+                    return
+                }
+                probe = result.isWebPage ? .notAFile : .ready(result)
+            } catch let error as URLError where [.notConnectedToInternet, .dataNotAllowed, .internationalRoamingOff].contains(error.code) {
+                guard !Task.isCancelled else { return }
+                probe = .offline
             } catch {
                 guard !Task.isCancelled else { return }
-                probe = .refused(Fault(String(describing: error)).headline)
+                probe = .refused(Fault.linkCheck(error))
             }
         }
     }
 
+    /// Checked against the whole store: only loaded Finished pages were, so a link in Up next or
+    /// finished long ago was queued twice without a word. A torrent matches by its info hash.
+    private func alreadyNote(_ existing: DownloadRecord) -> some View {
+        Section {
+            // The check's own description is "Selected"; the line is represented by its words.
+            let already = existing.state == .completed
+                ? "You already downloaded this, \(existing.finishedAt.map { Format.day($0) } ?? "earlier")"
+                : "This link is already in your queue"
+            Label(already, systemImage: existing.state == .completed ? "checkmark.circle.fill" : "arrow.down.circle")
+                .accessibilityRepresentation { Text(already) }
+                .foregroundStyle(Palette.slate)
+        }
+        .card()
+    }
+
+    /// Fetches a .torrent, capped at TorrentFiles.maxBytes, and opens it as a magnet.
+    private func openTorrentFile(_ url: URL, session: URLSession) async throws {
+        let (data, response) = try await session.data(from: url)
+        guard !Task.isCancelled else { return }
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            throw DownloadError.httpStatus(http.statusCode)
+        }
+        guard data.count <= TorrentFiles.maxBytes else {
+            probe = .refused("That .torrent file is over 10 MB, larger than any real one.")
+            return
+        }
+        let file = URL.temporaryDirectory.appending(path: "\(UUID().uuidString).torrent")
+        try data.write(to: file)
+        // Best effort: a leftover in the temporary folder is cleared by the system.
+        defer { try? FileManager.default.removeItem(at: file) }
+        guard let magnet = model.admitTorrent(file) else {
+            probe = .refused("This link is not a .torrent file Ferry can read.")
+            model.notice = nil
+            return
+        }
+        fromTorrentFile = magnet
+        existing = model.existing(link: magnet)
+        probe = (try? TorrentSession.parse(magnet: magnet)).map { .magnet($0) } ?? .refused("This link is not a .torrent file Ferry can read.")
+    }
+
     private func download() {
+        if several {
+            let refused = model.addAll(links)
+            if refused.isEmpty {
+                dismiss()
+            } else if refused.count == links.count {
+                probe = .refused("Ferry could not add these links. Check that each starts with http or https.")
+            } else {
+                probe = .refused("Ferry could not add \(refused.count) of \(links.count) links. The others are in the queue.")
+            }
+            return
+        }
         do {
-            try model.add(link, sha256: checksum)
+            try model.add(fromTorrentFile ?? link, sha256: checksum, fileName: saveAs, startAfter: startAfter, waitsForRoom: start == .room)
             dismiss()
         } catch StoreError.invalidChecksum {
-            probe = .refused("A SHA-256 is 64 letters and digits; check the one you pasted.")
+            probe = .refused("A checksum is 64 letters and numbers. Check the one you pasted.")
         } catch {
             probe = .refused("Ferry could not add this link. \(error.localizedDescription)")
         }
@@ -239,30 +595,117 @@ struct AddSheet: View {
 }
 
 /// Only settings whose feature exists appear; each later phase adds its own.
+/// A row whose value is chosen from a menu, the same height and type as every other fact row:
+/// the system menu picker set its value larger and padded its row taller (design review,
+/// 2026-11-19). VoiceOver reads the name and the choice together.
+struct ChoiceRow<Value: Hashable>: View {
+    let title: String
+    @Binding var selection: Value
+    let choices: [Value]
+    let name: (Value) -> String
+
+    var body: some View {
+        // The whole row opens the menu, as a system picker's does: with only the value as the
+        // menu's button, a tap on the row's middle did nothing (2026-11-19).
+        Menu {
+            ForEach(choices, id: \.self) { choice in
+                Button {
+                    selection = choice
+                } label: {
+                    if choice == selection {
+                        Label(name(choice), systemImage: "checkmark")
+                    } else {
+                        Text(name(choice))
+                    }
+                }
+            }
+        } label: {
+            LabeledContent(title) {
+                Label(name(selection), systemImage: "chevron.up.chevron.down")
+                    .labelStyle(TrailingIcon())
+                    .foregroundStyle(Palette.ink)
+            }
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .font(.legible(.subheadline))
+        .accessibilityLabel("\(title), \(name(selection))")
+    }
+}
+
 struct SettingsSheet: View {
     let model: AppModel
     @Environment(\.dismiss) private var dismiss
     @AppStorage("removeChoice") private var removeChoice = RemoveChoice.ask
+    @AppStorage(DownloadsAtOnce.key) private var atOnce = DownloadsAtOnce.standard
+    @AppStorage(SpeedLimit.key) private var speedLimit = 0
+    @AppStorage(QueueRules.cellularKey) private var useCellular = true
+    @AppStorage(QueueRules.lowPowerKey) private var pauseInLowPower = false
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("Storage") {
-                    LabeledContent("Ferry", value: Format.bytes(model.finished.reduce(0) { $0 + ($1.totalBytes ?? 0) }))
-                    if let free = try? URL.documentsDirectory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage {
-                        LabeledContent("Free", value: Format.bytes(free))
-                    }
-                }
-                Section("Removing") {
-                    Picker("When you remove a download", selection: $removeChoice) {
-                        ForEach(RemoveChoice.allCases) { Text($0.title).tag($0) }
-                    }
-                    .pickerStyle(.menu)
-                }
                 Section {
-                    NavigationLink("About Ferry") { AboutView() }
+                    StorageBar()
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                } header: {
+                    Text("Storage").sectionHeading()
                 }
+                // Harbour frame 07: every group under a heading, at most one short note each.
+                // Three notes in a row, one per control, read as one block with the next heading
+                // (owner, 2026-11-19).
+                Section {
+                    SaveFolderRow()
+                    Stepper(value: $atOnce, in: DownloadsAtOnce.range) {
+                        LabeledContent("Downloads at once") {
+                            Text("\(atOnce)").monospacedDigit().foregroundStyle(Palette.ink)
+                        }
+                    }
+                    .onChange(of: atOnce) { model.downloadsAtOnceChanged() }
+                    .font(.legible(.subheadline))
+                    ChoiceRow(title: "Speed limit", selection: $speedLimit, choices: SpeedLimit.choices, name: SpeedLimit.title)
+                } header: {
+                    Text("Downloads").sectionHeading()
+                } footer: {
+                    Text("The rest wait in Up next. All of them share the speed limit.")
+                }
+                .card()
+                Section {
+                    Group {
+                        Toggle("Use cellular data", isOn: $useCellular)
+                            .onChange(of: useCellular) { model.queueRulesChanged() }
+                        Toggle("Wait in Low Power Mode", isOn: $pauseInLowPower)
+                            .onChange(of: pauseInLowPower) { model.queueRulesChanged() }
+                    }
+                    .font(.legible(.subheadline))
+                    .tint(Palette.ok)
+                } header: {
+                    Text("Network and battery").sectionHeading()
+                } footer: {
+                    Text("Downloads waiting for Wi-Fi or for Low Power Mode to end carry on by themselves.")
+                }
+                .card()
+                Section {
+                    ChoiceRow(title: "When you remove a download", selection: $removeChoice, choices: RemoveChoice.allCases, name: \.title)
+                } header: {
+                    Text("Removing").sectionHeading()
+                }
+                .card()
+                Section {
+                    let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+                    NavigationLink { AboutView() } label: {
+                        LabeledContent("About Ferry", value: version)
+                    }
+                    .accessibilityLabel("About Ferry")
+                    .accessibilityValue(version)
+                }
+                .card()
             }
+            .factList()
+            // Room between a group's note and the next heading, so each group reads on its own.
+            .listSectionSpacing(28)
             .scrollContentBackground(.hidden)
             .background(Palette.ground)
             .navigationTitle("Settings")
@@ -277,6 +720,19 @@ struct SettingsSheet: View {
 }
 
 struct AboutView: View {
+    /// GRDB's LICENSE, word for word from the pinned 7.12.0 checkout: MIT asks for the whole notice
+    /// in every copy. Copy it again when the pin moves.
+    private static let grdbLicence = """
+        Copyright (C) 2015-2025 Gwendal Roué
+
+        Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+        The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+        THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+        """
+
+    @State private var showsLicences = false
     private var version: String {
         let info = Bundle.main.infoDictionary
         return "Version \(info?["CFBundleShortVersionString"] as? String ?? "?") (\(info?["CFBundleVersion"] as? String ?? "?"))"
@@ -286,7 +742,7 @@ struct AboutView: View {
         Form {
             Section {
                 VStack(spacing: 8) {
-                    Text("ferry").font(.system(size: 44, weight: .bold, design: .rounded)).foregroundStyle(Palette.ink)
+                    Lockup().frame(height: 44)
                     Text(version).font(.legible(.footnote)).foregroundStyle(Palette.slate)
                     Text("Files come straight to your \(UIDevice.current.localizedModel).\nNo account, no tracking.")
                         .font(.legible(.subheadline))
@@ -298,24 +754,44 @@ struct AboutView: View {
                 .listRowBackground(Color.clear)
             }
             Section {
-                NavigationLink("Open-source licences") { LicencesView() }
+                // One short notice: it opens in place rather than on a page of its own. A plain
+                // button, because DisclosureGroup's chevron is a second control Voice Control
+                // cannot name (iOS 27.2, measured 2026-11-18).
+                Button {
+                    showsLicences.toggle()
+                } label: {
+                    HStack {
+                        Text("Open-source licences").font(.legible(.subheadline)).foregroundStyle(Palette.ink)
+                        Spacer()
+                        Image(systemName: "chevron.down")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(Palette.slate)
+                            .rotationEffect(.degrees(showsLicences ? 180 : 0))
+                            .accessibilityHidden(true)
+                    }
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityValue(showsLicences ? "Shown" : "Hidden")
+                if showsLicences {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("GRDB.swift").font(.legible(.subheadline, weight: .medium)).foregroundStyle(Palette.ink)
+                        Text(Self.grdbLicence)
+                            .font(.legible(.footnote))
+                            .foregroundStyle(Palette.slate)
+                    }
+                    .padding(.vertical, 4)
+                }
             }
+            .card()
         }
+        .factList()
+        .motion(Motion.state, value: showsLicences)
         .scrollContentBackground(.hidden)
         .background(Palette.ground)
         .navigationTitle("About")
         .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
-struct LicencesView: View {
-    var body: some View {
-        List {
-            Section("GRDB.swift") {
-                Text("Copyright (C) 2015-2025 Gwendal Roué. Released under the MIT License.").font(.legible(.footnote))
-            }
-        }
-        .navigationTitle("Licences")
     }
 }
 
@@ -325,20 +801,134 @@ struct UndoBar: View {
 
     var body: some View {
         if let pending = model.pendingRemoval {
+            // Harbour's ink pill: the one dark object on the screen, so the way back is easy to find.
             HStack {
                 Text(pending.title).lineLimit(1).truncationMode(.middle)
+                    .foregroundStyle(Palette.onKey)
                 Spacer()
                 Button("Undo") { model.undoRemoval() }
                     .fontWeight(.semibold)
+                    .foregroundStyle(Palette.onKey)
                     .frame(minWidth: 44, minHeight: 44)
             }
             .font(.legible(.subheadline))
             .padding(.leading, 18)
             .padding(.trailing, 8)
             .frame(minHeight: 52)
-            .glassEffect(.regular, in: .capsule)
+            .background(Capsule().fill(Palette.key))
             .padding(.horizontal, 16)
             .transition(.move(edge: .bottom).combined(with: .opacity))
         }
+    }
+}
+
+/// Harbour's storage bar: what Ferry holds, everything else on the device, and what is free,
+/// measured on disk rather than added up from the list, so kept and partial files count.
+/// Tapping Ferry opens its folder in Files.
+/// What Settings says about room: free space leads, since it decides whether a download fits;
+/// Ferry's own size follows and opens its folder. One slim line shows how full the device is,
+/// with Ferry's share at its start. It replaced a copy of iPhone Storage's segmented bar, whose
+/// largest part was everything else on the device (owner, 2026-11-19).
+struct StorageBar: View {
+    private struct Usage { var ferry: Int64; var total: Int64; var free: Int64 }
+    @State private var usage: Usage?
+    @State private var showsFolder = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(usage.map { Format.bytes($0.free) } ?? "–")
+                        .font(.legible(.title2, weight: .semibold))
+                        .foregroundStyle(Palette.ink)
+                    Text("free on this \(UIDevice.current.localizedModel)")
+                        .font(.legible(.footnote))
+                        .foregroundStyle(Palette.slate)
+                }
+                .accessibilityElement(children: .combine)
+                Spacer()
+                Button { showsFolder = true } label: {
+                    VStack(alignment: .trailing, spacing: 2) {
+                        Text(usage.map { Format.bytes($0.ferry) } ?? "–")
+                            .font(.legible(.title2, weight: .semibold))
+                            .foregroundStyle(Palette.ink)
+                        Label("in Ferry", systemImage: "folder")
+                            .labelStyle(TrailingIcon())
+                            .font(.legible(.footnote))
+                            .foregroundStyle(Palette.slate)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(usage.map { "Ferry uses \(Format.bytes($0.ferry))" } ?? "Measuring")
+                .accessibilityHint("Shows Ferry's folder")
+            }
+            .monospacedDigit()
+            GeometryReader { proxy in
+                let u = usage ?? Usage(ferry: 0, total: 1, free: 1)
+                let total = Double(max(1, u.total))
+                let used = proxy.size.width * Double(max(0, u.total - u.free)) / total
+                let ferry = min(used, max(4, proxy.size.width * Double(u.ferry) / total))
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Palette.fill)
+                    Capsule().fill(Palette.mist).frame(width: used)
+                    Capsule().fill(Palette.signal).frame(width: ferry)
+                }
+            }
+            .frame(height: 4)
+            .accessibilityHidden(true)
+            // Harbour frame 07's key: the bar alone did not say what its fill measured (design
+            // review, 2026-11-19). The figures are above it, so the key names only the parts.
+            HStack(spacing: 14) {
+                key("Ferry", Palette.signal)
+                key("Everything else", Palette.mist)
+                key("Free", Palette.fill)
+            }
+            .font(.legible(.caption1))
+            .foregroundStyle(Palette.slate)
+            .accessibilityHidden(true)
+        }
+        .padding(.top, 4)
+        // The list clips each section to its rounded corner even with a clear card; the key's
+        // first dot sat in that corner and lost its left edge (2026-11-19).
+        .padding(.bottom, 14)
+        .task { usage = await Self.measure() }
+        .ferryFolder(isPresented: $showsFolder)
+    }
+
+    private func key(_ name: String, _ color: Color) -> some View {
+        HStack(spacing: 5) {
+            Circle().fill(color).frame(width: 8, height: 8)
+                .overlay {
+                    // Free is the track's own colour, so it needs an edge to be seen.
+                    if color == Palette.fill { Circle().strokeBorder(Palette.rule, lineWidth: 1) }
+                }
+            Text(name)
+        }
+    }
+
+    private nonisolated static func folderSize(_ folder: URL, keys: Set<URLResourceKey>) -> Int64 {
+        guard let walk = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: Array(keys)) else { return 0 }
+        var bytes: Int64 = 0
+        while let file = walk.nextObject() as? URL {
+            guard let values = try? file.resourceValues(forKeys: keys), values.isRegularFile == true else { continue }
+            bytes += Int64(values.totalFileAllocatedSize ?? 0)
+        }
+        return bytes
+    }
+
+    private static func measure() async -> Usage {
+        let folders = [URL.documentsDirectory, BackgroundRunner.partials]
+        return await Task.detached(priority: .userInitiated) {
+            var ferry: Int64 = 0
+            let keys: Set<URLResourceKey> = [.totalFileAllocatedSizeKey, .isRegularFileKey]
+            for folder in folders {
+                ferry += folderSize(folder, keys: keys)
+            }
+            let volume = try? URL.documentsDirectory.resourceValues(forKeys: [.volumeTotalCapacityKey, .volumeAvailableCapacityForImportantUsageKey])
+            let total = Int64(volume?.volumeTotalCapacity ?? 0)
+            let free = volume?.volumeAvailableCapacityForImportantUsage ?? 0
+            return Usage(ferry: ferry, total: total, free: free)
+        }.value
     }
 }

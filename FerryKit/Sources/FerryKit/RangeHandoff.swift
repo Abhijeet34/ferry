@@ -26,6 +26,13 @@ public final class RangeHandoff: NSObject, URLSessionDownloadDelegate, @unchecke
     private var idleWaiters: [CheckedContinuation<Void, Never>] = []
     private var eventsCompletion: (@Sendable () -> Void)?
     private let onEvent: @Sendable (String) -> Void
+    /// Wraps each delivery's store writes. The app keeps the process awake and the store
+    /// resumed through it: a chunk that lands while Ferry still runs in the background was
+    /// refused by the suspended store and its bytes lost (simulator, 2026-11-30).
+    private let delivering: @Sendable (() -> Void) -> Void
+    /// Per download, the end of the time already counted: chunks run side by side, and their
+    /// overlap is counted once. Touched only on the delegate queue.
+    private var countedUntil: [Int64: Date] = [:]
 
     /// - Parameter configuration: `.background(withIdentifier: RangeHandoff.identifier)` in the
     ///   app; tests pass a foreground configuration, since the delegate path is the same.
@@ -34,9 +41,11 @@ public final class RangeHandoff: NSObject, URLSessionDownloadDelegate, @unchecke
         configuration: URLSessionConfiguration = .background(withIdentifier: RangeHandoff.identifier),
         partialFile: @escaping @Sendable (Int64) -> URL,
         chunkSize: Int64 = 16 << 20,
-        onEvent: @escaping @Sendable (String) -> Void = { _ in }
+        onEvent: @escaping @Sendable (String) -> Void = { _ in },
+        delivering: @escaping @Sendable (() -> Void) -> Void = { $0() }
     ) {
         self.chunkSize = chunkSize
+        self.delivering = delivering
         self.store = store
         self.partialFile = partialFile
         self.onEvent = onEvent
@@ -48,11 +57,15 @@ public final class RangeHandoff: NSObject, URLSessionDownloadDelegate, @unchecke
     }
 
     /// Hands the download's unfinished ranges to the session in chunks; returns how many.
-    /// Only a ranged download with a validator can be handed off, because each chunk must be
-    /// refused rather than spliced if the file changed.
+    /// Only a ranged download with a strong validator can be handed off, because each chunk must
+    /// be refused rather than spliced if the file changed, and only a strong one can go in
+    /// If-Range; a weak-ETag download stays with the engine, which checks every reply's ETag.
     @discardableResult
-    public func handOff(downloadID: Int64, url: URL, userAgent: String? = nil) throws -> Int {
-        guard let checkpoint = try store.checkpoint(for: downloadID) else { return 0 }
+    /// `earliestBegin` holds every chunk until then, for a download set to start later;
+    /// `cellular` false keeps them to Wi-Fi, as the owner's setting asks.
+    public func handOff(downloadID: Int64, url: URL, userAgent: String? = nil, earliestBegin: Date? = nil, cellular: Bool = true) throws -> Int {
+        guard let checkpoint = try store.checkpoint(for: downloadID),
+              let validator = Validator.ifRange(checkpoint.validator) else { return 0 }
         var count = 0
         for range in checkpoint.ranges where range.flushed < range.end {
             var offset = range.flushed
@@ -60,16 +73,19 @@ public final class RangeHandoff: NSObject, URLSessionDownloadDelegate, @unchecke
                 let end = min(offset + chunkSize, range.end)
                 var request = URLRequest(url: url)
                 request.setValue("bytes=\(offset)-\(end - 1)", forHTTPHeaderField: "Range")
-                request.setValue(checkpoint.validator, forHTTPHeaderField: "If-Range")
+                request.setValue(validator, forHTTPHeaderField: "If-Range")
                 if let userAgent { request.setValue(userAgent, forHTTPHeaderField: "User-Agent") }
+                request.allowsCellularAccess = cellular
                 let task = session.downloadTask(with: request)
+                if let earliestBegin { task.earliestBeginDate = earliestBegin }
                 task.taskDescription = Chunk(downloadID: downloadID, start: offset, end: end).description
                 task.resume()
                 offset = end
                 count += 1
             }
         }
-        onEvent("handoff id=\(downloadID) chunks=\(count) remaining=\(checkpoint.length - checkpoint.receivedBytes)")
+        onEvent("handoff id=\(downloadID) chunks=\(count) remaining=\(checkpoint.length - checkpoint.receivedBytes)"
+            + (earliestBegin.map { " after=\($0.formatted(.iso8601))" } ?? ""))
         return count
     }
 
@@ -84,6 +100,11 @@ public final class RangeHandoff: NSObject, URLSessionDownloadDelegate, @unchecke
         unstarted.forEach { $0.cancel() }
         onEvent("handoff-kept \(tasks.count - unstarted.count) cancelled-unstarted \(unstarted.count)")
         return tasks.count - unstarted.count
+    }
+
+    /// Each chunk's start time, for tests: iOS honours it only on a background session.
+    func beginDates() async -> [Date?] {
+        await session.allTasks.map(\.earliestBeginDate)
     }
 
     /// Cancels every chunk still in flight; finished chunks are already in the store.
@@ -158,12 +179,14 @@ public final class RangeHandoff: NSObject, URLSessionDownloadDelegate, @unchecke
             onEvent("handoff-refused \(chunk) status=\(http?.statusCode ?? -1)")
             return
         }
-        do {
-            try Self.write(location, into: partialFile(chunk.downloadID), at: chunk.start, length: chunk.end - chunk.start)
-            try store.markOnDisk(chunk.start, chunk.end, for: chunk.downloadID)
-            onEvent("handoff-chunk \(chunk)")
-        } catch {
-            onEvent("handoff-write-failed \(chunk) \(error)")
+        delivering {
+            do {
+                try Self.write(location, into: partialFile(chunk.downloadID), at: chunk.start, length: chunk.end - chunk.start)
+                try store.markOnDisk(chunk.start, chunk.end, for: chunk.downloadID)
+                onEvent("handoff-chunk \(chunk)")
+            } catch {
+                onEvent("handoff-write-failed \(chunk) \(error)")
+            }
         }
     }
 
@@ -172,6 +195,24 @@ public final class RangeHandoff: NSObject, URLSessionDownloadDelegate, @unchecke
             onEvent("handoff-error \(task.taskDescription ?? "?") \(error.localizedDescription)")
         }
         resumeWaitersIfIdle()
+    }
+
+    /// Time this chunk spent fetching, from its first request to its last byte, so a chunk held
+    /// for its start time does not count the wait.
+    public func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+        guard let chunk = task.taskDescription.flatMap(Chunk.init),
+              let start = metrics.transactionMetrics.compactMap(\.fetchStartDate).min(),
+              let end = metrics.transactionMetrics.compactMap(\.responseEndDate).max(), end > start else { return }
+        let from = max(start, countedUntil[chunk.downloadID] ?? start)
+        countedUntil[chunk.downloadID] = max(end, countedUntil[chunk.downloadID] ?? end)
+        guard end > from else { return }
+        delivering {
+            do {
+                try store.addActiveSeconds(end.timeIntervalSince(from), for: chunk.downloadID)
+            } catch {
+                onEvent("handoff-active-failed \(chunk) \(error)")
+            }
+        }
     }
 
     public func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
@@ -190,7 +231,9 @@ public final class RangeHandoff: NSObject, URLSessionDownloadDelegate, @unchecke
         guard fd >= 0 else { throw DownloadError.io(errno: errno) }
         defer { close(fd) }
         var position = offset
-        while let data = try input.read(upToCount: 1 << 20), !data.isEmpty {
+        // One pool per chunk, so a large chunk is never held in memory whole (see SegmentedDownload.sha256).
+        while try autoreleasepool(invoking: {
+            guard let data = try input.read(upToCount: 1 << 20), !data.isEmpty else { return false }
             try data.withUnsafeBytes { raw in
                 var pointer = raw.baseAddress!
                 var left = raw.count
@@ -205,7 +248,8 @@ public final class RangeHandoff: NSObject, URLSessionDownloadDelegate, @unchecke
                     pointer = pointer.advanced(by: written)
                 }
             }
-        }
+            return true
+        }) {}
         guard position - offset == length else { throw DownloadError.shortRead(segmentStart: offset) }
         guard fsync(fd) == 0 else { throw DownloadError.io(errno: errno) }
     }
