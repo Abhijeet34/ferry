@@ -544,7 +544,8 @@ public actor DownloadEngine {
         let ext = (preferred as NSString).pathExtension
         var attempt = 1
         while true {
-            let name = attempt == 1 ? preferred : "\(stem) \(attempt)" + (ext.isEmpty ? "" : ".\(ext)")
+            // Shortened to fit: a 255-byte name plus " 2" was refused as too long, not as taken.
+            let name = attempt == 1 ? preferred : FileName.fitted(stem: stem, number: attempt, ext: ext)
             let target = folder.appending(path: name)
             do {
                 try FileManager.default.moveItem(at: source, to: target)

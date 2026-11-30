@@ -208,6 +208,23 @@ struct EngineTests {
         #expect(try store.downloads().allSatisfy { $0.state == .completed }, "the second never started once there was room")
     }
 
+    @Test func aLongNameTakenTwiceIsNumberedWithinTheLimit() async throws {
+        let dir = try Fixtures.tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let served = try await serve(size: 1024, in: dir)
+        defer { served.server.stop() }
+        let store = try Store.inMemory()
+        let name = String(repeating: "a", count: 251) + ".bin"
+        for _ in 0..<2 { _ = try store.add(url: served.url.absoluteString, fileName: name) }
+        let engine = try engine(store, in: dir)
+        await engine.start()
+        await engine.idle()
+        let records = try store.downloads()
+        #expect(records.allSatisfy { $0.state == .completed }, "the second copy failed to save")
+        #expect(Set(records.compactMap(\.fileName)).count == 2)
+        #expect(records.allSatisfy { ($0.fileName?.utf8.count ?? 0) <= 255 })
+    }
+
     /// Runs the queue and returns its average rate in bytes a second.
     private func rate(of engine: DownloadEngine, bytes: Int) async -> Double {
         let clock = ContinuousClock()

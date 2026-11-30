@@ -44,6 +44,14 @@ public enum FileName {
         return truncated(name)
     }
 
+    /// "stem 2.ext", with the stem shortened so the whole name stays within the limit.
+    static func fitted(stem: String, number: Int, ext: String) -> String {
+        let suffix = " \(number)" + (ext.isEmpty ? "" : ".\(ext)")
+        var stem = stem
+        while !stem.isEmpty, stem.utf8.count + suffix.utf8.count > maxBytes { stem.removeLast() }
+        return stem + suffix
+    }
+
     private static func truncated(_ name: String) -> String {
         guard name.utf8.count > maxBytes else { return name }
         let ext = (name as NSString).pathExtension
