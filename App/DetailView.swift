@@ -317,10 +317,8 @@ struct FinishedHistory: View {
     @State private var months: [(month: Date, count: Int, bytes: Int64)] = []
     @State private var selecting = false
     @State private var picks: Set<Int64?> = []
-    @State private var confirmingRemove = false
     /// The month bar's bottom edge on screen; a row above it is drawn but covered.
     @State private var barBottom: CGFloat = 0
-    @AppStorage("removeChoice") private var removeChoice = RemoveChoice.ask
 
     /// The loaded rows in this fold; rows load newest first, so newer ones are paged past.
     private var rows: [DownloadRecord] {
@@ -330,7 +328,6 @@ struct FinishedHistory: View {
     var body: some View {
         ScrollViewReader { proxy in
             list
-                .environment(\.downloadPicks, selecting ? $picks : nil)
                 .safeAreaInset(edge: .top, spacing: 0) {
                     if months.count > 1, let month = shownMonth ?? rows.first.flatMap(Self.month) {
                         monthMenu(current: month, proxy: proxy)
@@ -345,79 +342,9 @@ struct FinishedHistory: View {
             // Newer rows come first in the pages, so read on until this fold's rows arrive.
             if rows.isEmpty, !model.finishedComplete { model.loadMoreFinished() }
         }
-        .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                if selecting {
-                    let all = Set(rows.map(\.id))
-                    Button(picks == all ? "Deselect all" : "Select all") { picks = picks == all ? [] : all }
-                }
-            }
-            if !rows.isEmpty {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(selecting ? "Done" : "Select") {
-                        selecting.toggle()
-                        picks = []
-                    }
-                }
-            }
-        }
+        .finishedSelection(rows: rows, model: model, selecting: $selecting, picks: $picks)
         // A pushed list keeps the tabs out of the way, as Show all does; Select's bar takes the edge.
         .toolbar(.hidden, for: .tabBar)
-        .navigationBarBackButtonHidden(selecting)
-        .safeAreaInset(edge: .bottom) {
-            if selecting { selectionBar }
-        }
-        .confirmSheet(
-            picks.count == 1 ? "Remove 1 download?" : "Remove \(picks.count) downloads?",
-            isPresented: $confirmingRemove,
-            message: "Deleted files skip Recently Deleted. You can undo for a few seconds.",
-            footnote: "Change what Remove does in Settings.",
-            choices: [ConfirmChoice(title: "Remove and delete files", role: .destructive) { removePicks(deleteFile: true) },
-                      ConfirmChoice(title: "Remove from list, keep files") { removePicks(deleteFile: false) }]
-        )
-    }
-
-    private var pickedRecords: [DownloadRecord] {
-        rows.filter { picks.contains($0.id) }
-    }
-
-    /// Share and Remove for what is picked, as round glass keys, with its size between them.
-    private var selectionBar: some View {
-        let picked = pickedRecords
-        let urls = picked.compactMap(model.fileURL)
-        let summary = picked.isEmpty ? "Select files" : Summary.count(picked)
-        return HStack(spacing: 10) {
-            ShareLink(items: urls) { RoundKey(systemImage: "square.and.arrow.up") }
-                .roundKeyStyle()
-                .accessibilityLabel("Share \(urls.count)")
-                .disabled(urls.isEmpty)
-            Text(summary)
-                .font(.legible(.subheadline))
-                .foregroundStyle(Palette.slate)
-                .monospacedDigit()
-                .frame(maxWidth: .infinity)
-            Button(role: .destructive) {
-                switch removeChoice {
-                case .ask: confirmingRemove = true
-                case .keepFile: removePicks(deleteFile: false)
-                case .deleteFile: removePicks(deleteFile: true)
-                }
-            } label: {
-                RoundKey(systemImage: "trash", color: Palette.fault)
-            }
-            .roundKeyStyle()
-            .accessibilityLabel("Remove \(picks.count)")
-            .disabled(picks.isEmpty)
-        }
-        .padding(.horizontal, 20)
-        .padding(.bottom, 8)
-        .bottomBarBacking()
-    }
-
-    private func removePicks(deleteFile: Bool) {
-        model.remove(picks.compactMap { $0 }, deleteFile: deleteFile)
-        picks = []
-        selecting = false
     }
 
     private static func month(of record: DownloadRecord) -> Date? {

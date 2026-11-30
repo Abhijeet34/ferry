@@ -1037,6 +1037,31 @@ final class FerryUITests: XCTestCase {
         XCTAssertTrue(downloading.waitForExistence(timeout: 10), "Undo did not start the running download again")
     }
 
+    /// Finished's own list had no Select; today's files took a swipe each.
+    func testFinishedSelectAllRemovesTodaysFilesAndUndoBringsThemBack() {
+        launch()
+        tab("Finished")
+        XCTAssertTrue(app.staticTexts["IMG_4410.HEIC"].waitForExistence(timeout: 30))
+        XCTAssertTrue(app.staticTexts["Field-Notes-2026.pdf"].waitForExistence(timeout: 30))
+        for _ in 0..<3 where !app.buttons["Select all"].exists {
+            app.buttons["Select"].tap()
+            _ = app.buttons["Select all"].waitForExistence(timeout: 2)
+        }
+        XCTAssertTrue(app.buttons["Finished"].firstMatch.waitForNonExistence(timeout: 3), "the tab bar stayed under the selection bar")
+        XCTAssertFalse(app.buttons["Settings"].exists, "Settings sits where Select all belongs")
+        app.buttons["Select all"].tap()
+        let remove = app.buttons["Remove 2"]
+        XCTAssertTrue(remove.waitForExistence(timeout: 5), "Select all did not pick today's two files")
+        XCTAssertTrue(app.buttons["Share 2"].isEnabled)
+        shot("finished-root-select")
+        remove.tap()
+        app.buttons["Remove from list, keep files"].tap()
+        XCTAssertTrue(app.staticTexts["Removed 2 downloads"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Finished"].firstMatch.exists, "the tab bar did not come back")
+        app.buttons["Undo"].tap()
+        XCTAssertTrue(app.staticTexts["IMG_4410.HEIC"].waitForExistence(timeout: 5), "Undo did not bring them back")
+    }
+
     func testSelectRemovesSeveralAndOneUndoBringsThemBack() {
         app.launchArguments = ["-ferryReset", "YES", "-ferrySeedFinished", "5", "-removeChoice", "ask", "-saveFolderAsked", "YES"]
         app.launch()
