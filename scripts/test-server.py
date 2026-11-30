@@ -12,7 +12,7 @@ class H(http.server.BaseHTTPRequestHandler):
     def head(self, send_body):
         u = urlparse(self.path)
         if u.path == "/page":
-            body = b'<!doctype html><meta name="viewport" content="width=device-width"><h1>Field notes</h1><p><a href="/small/Shared-Report.pdf?mb=1">Shared-Report.pdf</a></p>'
+            body = b'<!doctype html><meta name="viewport" content="width=device-width"><h1>Field notes</h1><p><a href="/small/Shared-Report.pdf?mb=1">Shared-Report.pdf</a></p><p><a href="/video-page">Harbour Talk</a></p>'
             self.send_response(200); self.send_header("Content-Type", "text/html"); self.send_header("Content-Length", str(len(body))); self.end_headers()
             if send_body: self.wfile.write(body)
             return

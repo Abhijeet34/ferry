@@ -107,9 +107,10 @@ def _params(log, selector):
 
 
 def streams(request: str) -> str:
-    """The stream links for `{"url": page, "format": selector or null}` as JSON: a list of
-    `{url, headers, ext, bytes}`, video before audio; or `{"error": ...}`. Asked before every
-    run, since the links expire. No selector means the first choice `probe` offers."""
+    """The page's title and stream links for `{"url": page, "format": selector or null}` as
+    JSON: `{"title", "streams": [{url, headers, ext, bytes}]}`, video before audio; or
+    `{"error": ...}`. Asked before every run, since the links expire. No selector means the
+    first choice `probe` offers."""
     import yt_dlp
     import ferry_jsc  # noqa: F401
 
@@ -128,12 +129,12 @@ def streams(request: str) -> str:
     except yt_dlp.utils.DownloadError as e:
         return json.dumps({'error': str(e), 'log': log.lines})
     picked = info.get('requested_formats') or [info]
-    return json.dumps([{
+    return json.dumps({'title': info.get('title'), 'streams': [{
         'url': f['url'],
         'headers': f.get('http_headers') or {},
         'ext': f.get('ext') or 'mp4',
         'bytes': _size(f),
-    } for f in picked])
+    } for f in picked]})
 
 
 def probe(url: str) -> str:

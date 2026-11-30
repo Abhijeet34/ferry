@@ -19,7 +19,8 @@ struct MediaInfo: Equatable, Decodable, Sendable {
     let choices: [Choice]
 }
 
-enum MediaProbeError: Error, Equatable {
+/// Described as "media(...)", which Fault reads from a failed download's stored error.
+enum MediaProbeError: Error, Equatable, CustomStringConvertible {
     /// yt-dlp knows no extractor for the page, or found no video on it.
     case unsupported
     case live
@@ -27,6 +28,16 @@ enum MediaProbeError: Error, Equatable {
     /// Video is there, but in no format Ferry can play without ffmpeg.
     case noFormat
     case failed(String)
+
+    var description: String {
+        switch self {
+        case .unsupported: "media(unsupported)"
+        case .live: "media(live)"
+        case .playlist: "media(playlist)"
+        case .noFormat: "media(noformat)"
+        case .failed(let reason): "media(failed: \(reason))"
+        }
+    }
 }
 
 /// Every Python call runs on this one thread: CPython is started on it once, and yt-dlp's
@@ -111,17 +122,23 @@ enum MediaProbe {
         return try JSONDecoder().decode(MediaInfo.self, from: data)
     }
 
-    /// Fresh stream links for `page` in `format`, video before audio; asked before every run.
-    static func streams(_ page: String, format: String?) async throws -> [MediaStream] {
+    /// The page's title and fresh stream links in `format`, video before audio; asked before
+    /// every run.
+    static func streams(_ page: String, format: String?) async throws -> MediaFound {
         struct Request: Encodable { let url: String; let format: String? }
         struct Stream: Decodable { let url: String; let headers: [String: String]; let ext: String; let bytes: Int64? }
+        struct Found: Decodable { let title: String?; let streams: [Stream] }
         struct Failure: Decodable { let error: String }
         let request = String(decoding: try JSONEncoder().encode(Request(url: page, format: format)), as: UTF8.self)
         let data = Data(try await PythonThread.shared.call("ferry_media", "streams", request).utf8)
-        if let failure = try? JSONDecoder().decode(Failure.self, from: data) { throw MediaProbeError.failed(failure.error) }
-        return try JSONDecoder().decode([Stream].self, from: data).compactMap { stream in
-            URL(string: stream.url).map { MediaStream(url: $0, headers: stream.headers, ext: stream.ext, bytes: stream.bytes) }
+        if let failure = try? JSONDecoder().decode(Failure.self, from: data) {
+            throw failure.error == "noformat" ? MediaProbeError.noFormat
+                : failure.error.contains("Unsupported URL") ? MediaProbeError.unsupported : MediaProbeError.failed(failure.error)
         }
+        let found = try JSONDecoder().decode(Found.self, from: data)
+        return MediaFound(title: found.title, streams: found.streams.compactMap { stream in
+            URL(string: stream.url).map { MediaStream(url: $0, headers: stream.headers, ext: stream.ext, bytes: stream.bytes) }
+        })
     }
 }
 

@@ -37,10 +37,10 @@ public actor DownloadEngine {
 
         /// Bytes a second for all downloads together, asked on each read; nil is no limit.
         public var speedLimit: @Sendable () -> Int64? = { nil }
-        /// A media link's streams for a page and a yt-dlp format, asked again before every run,
-        /// since stream links expire (PLAN.md Phase 4b). The app reads them with yt-dlp; nil
-        /// format means the first Ferry offers. Unset, media links fail.
-        public var resolveMedia: @Sendable (_ page: String, _ format: String?) async throws -> [MediaStream] = { _, _ in
+        /// A media link's title and streams for a page and a yt-dlp format, asked again before
+        /// every run, since stream links expire (PLAN.md Phase 4b). The app reads them with
+        /// yt-dlp; nil format means the first Ferry offers. Unset, media links fail.
+        public var resolveMedia: @Sendable (_ page: String, _ format: String?) async throws -> MediaFound = { _, _ in
             throw DownloadError.mediaUnavailable
         }
 
@@ -656,8 +656,16 @@ public actor DownloadEngine {
     private func fetchMedia(_ record: DownloadRecord, id: Int64) async throws -> (file: URL, name: String, bytes: Int64) {
         let format = (try? String(contentsOf: mediaFormatFile(for: id), encoding: .utf8)).flatMap { $0.isEmpty ? nil : $0 }
         if stopping || halting.contains(id) { throw CancellationError() }
-        var streams = try await options.resolveMedia(record.url, format)
+        let found = try await options.resolveMedia(record.url, format)
+        var streams = found.streams
         guard (1...2).contains(streams.count) else { throw DownloadError.mediaUnavailable }
+        // A link shared from another app comes without a name; the page's title gives it one.
+        var name = record.fileName
+        if name == nil {
+            let ext = streams.count == 2 ? "mp4" : streams[0].ext
+            name = "\(FileName.fromTitle(found.title ?? "Video")).\(ext)"
+            try store.update(id) { $0.fileName = name }
+        }
         let done = (try? String(contentsOf: mediaDoneFile(for: id), encoding: .utf8)).flatMap { Int($0) } ?? 0
         let known = streams.compactMap(\.bytes)
         let total: Int64? = known.count == streams.count ? known.reduce(0, +) : nil
@@ -716,7 +724,7 @@ public actor DownloadEngine {
                 transfers[id] = nil
                 refreshed = true
                 onEvent("media-refused-refreshing id=\(id) stream=\(index)")
-                streams = try await options.resolveMedia(record.url, format)
+                streams = try await options.resolveMedia(record.url, format).streams
                 guard index < streams.count else { throw DownloadError.mediaUnavailable }
                 continue
             } catch {
@@ -743,8 +751,20 @@ public actor DownloadEngine {
         for (index, stream) in streams.enumerated() { try? FileManager.default.removeItem(at: mediaStream(index, stream, for: id)) }
         try? FileManager.default.removeItem(at: mediaDoneFile(for: id))
         try? FileManager.default.removeItem(at: mediaFormatFile(for: id))
-        // Named in Add from the page's title and the format's extension.
-        return (joined, record.fileName ?? "Video.\(ext)", bytes)
+        // Named in Add, or above, from the page's title and the format's extension.
+        return (joined, name ?? "Video.\(ext)", bytes)
+    }
+}
+
+/// What yt-dlp found for a media link: the page's title and the chosen format's streams,
+/// video before audio.
+public struct MediaFound: Sendable, Equatable {
+    public let title: String?
+    public let streams: [MediaStream]
+
+    public init(title: String?, streams: [MediaStream]) {
+        self.title = title
+        self.streams = streams
     }
 }
 

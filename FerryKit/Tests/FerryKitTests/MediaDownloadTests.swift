@@ -13,8 +13,8 @@ struct MediaDownloadTests {
         let audio: RangeServer
         let videoURL: URL
         let audioURL: URL
-        func pair() -> [MediaStream] {
-            [MediaStream(url: videoURL, ext: "mp4", bytes: video.size), MediaStream(url: audioURL, ext: "m4a", bytes: audio.size)]
+        func pair(title: String? = "Harbour Talk") -> MediaFound {
+            MediaFound(title: title, streams: [MediaStream(url: videoURL, ext: "mp4", bytes: video.size), MediaStream(url: audioURL, ext: "m4a", bytes: audio.size)])
         }
     }
 
@@ -24,7 +24,7 @@ struct MediaDownloadTests {
         return Streams(video: v, audio: a, videoURL: try await v.start(), audioURL: try await a.start())
     }
 
-    private func engine(_ store: Store, in dir: URL, resolve: @escaping @Sendable (String, String?) async throws -> [MediaStream]) -> DownloadEngine {
+    private func engine(_ store: Store, in dir: URL, resolve: @escaping @Sendable (String, String?) async throws -> MediaFound) -> DownloadEngine {
         let downloads = dir.appending(path: "Downloads")
         try? FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
         var options = DownloadEngine.Options()
@@ -109,7 +109,7 @@ struct MediaDownloadTests {
         let store = try Store.inMemory()
         let id = try #require(try store.add(url: "https://video.example/watch?v=3", fileName: "Talk.mp4", media: true).id)
         let calls = Mutex(0)
-        let resolve: @Sendable (String, String?) async throws -> [MediaStream] = { _, _ in
+        let resolve: @Sendable (String, String?) async throws -> MediaFound = { _, _ in
             calls.withLock { $0 += 1 }
             return streams.pair()
         }
@@ -139,7 +139,7 @@ struct MediaDownloadTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let store = try Store.inMemory()
         let id = try #require(try store.add(url: "https://video.example/watch?v=4", fileName: "Talk.mp4", media: true).id)
-        let engine = engine(store, in: dir) { _, _ in [] }
+        let engine = engine(store, in: dir) { _, _ in MediaFound(title: nil, streams: []) }
         try engine.chooseMedia(id, format: "18")
         let stream = engine.mediaStream(0, MediaStream(url: URL(string: "https://cdn.example/a")!, ext: "mp4", bytes: 1), for: id)
         try Data("old".utf8).write(to: stream)
@@ -151,6 +151,24 @@ struct MediaDownloadTests {
         for file in [stream, engine.mediaDoneFile(for: id), engine.mediaFormatFile(for: id)] {
             #expect(!FileManager.default.fileExists(atPath: file.path), "\(file.lastPathComponent) was kept")
         }
+    }
+
+    /// A page shared from another app has no name until its run: yt-dlp's title names it.
+    @Test func aSharedPageIsNamedForItsTitle() async throws {
+        let dir = try Fixtures.tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let streams = try await serve()
+        defer { streams.video.stop(); streams.audio.stop() }
+        let store = try Store.inMemory()
+        let id = try #require(try store.add(url: "https://video.example/watch?v=5", media: true).id)
+        let engine = engine(store, in: dir) { _, _ in streams.pair(title: "Talk: Part 1/2") }
+        await engine.start()
+        await engine.idle()
+
+        let record = try #require(try store.download(id))
+        #expect(record.state == .completed, "\(record.lastError ?? "")")
+        #expect(record.fileName == "Talk - Part 1-2.mp4")
+        #expect(FileManager.default.fileExists(atPath: engine.directory.appending(path: "Talk - Part 1-2.mp4").path))
     }
 
     @Test func onlyAWebPageCanBeAMediaLink() throws {

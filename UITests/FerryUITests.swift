@@ -653,21 +653,7 @@ final class FerryUITests: XCTestCase {
     /// extension out of its own share sheet, so Safari it is.
     func testSharingALinkFromSafariChecksItAndQueuesIt() {
         launch()
-        let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
-        safari.open(URL(string: "\(server)/page")!)
-        let link = safari.links["Shared-Report.pdf"]
-        XCTAssertTrue(link.waitForExistence(timeout: 20), "Safari did not show the page")
-        link.press(forDuration: 1.5)
-        // "Share…" on the simulator; the phone's menu names it without the ellipsis.
-        safari.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Share'")).firstMatch.tap()
-        // A newly installed share target sits under More until the share sheet learns it.
-        let ferry = safari.cells["Ferry"].firstMatch
-        if !ferry.waitForExistence(timeout: 5) {
-            safari.cells["More"].firstMatch.tap()
-        }
-        let listed = safari.descendants(matching: .any).matching(NSPredicate(format: "label == 'Ferry' AND (elementType == %d OR elementType == %d)", XCUIElement.ElementType.cell.rawValue, XCUIElement.ElementType.button.rawValue)).firstMatch
-        XCTAssertTrue(listed.waitForExistence(timeout: 10), "Ferry is not in Safari's share sheet")
-        listed.tap()
+        let safari = shareFromSafari(link: "Shared-Report.pdf")
         let download = safari.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Add to queue'")).firstMatch
         XCTAssertTrue(download.waitForExistence(timeout: 15), "the shared link was not checked")
         XCTAssertTrue(safari.staticTexts["Shared-Report.pdf"].exists, "the file's name is not shown")
@@ -680,6 +666,49 @@ final class FerryUITests: XCTestCase {
 
         app.activate()
         XCTAssertTrue(app.buttons["Show all 5"].waitForExistence(timeout: 10), "Ferry did not find the shared link in its queue")
+    }
+
+    /// Press and hold the link named `name` on the test server's /page in Safari, Share, Ferry;
+    /// returns Safari, showing Ferry's share sheet.
+    private func shareFromSafari(link name: String) -> XCUIApplication {
+        let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
+        safari.open(URL(string: "\(server)/page")!)
+        let link = safari.links[name]
+        XCTAssertTrue(link.waitForExistence(timeout: 20), "Safari did not show the page")
+        link.press(forDuration: 1.5)
+        // "Share…" on the simulator; the phone's menu names it without the ellipsis.
+        safari.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Share'")).firstMatch.tap()
+        // A newly installed share target sits under More until the share sheet learns it.
+        let ferry = safari.cells["Ferry"].firstMatch
+        if !ferry.waitForExistence(timeout: 5) {
+            safari.cells["More"].firstMatch.tap()
+        }
+        let listed = safari.descendants(matching: .any).matching(NSPredicate(format: "label == 'Ferry' AND (elementType == %d OR elementType == %d)", XCUIElement.ElementType.cell.rawValue, XCUIElement.ElementType.button.rawValue)).firstMatch
+        XCTAssertTrue(listed.waitForExistence(timeout: 10), "Ferry is not in Safari's share sheet")
+        listed.tap()
+        return safari
+    }
+
+    /// A page shared from Safari queues as a video (PLAN.md Phase 4b): the share sheet cannot
+    /// run Ferry's Python, so Ferry finds the video when it starts and names it for the title.
+    func testSharingAVideoPageQueuesItsVideo() {
+        app.launchArguments = ["-ferryReset", "YES", "-saveFolderAsked", "YES"]
+        app.launch()
+        let safari = shareFromSafari(link: "Harbour Talk")
+        let add = safari.buttons["Add as a video"]
+        XCTAssertTrue(add.waitForExistence(timeout: 15), "a shared page was not offered as a video")
+        shot("share-video-page", of: safari)
+        add.tap()
+        XCTAssertTrue(safari.staticTexts["In Ferry's queue"].waitForExistence(timeout: 5))
+        safari.buttons["Done"].firstMatch.tap()
+
+        app.activate()
+        // A tap while Safari is still handing over is lost; Ferry must be in front first.
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+        XCTAssertTrue(app.staticTexts["1 download finished"].waitForExistence(timeout: 120), "the shared page's video did not arrive")
+        tab("Finished")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Harbour Talk'")).firstMatch.waitForExistence(timeout: 10),
+                      "the shared page's video is not named for its title")
     }
 
     /// On first launch Ferry asks once where downloads go, and the answer outlives a relaunch.

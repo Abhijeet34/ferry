@@ -101,9 +101,10 @@ class Probe(unittest.TestCase):
 
     def test_the_first_choice_streams_when_none_was_picked(self):
         result = json.loads(ferry_media.streams(json.dumps({'url': f'{self.base}/talk', 'format': None})))
-        self.assertEqual(len(result), 1, result)
-        self.assertEqual(result[0]['url'], f'{self.base}/clip.mp4')
-        self.assertEqual(result[0]['ext'], 'mp4')
+        self.assertTrue(result['title'].startswith('A Talk'), result)
+        self.assertEqual(len(result['streams']), 1, result)
+        self.assertEqual(result['streams'][0]['url'], f'{self.base}/clip.mp4')
+        self.assertEqual(result['streams'][0]['ext'], 'mp4')
 
     def test_a_page_without_media_says_so(self):
         result = json.loads(ferry_media.probe(f'{self.base}/plain'))

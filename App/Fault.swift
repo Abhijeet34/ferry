@@ -65,6 +65,16 @@ struct Fault {
                       "Free up \(amount) on this \(Self.deviceModel), then retry. Nothing was downloaded.", false)
         case nil where raw.contains("io(errno: 28)"):
             self.init("Not enough space", "Not enough space", "Free up space, then retry; what arrived so far is kept.", false)
+        case nil where raw.contains("mediaUnavailable") || raw.contains("media(unsupported)") || raw.contains("media(noformat)"):
+            self.init("No video Ferry can save on this page", "No video found",
+                      "Ferry looks for a video iPhone plays without converting it, and this page has none. Open it in your browser instead.", true)
+        case nil where raw.contains("media(live)"):
+            self.init("This is a live stream", "Live stream", "Ferry cannot save a stream while it is live. Retry once it has ended.", false)
+        case nil where raw.contains("media(playlist)"):
+            self.init("This link is a playlist", "Playlist", "Open one video from it, copy that link, and tap Paste a new link.", true)
+        case nil where raw.contains("media(failed"):
+            self.init("The site did not give Ferry the video", "Site refused it",
+                      "Retry asks the site again; it may have changed what it sends, or need a sign-in Ferry does not have.", true)
         case nil where raw.contains("validatorChanged"):
             self.init("The file changed on the server", "Changed on the server", "Retry starts it again from the beginning.", false)
         default:

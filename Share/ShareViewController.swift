@@ -27,7 +27,9 @@ private struct ShareSheet: View {
     let close: () -> Void
 
     private enum Step: Equatable {
-        case reading, checking(URL), ready(URL, ProbeResult), torrent(URL), notAFile, noLink, refused(String), added
+        /// `page` is a web page, queued as a media link whose video is found when it starts
+        /// (PLAN.md Phase 4b): the extension has no room for Ferry's Python to look sooner.
+        case reading, checking(URL), ready(URL, ProbeResult), magnet(URL), torrentFile, page(URL), noLink, refused(String), added
     }
 
     @State private var step = Step.reading
@@ -84,12 +86,18 @@ private struct ShareSheet: View {
                 fact("File", result.fileName)
                 if let length = result.length { fact("Size", Format.bytes(length)) }
             }
-        case .torrent:
-            Label("Ferry can't download torrents or magnet links yet.", systemImage: "info.circle").foregroundStyle(Palette.slate)
-        case .notAFile:
+        case .magnet:
+            Label("Magnet link · the files come from other people sharing it", systemImage: "checkmark").foregroundStyle(Palette.ok)
+        case .torrentFile:
             VStack(alignment: .leading, spacing: 4) {
-                Label("This link opens a web page, not a file.", systemImage: "exclamationmark.triangle").foregroundStyle(Palette.fault)
-                Text("Open the page, find its download button, and share that link instead.").foregroundStyle(Palette.slate)
+                Label("This link is a .torrent file.", systemImage: "info.circle").foregroundStyle(Palette.ink)
+                Text("Copy it and paste it in Ferry, which opens it to show the files it holds.").foregroundStyle(Palette.slate)
+            }
+        case .page:
+            VStack(alignment: .leading, spacing: 4) {
+                Label("A web page · Ferry looks for its video when the download starts", systemImage: "play.rectangle")
+                    .foregroundStyle(Palette.ink)
+                Text("If the page has none, it waits under Needs attention to be removed.").foregroundStyle(Palette.slate)
             }
         case .noLink:
             Label("Ferry found no link in what you shared.", systemImage: "exclamationmark.triangle").foregroundStyle(Palette.fault)
@@ -115,6 +123,12 @@ private struct ShareSheet: View {
 
     @ViewBuilder private var key: some View {
         switch step {
+        case let .magnet(url):
+            Button { add(url) } label: { Text("Add to queue").frame(maxWidth: .infinity) }
+                .buttonStyle(.primary)
+        case let .page(url):
+            Button { add(url, media: true) } label: { Text("Add as a video").frame(maxWidth: .infinity) }
+                .buttonStyle(.primary)
         case let .ready(url, result):
             Button { add(url) } label: {
                 HStack(spacing: 8) {
@@ -135,8 +149,12 @@ private struct ShareSheet: View {
 
     private func read() async {
         guard let url = await Self.link(in: providers) else { step = .noLink; return }
-        if url.scheme?.lowercased() == "magnet" || url.pathExtension.lowercased() == "torrent" {
-            step = .torrent(url)
+        if url.scheme?.lowercased() == "magnet" {
+            step = .magnet(url)
+            return
+        }
+        if url.pathExtension.lowercased() == "torrent" {
+            step = .torrentFile
             return
         }
         step = .checking(url)
@@ -144,15 +162,15 @@ private struct ShareSheet: View {
         defer { session.finishTasksAndInvalidate() }
         do {
             let result = try await Probe.run(url, session: session)
-            step = result.isWebPage ? .notAFile : .ready(url, result)
+            step = result.isTorrent ? .torrentFile : result.isWebPage ? .page(url) : .ready(url, result)
         } catch {
             step = .refused(Fault.linkCheck(error))
         }
     }
 
-    private func add(_ url: URL) {
+    private func add(_ url: URL, media: Bool = false) {
         do {
-            try Store.appGroup("group.com.halderworks.ferry").add(url: url.absoluteString)
+            try Store.appGroup("group.com.halderworks.ferry").add(url: url.absoluteString, media: media)
             step = .added
         } catch {
             step = .refused("Ferry could not add this link. \(error.localizedDescription)")
