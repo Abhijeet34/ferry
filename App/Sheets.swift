@@ -931,19 +931,7 @@ struct SettingsSheet: View {
 }
 
 struct AboutView: View {
-    /// GRDB's LICENSE, word for word from the pinned 7.12.0 checkout: MIT asks for the whole notice
-    /// in every copy. Copy it again when the pin moves.
-    private static let grdbLicence = """
-        Copyright (C) 2015-2025 Gwendal Roué
 
-        Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
-
-        The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
-
-        THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-        """
-
-    @State private var showsLicences = false
     private var version: String {
         let info = Bundle.main.infoDictionary
         return "Version \(info?["CFBundleShortVersionString"] as? String ?? "?") (\(info?["CFBundleVersion"] as? String ?? "?"))"
@@ -965,43 +953,93 @@ struct AboutView: View {
                 .listRowBackground(Color.clear)
             }
             Section {
-                // One short notice: it opens in place rather than on a page of its own. A plain
-                // button, because DisclosureGroup's chevron is a second control Voice Control
-                // cannot name (iOS 27.2, measured 2026-11-18).
-                Button {
-                    showsLicences.toggle()
+                NavigationLink {
+                    LicencesView()
                 } label: {
-                    HStack {
-                        Text("Open-source licences").font(.legible(.subheadline)).foregroundStyle(Palette.ink)
-                        Spacer()
-                        Image(systemName: "chevron.down")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(Palette.slate)
-                            .rotationEffect(.degrees(showsLicences ? 180 : 0))
-                            .accessibilityHidden(true)
-                    }
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityValue(showsLicences ? "Shown" : "Hidden")
-                if showsLicences {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("GRDB.swift").font(.legible(.subheadline, weight: .medium)).foregroundStyle(Palette.ink)
-                        Text(Self.grdbLicence)
-                            .font(.legible(.footnote))
-                            .foregroundStyle(Palette.slate)
-                    }
-                    .padding(.vertical, 4)
+                    Text("Open-source licences").font(.legible(.subheadline)).foregroundStyle(Palette.ink)
                 }
             }
             .card()
         }
         .factList()
-        .motion(Motion.state, value: showsLicences)
         .scrollContentBackground(.hidden)
         .background(Palette.ground)
         .navigationTitle("About")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// Every open-source part Ferry ships, each with its licence word for word from the version it
+/// pins, since most ask for the notice in every copy. The texts are App/Licences; replace one
+/// when its pin moves.
+struct LicencesView: View {
+    struct Part: Identifiable {
+        let name: String
+        let licence: String
+        let file: String
+        var id: String { file }
+    }
+
+    static let parts = [
+        Part(name: "GRDB.swift 7.12.0", licence: "MIT", file: "GRDB"),
+        Part(name: "libtorrent 2.0.15", licence: "BSD-3-Clause", file: "libtorrent"),
+        Part(name: "Boost 1.92.0", licence: "BSL-1.0", file: "Boost"),
+        Part(name: "OpenSSL 3.5.9", licence: "Apache-2.0", file: "OpenSSL"),
+        Part(name: "CPython 3.14.10", licence: "PSF-2.0", file: "CPython"),
+        Part(name: "yt-dlp 2026.11.23", licence: "Unlicense", file: "yt-dlp"),
+        Part(name: "yt-dlp-ejs 0.8.0", licence: "Unlicense, MIT and ISC", file: "yt-dlp-ejs"),
+        Part(name: "certifi 2026.10.23", licence: "MPL-2.0", file: "certifi"),
+        Part(name: "libffi 3.4.7", licence: "MIT", file: "libffi"),
+        Part(name: "bzip2 1.0.8", licence: "BSD-style (bzip2's own)", file: "bzip2"),
+        Part(name: "XZ Utils 5.6.4", licence: "0BSD", file: "XZ"),
+        Part(name: "mpdecimal 4.0.0", licence: "BSD-2-Clause", file: "mpdecimal"),
+        Part(name: "Zstandard 1.5.7", licence: "BSD-3-Clause", file: "Zstandard"),
+    ]
+
+    var body: some View {
+        Form {
+            Section {
+                ForEach(Self.parts) { part in
+                    NavigationLink {
+                        LicenceText(part: part)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(part.name).font(.legible(.subheadline, weight: .medium)).foregroundStyle(Palette.ink)
+                            Text(part.licence).font(.legible(.footnote)).foregroundStyle(Palette.slate)
+                        }
+                    }
+                }
+            }
+            .card()
+        }
+        .factList()
+        .scrollContentBackground(.hidden)
+        .background(Palette.ground)
+        .navigationTitle("Open-source licences")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+struct LicenceText: View {
+    let part: LicencesView.Part
+
+    private var text: String {
+        // Built into the app; missing only from a broken build, which says so.
+        Bundle.main.url(forResource: part.file, withExtension: "txt").flatMap { try? String(contentsOf: $0, encoding: .utf8) }
+            ?? "The licence text is missing from this build."
+    }
+
+    var body: some View {
+        ScrollView {
+            Text(text)
+                .font(.legible(.footnote))
+                .foregroundStyle(Palette.ink)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(20)
+        }
+        .background(Palette.ground)
+        .navigationTitle(part.name)
         .navigationBarTitleDisplayMode(.inline)
     }
 }

@@ -1080,6 +1080,27 @@ final class FerryUITests: XCTestCase {
         XCTAssertGreaterThan(after - before, 9, "the torrent did not keep going in the background (\(before) MB to \(after) MB)")
     }
 
+    /// About credits every open-source part Ferry ships, and each opens its licence's full text.
+    func testEveryOpenSourcePartOpensItsLicence() {
+        launch()
+        openSettings()
+        let about = app.buttons["About Ferry"]
+        XCTAssertTrue(reveal(about), "Settings has no About")
+        about.tap()
+        app.buttons["Open-source licences"].firstMatch.tap()
+        for name in ["GRDB.swift", "libtorrent", "Boost", "OpenSSL", "CPython", "yt-dlp 2026", "yt-dlp-ejs", "certifi",
+                     "libffi", "bzip2", "XZ Utils", "mpdecimal", "Zstandard"] {
+            let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+            XCTAssertTrue(reveal(row), "\(name) is not credited")
+            row.tap()
+            XCTAssertTrue(app.navigationBars.matching(NSPredicate(format: "identifier BEGINSWITH %@", name)).firstMatch.waitForExistence(timeout: 5),
+                          "\(name)'s licence did not open")
+            XCTAssertFalse(app.staticTexts["The licence text is missing from this build."].exists, "\(name)'s licence text is missing")
+            app.navigationBars.buttons.element(boundBy: 0).tap()
+        }
+        shot("about-licences")
+    }
+
     /// A page with a video shows what yt-dlp found there, read in Ferry's own Python
     /// (PLAN.md Phase 4b): its title, and a Format to pick.
     func testAVideoPageShowsItsTitleAndFormatsInAdd() {
