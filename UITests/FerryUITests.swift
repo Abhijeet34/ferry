@@ -936,6 +936,24 @@ final class FerryUITests: XCTestCase {
         XCTAssertTrue(moved.waitForExistence(timeout: 5), "the header does not name \(oldestMonth) after jumping to it")
     }
 
+    /// Offline, one link could not be added though several could, and the queue waits for a
+    /// connection either way.
+    func testOneLinkCanBeAddedWhileOffline() {
+        app.launchArguments = ["-ferryReset", "YES", "-saveFolderAsked", "YES", "-ferryPretendOffline", "YES"]
+        app.launch()
+        app.buttons["Add"].firstMatch.tap()
+        let field = app.textFields["Link"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("\(server)/small/Offline-Notes.pdf?mb=1")
+        let add = app.buttons["Add to queue"]
+        XCTAssertTrue(add.waitForExistence(timeout: 5), "no way to queue the link offline")
+        XCTAssertTrue(add.isEnabled)
+        add.tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Waiting for a connection'")).firstMatch.waitForExistence(timeout: 10),
+                      "the queued link does not say it waits for a connection")
+    }
+
     /// Only loaded Finished pages were checked, so a link already in Up next was queued twice.
     func testALinkAlreadyInTheQueueIsNamedInAdd() {
         launch()

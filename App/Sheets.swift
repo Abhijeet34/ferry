@@ -169,6 +169,9 @@ struct AddSheet: View {
 
     enum ProbeState: Equatable {
         case empty, checking, ready(ProbeResult), notAFile, refused(String), torrent
+        /// No connection to check the link with; it can still wait in the queue, as several
+        /// links pasted at once always could.
+        case offline
     }
 
     @State private var showsChecksum = false
@@ -421,16 +424,19 @@ struct AddSheet: View {
             }
         case .refused(let why): Label(why, systemImage: "exclamationmark.triangle").foregroundStyle(Palette.fault)
         case .torrent: Label("Ferry can't download torrents or magnet links yet.", systemImage: "info.circle").foregroundStyle(Palette.slate)
+        case .offline:
+            Label("No connection to check this link. Add it now and it downloads when you are back online.", systemImage: "wifi.slash")
+                .foregroundStyle(Palette.slate)
         }
     }
 
     /// "Download" starts it; any other Start puts it in the queue to wait (frame 50).
-    private var verb: String { start == .now ? "Download" : "Add to queue" }
+    private var verb: String { start == .now && probe != .offline ? "Download" : "Add to queue" }
 
     private var canDownload: Bool {
         if several { return true }
         if case .ready = probe { return true }
-        return false
+        return probe == .offline
     }
 
     private var downloadCost: String? {
@@ -447,6 +453,8 @@ struct AddSheet: View {
         guard let url = URL(string: trimmed), let scheme = url.scheme?.lowercased() else { probe = .empty; return }
         if scheme == "magnet" || url.pathExtension.lowercased() == "torrent" { probe = .torrent; return }
         guard scheme == "http" || scheme == "https", url.host() != nil else { probe = .empty; return }
+        // Asking with no connection only fails; the queue already knows how to wait for one.
+        if model.hold == .noConnection { probe = .offline; return }
         probe = .checking
         probing = Task {
             try? await Task.sleep(for: .milliseconds(350))
@@ -457,6 +465,9 @@ struct AddSheet: View {
                 let result = try await Probe.run(url, session: session)
                 guard !Task.isCancelled else { return }
                 probe = result.isWebPage ? .notAFile : .ready(result)
+            } catch let error as URLError where [.notConnectedToInternet, .dataNotAllowed, .internationalRoamingOff].contains(error.code) {
+                guard !Task.isCancelled else { return }
+                probe = .offline
             } catch {
                 guard !Task.isCancelled else { return }
                 probe = .refused(Fault.linkCheck(error))
