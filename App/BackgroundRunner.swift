@@ -325,6 +325,13 @@ final class BackgroundRunner {
                 updateSuspension()
             }
             await engine.stop()
+            // A scheduled download lent to iOS's session would still start at its time with the
+            // row saying Paused. Its chunks have not begun, so they are withdrawn; the next
+            // start takes it back from the engine (start()), which here would undo the Stop.
+            if !(await engine.lentIDs).isEmpty {
+                let begun = await handoff.cancelUnstarted()
+                note("stop-withdrew-lent begun=\(begun)")
+            }
             for record in (try? store.unfinished()) ?? [] where record.kind == .http && (record.state == .queued || record.state == .active) {
                 guard let id = record.id else { continue }
                 do {
