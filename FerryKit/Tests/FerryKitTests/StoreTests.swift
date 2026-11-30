@@ -23,6 +23,15 @@ struct StoreTests {
         #expect(try store.downloads().isEmpty)
     }
 
+    @Test func latestFindsTheNewestDownloadOfALink() throws {
+        let store = try Store.inMemory()
+        _ = try store.add(url: "https://example.com/a.iso")
+        let newer = try store.add(url: "https://example.com/a.iso")
+        _ = try store.add(url: "https://example.com/b.iso")
+        #expect(try store.latest(url: " https://example.com/a.iso\n")?.id == newer.id)
+        #expect(try store.latest(url: "https://example.com/c.iso") == nil)
+    }
+
     @Test func downloadsComeInSchedulerOrder() throws {
         let store = try Store.inMemory()
         let base = Date(timeIntervalSince1970: 1_000)

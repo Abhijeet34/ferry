@@ -446,6 +446,16 @@ public final class Store: Sendable {
         case downloading, paused, needsAttention, seeding, finishedToday, torrents
     }
 
+    /// The newest download of this exact link, in the queue or finished at any time, for the
+    /// add sheet's duplicate warning. Read once per link typed or pasted; a scan of 20,000 rows
+    /// is well inside that, so the link has no index of its own.
+    public func latest(url: String) throws -> DownloadRecord? {
+        let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        return try writer.read { db in
+            try DownloadRecord.filter(Column("url") == trimmed).order(Column("id").desc).fetchOne(db)
+        }
+    }
+
     public func downloads(matching filter: Filter, now: Date = Date(), calendar: Calendar = .current) throws -> [DownloadRecord] {
         try writer.read { db in try Self.request(filter, now: now, calendar: calendar).fetchAll(db) }
     }
