@@ -1,4 +1,5 @@
 import FerryKit
+import FerryTorrent
 import SwiftUI
 
 /// Search over the Queue and Finished. Before typing, the filters sit as a list with live
@@ -200,7 +201,11 @@ struct AddSheet: View {
     @State private var probing: Task<Void, Never>?
 
     enum ProbeState: Equatable {
-        case empty, checking, ready(ProbeResult), notAFile, refused(String), torrent
+        case empty, checking, ready(ProbeResult), notAFile, refused(String)
+        /// A checked magnet link: its name, when it carries one, and its info hash.
+        case magnet(MagnetLink)
+        /// A link to a .torrent file, which a later slice of Phase 4 opens.
+        case torrentFile
         /// No connection to check the link with; it can still wait in the queue, as several
         /// links pasted at once always could.
         case offline
@@ -300,6 +305,14 @@ struct AddSheet: View {
                         Text("\(links.count) links").sectionHeading()
                     } footer: {
                         Text("Each is checked when its turn comes, and any that fails waits under Needs attention.")
+                    }
+                    .card()
+                } else if case .magnet(let magnet) = probe {
+                    Section {
+                        LabeledContent("Name", value: magnet.name.isEmpty ? "Known once it starts" : magnet.name)
+                        // Enough of the hash to tell two links apart; the whole one is in the link.
+                        LabeledContent("Info hash", value: String(magnet.infoHash.prefix(12)) + "…")
+                            .font(.legible(.body).monospacedDigit())
                     }
                     .card()
                 } else if case .ready(let result) = probe {
@@ -455,7 +468,12 @@ struct AddSheet: View {
                     .foregroundStyle(Palette.slate)
             }
         case .refused(let why): Label(why, systemImage: "exclamationmark.triangle").foregroundStyle(Palette.fault)
-        case .torrent: Label("Ferry can't download torrents or magnet links yet.", systemImage: "info.circle").foregroundStyle(Palette.slate)
+        case .magnet:
+            Label("Magnet link · the files come from other people sharing it", systemImage: "checkmark")
+                .foregroundStyle(Palette.ok)
+        case .torrentFile:
+            Label("Ferry can't open .torrent files yet. Copy the magnet link instead.", systemImage: "info.circle")
+                .foregroundStyle(Palette.slate)
         case .offline:
             Label("No connection to check this link. Add it now and it downloads when you are back online.", systemImage: "wifi.slash")
                 .foregroundStyle(Palette.slate)
@@ -468,6 +486,7 @@ struct AddSheet: View {
     private var canDownload: Bool {
         if several { return true }
         if case .ready = probe { return true }
+        if case .magnet = probe { return true }
         return probe == .offline
     }
 
@@ -483,7 +502,16 @@ struct AddSheet: View {
         if several { probe = .empty; return }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: trimmed), let scheme = url.scheme?.lowercased() else { probe = .empty; return }
-        if scheme == "magnet" || url.pathExtension.lowercased() == "torrent" { probe = .torrent; return }
+        if scheme == "magnet" {
+            // Checked here, so a bad hash is refused in words before it reaches the queue.
+            do {
+                probe = .magnet(try TorrentSession.parse(magnet: trimmed))
+            } catch {
+                probe = .refused("This magnet link is not valid: \(error). Copy it again from where you found it.")
+            }
+            return
+        }
+        if url.pathExtension.lowercased() == "torrent" { probe = .torrentFile; return }
         guard scheme == "http" || scheme == "https", url.host() != nil else { probe = .empty; return }
         // Asking with no connection only fails; the queue already knows how to wait for one.
         if model.hold == .noConnection { probe = .offline; return }

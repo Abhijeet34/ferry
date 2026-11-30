@@ -754,12 +754,16 @@ final class FerryUITests: XCTestCase {
 
     /// Opens Add and types a link, then waits for the check to finish.
     private func addSheet(_ link: String) {
+        typeLink(link)
+        XCTAssertTrue(app.textFields["Name"].waitForExistence(timeout: 10), "the link check never finished")
+    }
+
+    private func typeLink(_ link: String) {
         app.buttons["Add"].firstMatch.tap()
         let field = app.textFields["Link"]
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         field.tap()
         field.typeText(link)
-        XCTAssertTrue(app.textFields["Name"].waitForExistence(timeout: 10), "the link check never finished")
     }
 
     /// Picks from a menu; a tap made while the menu is still opening is lost, so try again until
@@ -859,6 +863,35 @@ final class FerryUITests: XCTestCase {
         let moving = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'of 420 MB'")).firstMatch
         XCTAssertTrue(moving.waitForExistence(timeout: 20), "with room it did not start")
         XCTAssertGreaterThan(moved(moving, over: 3), 1)
+    }
+
+    /// A magnet link from the Add sheet downloads from a seeder on the Mac (scripts/uitest.sh)
+    /// and lands in Finished: the sheet checks the link and names it, the row counts peers.
+    func testAMagnetLinkDownloadsFromPeersAndFinishes() throws {
+        let magnet = try XCTUnwrap(ProcessInfo.processInfo.environment["FERRY_MAGNET"], "uitest.sh started no seeder")
+        app.launchArguments = ["-ferryReset", "YES", "-saveFolderAsked", "YES"]
+        app.launch()
+        typeLink(magnet)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Magnet link'")).firstMatch.waitForExistence(timeout: 5),
+                      "the sheet did not take the magnet link")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Seeded-Sample.bin'")).firstMatch.exists,
+                      "the sheet does not show the magnet's name")
+        shot("add-magnet")
+        app.buttons["Download"].firstMatch.tap()
+        let peers = app.staticTexts.matching(NSPredicate(format: "label CONTAINS ' peer'")).firstMatch
+        XCTAssertTrue(peers.waitForExistence(timeout: 30), "the row never counted a peer")
+        shot("queue-magnet-running")
+        tab("Finished")
+        XCTAssertTrue(app.staticTexts["Seeded-Sample.bin"].waitForExistence(timeout: 60), "the torrent did not finish")
+    }
+
+    /// A bad magnet is refused in words before it reaches the queue.
+    func testABadMagnetLinkIsRefusedInWords() {
+        app.launchArguments = ["-ferryReset", "YES", "-saveFolderAsked", "YES"]
+        app.launch()
+        typeLink("magnet:?xt=urn:btih:nothex&dn=Broken.iso")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'This magnet link is not valid'")).firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Download"].firstMatch.isEnabled, "a bad magnet can be added")
     }
 
     /// Retry all leaves a checksum mismatch out: retrying re-checks the same bytes, and its way

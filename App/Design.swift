@@ -137,6 +137,10 @@ enum Format {
     static func minutes(_ minutes: Int) -> String {
         minutes >= 60 ? "about \(minutes / 60) h \(minutes % 60) min" : "about \(minutes) min"
     }
+
+    static func peers(_ count: Int) -> String {
+        count == 1 ? "1 peer" : "\(count) peers"
+    }
 }
 
 /// The progress line, as Harbour v22 draws it: a hairline of water ahead, the crossed water
@@ -334,6 +338,11 @@ extension DownloadRecord {
     /// The name to show: the saved name, else the link's last path part, else its site.
     var displayName: String {
         if let fileName { return fileName }
+        // A magnet has no path; its dn names it until the engine learns the torrent's own name.
+        if kind == .torrent {
+            let name = URLComponents(string: url)?.queryItems?.first { $0.name == "dn" }?.value
+            return name.flatMap { $0.isEmpty ? nil : $0 } ?? "Magnet link"
+        }
         if let last = URL(string: url)?.lastPathComponent, last != "/", !last.isEmpty {
             return last.removingPercentEncoding ?? last
         }

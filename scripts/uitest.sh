@@ -52,8 +52,15 @@ mkdir -p "$out"
 
 python3 -I scripts/test-server.py "$port" "$host" 2>"$out/server.log" &
 server=$!
-trap 'kill "$server" 2>/dev/null || true' EXIT
+# A seeder for the magnet tests: 24 MiB at 4 MiB a second, so its row is seen running.
+(cd FerryKit && swift build --product ferry-seed >"$out/seed-build.log" 2>&1)
+FerryKit/.build/debug/ferry-seed "$out/seed" Seeded-Sample.bin 24 4194304 >"$out/seed.magnet" 2>"$out/seed.log" &
+seeder=$!
+trap 'kill "$server" "$seeder" 2>/dev/null || true' EXIT
 for _ in $(seq 50); do curl -fsI "http://$host:$port/small/ready?mb=0.001" >/dev/null 2>&1 && break; sleep 0.1; done
+for _ in $(seq 300); do [[ -s $out/seed.magnet ]] && break; sleep 0.1; done
+TEST_RUNNER_FERRY_MAGNET=$(head -1 "$out/seed.magnet")
+export TEST_RUNNER_FERRY_MAGNET
 
 status=0
 xcodebuild test -project Ferry.xcodeproj -scheme Ferry -destination "$destination" -allowProvisioningUpdates \

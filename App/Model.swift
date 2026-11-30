@@ -1,4 +1,5 @@
 import FerryKit
+import FerryTorrent
 import Foundation
 import os
 import SwiftUI
@@ -254,6 +255,13 @@ final class AppModel {
             let finishedIDs = Set(finished.compactMap(\.id))
             arrivals += before.subtracting(Set(queue.compactMap(\.id))).intersection(finishedIDs).count
         }
+        // A torrent's engine writes its bytes to the row each beat; its meter reads them there.
+        for record in queue where record.kind == .torrent && record.state == .active {
+            guard let id = record.id else { continue }
+            var meter = meters[id] ?? LiveMeter()
+            meter.record(received: record.receivedBytes, total: record.totalBytes, at: now)
+            meters[id] = meter
+        }
         let moving = Set(queue.filter { $0.state == .active }.compactMap(\.id))
         meters = meters.filter { moving.contains($0.key) }
         readings = meters.mapValues { $0.reading() }
@@ -440,6 +448,7 @@ final class AppModel {
                 try store.remove(id: id)
                 // Best effort: a partial file left behind is only wasted space, not a wrong result.
                 try? FileManager.default.removeItem(at: runner.engine.partialFile(for: id))
+                if let folder = runner.torrents?.partialFolder(for: id) { try? FileManager.default.removeItem(at: folder) }
                 if pending.deleteFile, record.state == .completed {
                     // A folder Ferry can no longer open (a drive unplugged, access withdrawn) kept
                     // the file with no word to the owner, who had asked for it deleted.
@@ -475,6 +484,8 @@ final class AppModel {
         guard let runner, !ids.isEmpty else { return }
         Task {
             do {
+                // Torrents first: their engine lets go of them, then the rows change with the rest.
+                try await runner.torrents?.halt(ids)
                 try await runner.engine.halt(ids, update: update)
             } catch {
                 notice = "Ferry could not change the download. \(error.localizedDescription)"

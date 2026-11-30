@@ -23,6 +23,8 @@ let package = Package(
         // scripts/build-libtorrent.sh from SHA-256-pinned releases (decision 0001).
         .binaryTarget(name: "CFerryLT", path: "Vendor/FerryLT.xcframework"),
         .target(name: "FerryTorrent", dependencies: ["FerryKit", "CFerryLT"]),
+        // A test-only seeder scripts/uitest.sh runs for the magnet UI tests; no product names it.
+        .executableTarget(name: "ferry-seed", dependencies: ["FerryTorrent"]),
         .testTarget(name: "FerryTorrentTests", dependencies: ["FerryTorrent", "FerryKit"]),
     ]
 )

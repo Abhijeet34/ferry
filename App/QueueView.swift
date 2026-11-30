@@ -514,13 +514,18 @@ struct DownloadRow: View {
             Label(kept(reading) + (model.waitReason(for: record) ?? ""), systemImage: model.hold?.symbol ?? "wifi.slash")
         case .active where model.checking[record.id ?? -1] != nil:
             Text("Checking the file · \(model.checking[record.id ?? -1] ?? 0)%")
+        case .active where record.kind == .torrent && reading.received == 0:
+            // A magnet has no server to connect to: peers give the file list, then the bytes.
+            Label(record.peers == 0 ? "Looking for people sharing it…" : "Getting the file list from \(Format.peers(record.peers))",
+                  systemImage: "person.2")
         case .active where reading.received == 0:
             // Asking the server for the file; "Zero kB" would read as an empty file.
             Label(record.host.map { "Connecting to \($0)" } ?? "Connecting…", systemImage: "circle.dotted")
         case .active:
             let total = reading.total.map { " of \(Format.bytes($0))" } ?? ""
             let left = reading.minutesLeft.map { " · \(Format.minutes($0))" } ?? ""
-            Text("\(Format.bytes(reading.received))\(total)\(left)")
+            let peers = record.kind == .torrent ? " · \(Format.peers(record.peers))" : ""
+            Text("\(Format.bytes(reading.received))\(total)\(left)\(peers)")
         case .queued:
             if let reason = model.waitReason(for: record) {
                 // Each wait wears the glyph of what it waits for, as Harbour's rows do.

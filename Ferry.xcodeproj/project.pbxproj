@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		A10000000000000000000001 /* FerryKit in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000002 /* FerryKit */; };
+		A100000000000000000000F0 /* FerryTorrent in Frameworks */ = {isa = PBXBuildFile; productRef = A100000000000000000000F1 /* FerryTorrent */; };
 		A100000000000000000000BA /* FerryKit in Frameworks */ = {isa = PBXBuildFile; productRef = A100000000000000000000B9 /* FerryKit */; };
 		A100000000000000000000BB /* Design.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100000000000000000000BC /* Design.swift */; };
 		A100000000000000000000BD /* Fault.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100000000000000000000BE /* Fault.swift */; };
@@ -66,6 +67,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A10000000000000000000001 /* FerryKit in Frameworks */,
+				A100000000000000000000F0 /* FerryTorrent in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -133,6 +135,7 @@
 			name = Ferry;
 			packageProductDependencies = (
 				A10000000000000000000002 /* FerryKit */,
+				A100000000000000000000F1 /* FerryTorrent */,
 			);
 			productName = Ferry;
 			productReference = A10000000000000000000010 /* Ferry.app */;
@@ -497,6 +500,11 @@
 		A100000000000000000000B9 /* FerryKit */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = FerryKit;
+		};
+		A100000000000000000000F1 /* FerryTorrent */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A10000000000000000000003 /* XCLocalSwiftPackageReference "FerryKit" */;
+			productName = FerryTorrent;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

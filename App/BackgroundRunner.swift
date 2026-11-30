@@ -1,5 +1,6 @@
 import BackgroundTasks
 import FerryKit
+import FerryTorrent
 import GRDB
 import Foundation
 import Network
@@ -16,6 +17,10 @@ final class BackgroundRunner {
     let store: Store
     let engine: DownloadEngine
     let handoff: RangeHandoff
+    /// Torrents and magnet links, through one libtorrent session; nil when the session could not
+    /// open, and such a download then waits in the queue. Finished ones go to Ferry's own
+    /// folder for now: a chosen save folder is a later slice of Phase 4.
+    let torrents: TorrentEngine?
     /// Bytes free where downloads land, as the engine measures it (a test can pretend).
     let freeSpace: @Sendable () -> Int64?
     private let latest = LatestProgress()
@@ -97,6 +102,14 @@ final class BackgroundRunner {
         }, delivering: { body in
             storeSuspension.delivering(body)
         })
+        do {
+            torrents = try TorrentEngine(store: store, directory: directory, partials: Self.partials) { event in
+                logRelay.note(event)
+            }
+        } catch {
+            torrents = nil
+            EventLog.shared.append("torrent-session-failed \(error)")
+        }
         logRelay.runner = self
         observeAppState()
         observeNetwork()
@@ -111,6 +124,7 @@ final class BackgroundRunner {
     /// Starts the queue and, while the app is on screen, asks for continued processing time.
     func start() {
         guard !measurementEnded else { return }
+        if let torrents { Task { await torrents.start() } }
         // A run is under way: the engine fills any free slot from the queue as it stands. Ignored
         // until the run ended, a link added beside one running download waited for it to finish.
         if starting {

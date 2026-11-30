@@ -151,7 +151,7 @@ Slices, each shipped through `scripts/check.sh` with its own tests:
 
 1. Done 2026-11-30: `scripts/build-libtorrent.sh` builds libtorrent 2.0.15 and Boost 1.92.0 from SHA-256-pinned releases, with the shim, into `FerryKit/Vendor/FerryLT.xcframework` (not committed; about 3 minutes); the `FerryTorrent` product holds the session, so the Share extension never links libtorrent.
 1. Done 2026-11-30: `TorrentEngine` runs a queued magnet through one session into the downloads folder, with a numbered name on a clash, pause keeping what arrived, and magnet checking without a session. Proof: `TorrentEngineTests`, a loopback seeder found only through the magnet's `x.pe` hint, SHA-256 match.
-1. Next: the app runs both engines, the add sheet's torrent state, and the store fields for info hash, peers and data sent (a v9 migration).
+1. Done 2026-11-30: the app runs both engines; a magnet in the Add sheet is checked and named, its row counts peers, and Pause, Resume and Remove reach it; the v9 migration adds info hash, peers and data sent. Proof: `testAMagnetLinkDownloadsFromPeersAndFinishes` against `ferry-seed`, a seeder `scripts/uitest.sh` runs on the Mac, and `testABadMagnetLinkIsRefusedInWords`.
 1. Then resume data, `.torrent` files and web links to them, choosing files, seeding, trackers with OpenSSL, network changes, and the Local Network permission, in the order listed above.
 
 ## Phase 4b: media links
