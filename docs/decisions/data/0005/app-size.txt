@@ -1,0 +1,12 @@
+# YTSpike.app, Release, iphoneos arm64, unsigned (./build.sh device), 2026-11-19. du -sk in KiB.
+app total                         97856
+YTSpike executable (Swift, FerryKit, GRDB; not added by Python)   5635  (5769792 bytes)
+python/ (CPython 3.14 standard library)   53952
+  of which lib/python3.14/test           37652
+  of which idlelib, ensurepip, tkinter    4116
+app_packages/ (yt-dlp, yt-dlp-ejs, certifi)   13024
+Frameworks/ (Python.framework 5244 + 67 extension-module frameworks)   25212
+added by Python and yt-dlp (python + app_packages + Frameworks)   92188
+zipped (ditto -c -k): whole app 27673791 bytes; executable alone 1730601 bytes
+pruned estimate (test, idlelib, ensurepip, tkinter, turtledemo removed): 55976 KiB on disk, 16531403 bytes zipped
+# Debug iphonesimulator arm64 build for comparison: 105900 KiB.

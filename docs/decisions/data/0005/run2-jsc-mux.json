@@ -1,0 +1,42 @@
+{
+ "avfoundation_duration_stream-135.mp4": 634.5666666666667,
+ "avfoundation_duration_stream-258.m4a": 634.58,
+ "download_135": {
+  "bytes": 28207144,
+  "connections": 4,
+  "expected_filesize": 28207144,
+  "ext": "mp4",
+  "retries": 0,
+  "seconds": 20.176698916
+ },
+ "download_258": {
+  "bytes": 30767611,
+  "connections": 4,
+  "expected_filesize": 30767611,
+  "ext": "m4a",
+  "retries": 0,
+  "seconds": 22.795404333
+ },
+ "expected_duration": 635,
+ "fixup_stream-135.mp4": [
+  "mvhd=9746944",
+  "tkhd=9746944",
+  "elst=9746944",
+  "mdhd=9746944"
+ ],
+ "fixup_stream-258.m4a": [
+  "mvhd=30461952",
+  "tkhd=30461952",
+  "mdhd=30461952"
+ ],
+ "inputs_bytes": 58974755,
+ "mux_seconds": 16.65577675,
+ "muxed_bytes": 58939168,
+ "muxed_duration": 634.5666666666667,
+ "played_seconds_after_3s": 3.044965209,
+ "player_status": "readyToPlay",
+ "tracks": [
+  "vide:avc1",
+  "soun:aac "
+ ]
+}
