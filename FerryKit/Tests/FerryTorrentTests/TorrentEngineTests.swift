@@ -122,7 +122,10 @@ struct TorrentEngineTests {
         try store.update(id) { $0.state = .queued; $0.receivedBytes = 0 }
         let second = try engine(store, in: seed.root)
         await second.start()
-        try await waitUntil(seconds: 10) { ((try? store.download(id))?.receivedBytes ?? 0) >= paused }
+        // Resume data vouches for whole pieces, and the last count also had blocks of one not yet
+        // complete: it failed 1 run in 6 at >= paused, 2,981,888 trusted against 3,047,424 counted
+        // (2026-11-30). A check of the zeroed file would trust nothing, so most of it is the proof.
+        try await waitUntil(seconds: 10) { ((try? store.download(id))?.receivedBytes ?? 0) >= paused - (1 << 20) }
         try await second.halt([id]) { $0.state = .paused }
     }
 
