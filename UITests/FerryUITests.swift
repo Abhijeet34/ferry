@@ -980,6 +980,23 @@ final class FerryUITests: XCTestCase {
         XCTAssertTrue(row.waitForNonExistence(timeout: 3), "the removed download stayed in the results")
     }
 
+    /// The whole queue in one tap, and back: Select took three for what is most often all of it.
+    func testPauseAllThenResumeAll() {
+        launch()
+        let pauseAll = app.buttons["Pause all"]
+        XCTAssertTrue(pauseAll.waitForExistence(timeout: 5))
+        pauseAll.tap()
+        XCTAssertTrue(app.staticTexts["Downloading"].waitForNonExistence(timeout: 10), "Pause all left a download running")
+        let resumeAll = app.buttons["Resume all"]
+        XCTAssertTrue(resumeAll.waitForExistence(timeout: 5), "nothing offers the way back")
+        XCTAssertTrue(app.staticTexts["5 downloads paused"].exists, "the queue line does not say what is paused")
+        XCTAssertTrue(app.staticTexts["Needs attention"].exists, "Pause all touched a failed download")
+        shot("queue-all-paused")
+        resumeAll.tap()
+        XCTAssertTrue(app.staticTexts["Downloading"].waitForExistence(timeout: 10), "Resume all did not start the queue")
+        XCTAssertTrue(app.buttons["Pause all"].waitForExistence(timeout: 5))
+    }
+
     func testQueueSelectPausesResumesAndRemovesSeveral() {
         launch()
         // Select joins the toolbar once the queue has rows; on the phone a tap made while it

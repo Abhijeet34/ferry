@@ -18,8 +18,8 @@ struct QueueView: View {
 
     var body: some View {
         SelectableList {
-            // Only while something is moving or waiting; a queue of faults has no progress to show.
-            if model.queue.contains(where: { $0.state == .active || $0.state == .queued }) {
+            // While something moves, waits or is paused; a queue of faults has no progress to show.
+            if model.queue.contains(where: { $0.state == .active || $0.state == .queued || $0.state == .paused }) {
                 Section {
                     QueueHeader(model: model)
                 }
@@ -140,18 +140,45 @@ private struct QueueHeader: View {
     var body: some View {
         let reading = model.queueReading
         let waiting = model.queue.filter { $0.state == .queued || $0.state == .paused }.count
-        VStack(alignment: .leading, spacing: 8) {
-            if !model.queue.isEmpty {
-                FerryLine(fraction: reading.total.map { $0 > 0 ? Double(reading.received) / Double($0) : 0 } ?? 0, speed: reading.bytesPerSecond)
+        let pausable = model.queue.filter(AppModel.pausable).compactMap(\.id)
+        let paused = model.queue.filter { $0.state == .paused }.compactMap(\.id)
+        HStack(alignment: .center, spacing: 8) {
+            VStack(alignment: .leading, spacing: 8) {
+                if !pausable.isEmpty {
+                    FerryLine(fraction: reading.total.map { $0 > 0 ? Double(reading.received) / Double($0) : 0 } ?? 0, speed: reading.bytesPerSecond)
+                }
                 // One Text, so at large sizes it wraps as a sentence instead of splitting into columns.
-                rateLine(reading, waiting: waiting)
-                .font(.legible(.subheadline))
-                .foregroundStyle(Palette.slate)
-                .monospacedDigit()
-                .contentTransition(.identity)
+                (pausable.isEmpty ? Text(paused.count == 1 ? "1 download paused" : "\(paused.count) downloads paused") : rateLine(reading, waiting: waiting))
+                    .font(.legible(.subheadline))
+                    .foregroundStyle(Palette.slate)
+                    .monospacedDigit()
+                    .contentTransition(.identity)
+            }
+            .accessibilityElement(children: .combine)
+            // The whole queue in one tap, at the end of the line that speaks for the whole queue:
+            // Select takes three taps for what is most often all of it. Resume all puts them back
+            // in line, as Select's Resume does.
+            if !pausable.isEmpty {
+                queueKey("Pause all", icon: "pause.circle") { model.pause(pausable) }
+            } else if !paused.isEmpty {
+                queueKey("Resume all", icon: "play.circle") { model.resume(paused) }
             }
         }
-        .accessibilityElement(children: .combine)
+    }
+
+    private func queueKey(_ title: String, icon: String, run: @escaping () -> Void) -> some View {
+        Button(action: run) {
+            Image(systemName: icon)
+                .font(.system(size: 22, weight: .regular))
+                .foregroundStyle(Palette.ink)
+                .contentTransition(.symbolEffect(.replace))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(title)
+        .accessibilityIdentifier("queue \(title)")
+        .padding(.trailing, -6)
     }
 
     private func rateLine(_ reading: LiveMeter.Reading, waiting: Int) -> Text {
