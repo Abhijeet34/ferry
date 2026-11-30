@@ -56,6 +56,9 @@ public struct DownloadRecord: Codable, Sendable, Equatable, Identifiable, Fetcha
     /// A finished torrent still shared, and until when: it stops once it has sent this many times
     /// its size; 0 shares it until the owner stops it. Nil when it is not shared.
     public var seedGoal: Double? = nil
+    /// `seedGoal` on a torrent not yet finished is the owner's choice in Add, kept until it
+    /// finishes: a ratio as above, or this for Off. nil there follows Settings.
+    public static let notShared = -1.0
     /// When the current sharing began.
     public var seedingSince: Date? = nil
 

@@ -203,6 +203,8 @@ struct AddSheet: View {
     /// A torrent's files when Ferry has its .torrent, and the owner's choice of them.
     @State private var torrentFiles: [TorrentFile]?
     @State private var wantedFiles: [Bool]?
+    /// Settings' choice to begin with; this torrent's own once changed here.
+    @State private var share = Seeding.goal
     @State private var choosingFiles = false
     @State private var probing: Task<Void, Never>?
 
@@ -320,6 +322,25 @@ struct AddSheet: View {
                             .font(.legible(.body).monospacedDigit())
                         if let files = torrentFiles {
                             filesRow(files)
+                        }
+                        ChoiceRow(title: "Share after downloading", selection: $share, choices: Seeding.Goal.allCases, name: \.title)
+                        // Only with Keep going on: iOS suspends Ferry soon after it leaves the
+                        // screen, and a suspended Ferry starts nothing at its time (PLAN.md Phase 3b).
+                        // No When there is room: a magnet's size is unknown until it starts.
+                        if KeepAlive.enabled {
+                            ChoiceRow(title: "Start", selection: Binding(get: { start }, set: { start = $0; startChosen = true }),
+                                      choices: [.now, .tonight, .later], name: \.title)
+                            if start == .later {
+                                DatePicker("Start at", selection: $startTime, in: Date.now..., displayedComponents: [.date, .hourAndMinute])
+                            }
+                        } else {
+                            LabeledContent("Start", value: StartChoice.now.title)
+                        }
+                    } footer: {
+                        if KeepAlive.enabled {
+                            if start != .now { Text("Ferry keeps running until then, which uses battery.") }
+                        } else {
+                            Text("To start a torrent later, turn on Keep going when iOS would stop in Settings.")
                         }
                     }
                     .card()
@@ -624,7 +645,7 @@ struct AddSheet: View {
         }
         do {
             try model.add(fromTorrentFile ?? link, sha256: checksum, fileName: saveAs, startAfter: startAfter, waitsForRoom: start == .room,
-                          wanted: wantedFiles)
+                          wanted: wantedFiles, share: { if case .magnet = probe { share } else { nil } }())
             dismiss()
         } catch StoreError.invalidChecksum {
             probe = .refused("A checksum is 64 letters and numbers. Check the one you pasted.")

@@ -229,6 +229,44 @@ struct TorrentEngineTests {
     }
 
     /// While sharing is not allowed (on cellular, say) nothing is shared, and the goal waits.
+    /// The choice made in Add wins over Settings' when the torrent finishes: Off there means it
+    /// is not shared with Settings sharing, and a goal there shares it with Settings off.
+    @Test func theChoiceInAddWinsOverSettingsWhenATorrentFinishes() async throws {
+        for (chosen, setting, shared) in [(DownloadRecord.notShared, 1.0 as Double?, false), (2.0, nil, true)] {
+            let seed = try await seed(upload: 1 << 20)
+            defer { try? FileManager.default.removeItem(at: seed.root) }  // best effort: a temporary fixture
+            let store = try Store.inMemory()
+            let id = try #require(try store.add(url: seed.magnet).id)
+            try store.update(id) { $0.seedGoal = chosen }
+            let downloads = seed.root.appending(path: "Downloads")
+            try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
+            let engine = try TorrentEngine(store: store, directory: downloads, partials: seed.root.appending(path: "Partial"),
+                                           listen: "127.0.0.1:0", discovery: false, seedGoal: { setting })
+            await engine.start()
+            try await waitUntil(seconds: 60) { (try? store.download(id))?.state == .completed }
+            for _ in 0..<20 where await engine.seedingIDs.isEmpty == shared { try await Task.sleep(for: .milliseconds(100)) }
+            #expect(await engine.seedingIDs == (shared ? [id] : []), "chosen \(chosen) with Settings at \(String(describing: setting))")
+            #expect(try store.download(id)?.seedGoal == (shared ? chosen : nil))
+            if shared { await engine.stopSharing([id]) }
+        }
+    }
+
+    /// A torrent set to start later waits for its time with the engine running, then starts by
+    /// itself: the beat keeps going while it waits.
+    @Test func aScheduledTorrentStartsAtItsTimeAndNotBefore() async throws {
+        let seed = try await seed(upload: 1 << 20)
+        defer { try? FileManager.default.removeItem(at: seed.root) }  // best effort: a temporary fixture
+        let store = try Store.inMemory()
+        let id = try #require(try store.add(url: seed.magnet, startAfter: Date().addingTimeInterval(3)).id)
+        let engine = try engine(store, in: seed.root)
+        await engine.start()
+        #expect(await engine.runningIDs.isEmpty, "a torrent started before its time")
+        try await Task.sleep(for: .seconds(1))
+        #expect(await engine.runningIDs.isEmpty, "a torrent started before its time")
+        try await waitUntil(seconds: 10) { (try? store.download(id))?.state == .active || (try? store.download(id))?.state == .completed }
+        try await waitUntil(seconds: 60) { (try? store.download(id))?.state == .completed }
+    }
+
     @Test func sharingWaitsWhileItIsNotAllowed() async throws {
         let seed = try await seed(upload: 1 << 20)
         defer { try? FileManager.default.removeItem(at: seed.root) }  // best effort: a temporary fixture

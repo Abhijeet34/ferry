@@ -484,7 +484,9 @@ public actor TorrentEngine {
 
     private func finish(_ id: Int64, _ handle: Int32, name: String, bytes: Int64, infoHash: String) {
         // Shared from where it lands, which takes its resume data with every piece.
-        let goal = seedGoal()
+        // The owner's choice in Add, when made, before Settings' (PLAN.md Phase 4).
+        let chosen = ((try? store.download(id)) ?? nil)?.seedGoal
+        let goal = chosen.map { $0 < 0 ? nil : $0 } ?? seedGoal()
         if goal != nil { save(id, handle) }
         drop(id, handle)
         let preferred = FileName.sanitize(name)

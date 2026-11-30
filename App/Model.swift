@@ -317,12 +317,15 @@ final class AppModel {
 
     /// `wanted` is a torrent's chosen files in its order, nil for every file.
     func add(_ text: String, sha256: String?, fileName: String? = nil, startAfter: Date? = nil, waitsForRoom: Bool = false,
-             wanted: [Bool]? = nil) throws {
+             wanted: [Bool]? = nil, share: Seeding.Goal? = nil) throws {
         guard let store else { return }
         let checksum = sha256?.trimmingCharacters(in: .whitespacesAndNewlines)
         let record = try store.add(url: text, sha256: (checksum?.isEmpty ?? true) ? nil : checksum, fileName: fileName,
                                    startAfter: startAfter, waitsForRoom: waitsForRoom)
         recordInfoHash(record)
+        if let share, record.kind == .torrent, let id = record.id {
+            try store.update(id) { $0.seedGoal = share.ratio ?? DownloadRecord.notShared }
+        }
         // Kept before the queue starts, so a skipped file is never begun.
         if let wanted, wanted.contains(false), let id = record.id, let torrents = runner?.torrents {
             try torrents.keepChoice(id, wanted: wanted)

@@ -917,6 +917,49 @@ final class FerryUITests: XCTestCase {
         XCTAssertTrue(stop.waitForNonExistence(timeout: 5), "Stop sharing did not stop it")
     }
 
+    /// Sharing chosen for one torrent in Add, with Settings' sharing off: that torrent is shared.
+    func testSharingChosenInAddSharesThatTorrent() throws {
+        let magnet = try XCTUnwrap(ProcessInfo.processInfo.environment["FERRY_MAGNET"], "uitest.sh started no seeder")
+        app.launchArguments = ["-ferryReset", "YES", "-saveFolderAsked", "YES"]
+        app.launch()
+        typeLink(magnet)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Magnet link'")).firstMatch.waitForExistence(timeout: 5))
+        let menu = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Share after downloading'")).firstMatch
+        XCTAssertTrue(menu.waitForExistence(timeout: 5), "Add offers no sharing choice for a torrent")
+        let chosen = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Share after downloading' AND label CONTAINS 'Until you stop it'")).firstMatch
+        choose("Until you stop it", from: menu, until: chosen)
+        XCTAssertTrue(chosen.exists, "the choice did not take")
+        shot("add-torrent-share-choice")
+        app.buttons["Download"].firstMatch.tap()
+        tab("Finished")
+        let sharing = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Sharing'")).firstMatch
+        XCTAssertTrue(sharing.waitForExistence(timeout: 90), "the torrent shared from Add is not shared")
+    }
+
+    /// A torrent can be set to start later only with Keep going on, since a suspended Ferry starts
+    /// nothing; without it, Add says what to turn on.
+    func testATorrentStartsLaterOnlyWithKeepGoingOn() throws {
+        let magnet = try XCTUnwrap(ProcessInfo.processInfo.environment["FERRY_MAGNET"], "uitest.sh started no seeder")
+        app.launchArguments = ["-ferryReset", "YES", "-saveFolderAsked", "YES"]
+        app.launch()
+        typeLink(magnet)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Magnet link'")).firstMatch.waitForExistence(timeout: 5))
+        let hint = app.staticTexts["To start a torrent later, turn on Keep going when iOS would stop in Settings."]
+        XCTAssertTrue(reveal(hint), "Add does not say how to start a torrent later")
+        app.buttons["Cancel"].firstMatch.tap()
+
+        flip("Keep going when iOS would stop")
+        typeLink(magnet)
+        let start = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Start'")).firstMatch
+        XCTAssertTrue(reveal(start), "Add offers no Start for a torrent with Keep going on")
+        let key = app.buttons["Add to queue"].firstMatch
+        choose("Tonight", from: start, until: key)
+        shot("add-torrent-start-tonight")
+        key.tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Starts after'")).firstMatch.waitForExistence(timeout: 10),
+                      "the torrent's row does not say when it starts")
+    }
+
     /// On cellular with Use cellular data off, a torrent waits for Wi-Fi as a web download does.
     func testATorrentWaitsForWiFiWithCellularOff() throws {
         let magnet = try XCTUnwrap(ProcessInfo.processInfo.environment["FERRY_MAGNET"], "uitest.sh started no seeder")

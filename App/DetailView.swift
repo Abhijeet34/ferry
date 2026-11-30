@@ -237,7 +237,13 @@ struct DetailView: View {
                 LabeledContent("Connections", value: "\(open)")
             }
             if let host = record.host { LabeledContent("From", value: host) }
-            if record.kind == .torrent { torrentFacts(record) }
+            if record.kind == .torrent {
+                torrentFacts(record)
+                if let goal = record.seedGoal {
+                    LabeledContent("After downloading", value: goal < 0 ? "Not shared"
+                        : (Seeding.Goal.allCases.first { $0.ratio == goal }?.title ?? "Shared"))
+                }
+            }
             if ranges != nil {
                 LabeledContent("Resumes if the connection drops") {
                     Label("Yes", systemImage: "checkmark").labelStyle(TightLabel()).foregroundStyle(Palette.ok)
