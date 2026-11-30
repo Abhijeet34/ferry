@@ -370,6 +370,12 @@ final class AppModel {
 
     func resume(_ id: Int64) {
         guard let runner else { return }
+        // A torrent waits for a free slot, which web downloads take first: run now through the
+        // web engine stopped a web download for it and left it marked running with no slot.
+        if download(id)?.kind == .torrent {
+            resume([id])
+            return
+        }
         Task {
             do {
                 try await runner.engine.runNow(id) {
@@ -492,7 +498,13 @@ final class AppModel {
                 try store.remove(id: id)
                 // Best effort: a partial file left behind is only wasted space, not a wrong result.
                 try? FileManager.default.removeItem(at: runner.engine.partialFile(for: id))
-                if let folder = runner.torrents?.partialFolder(for: id) { try? FileManager.default.removeItem(at: folder) }
+                runner.torrents?.discard(id)
+                // The kept .torrent goes with the last download of it; until then, another
+                // download of the same torrent still needs its file list.
+                if let hash = record.infoHash, let torrents = runner.torrents, (try? store.latest(infoHash: hash)) == nil,
+                   let kept = TorrentFiles.kept(infoHash: hash, in: torrents.library) {
+                    try? FileManager.default.removeItem(at: kept)
+                }
                 if pending.deleteFile, record.state == .completed {
                     // A folder Ferry can no longer open (a drive unplugged, access withdrawn) kept
                     // the file with no word to the owner, who had asked for it deleted.
@@ -529,8 +541,10 @@ final class AppModel {
         guard let runner, !ids.isEmpty else { return }
         Task {
             do {
-                // Torrents first: their engine lets go of them, then the rows change with the rest.
-                try await runner.torrents?.halt(ids)
+                // Torrents first: their engine lets go of them and changes their rows in the same
+                // step, since a row left active with no torrent behind it is restarted by the next
+                // beat; then the rest change.
+                try await runner.torrents?.halt(ids, update: update)
                 try await runner.engine.halt(ids, update: update)
             } catch {
                 notice = "Ferry could not change the download. \(error.localizedDescription)"
