@@ -938,8 +938,14 @@ final class FerryUITests: XCTestCase {
 
     func testQueueSelectPausesResumesAndRemovesSeveral() {
         launch()
-        app.buttons["Select"].tap()
-        XCTAssertFalse(app.buttons["Queue"].firstMatch.exists, "the tab bar stayed under the selection bar")
+        // Select joins the toolbar once the queue has rows; on the phone a tap made while it
+        // slides in is lost, so tap until picking starts.
+        for _ in 0..<3 where !app.buttons["Select all"].exists {
+            app.buttons["Select"].tap()
+            _ = app.buttons["Select all"].waitForExistence(timeout: 2)
+        }
+        XCTAssertTrue(app.buttons["Select all"].exists, "Select did not start picking")
+        XCTAssertTrue(app.buttons["Queue"].firstMatch.waitForNonExistence(timeout: 3), "the tab bar stayed under the selection bar")
         let pause = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Pause '")).firstMatch
         let resume = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Resume '")).firstMatch
         let remove = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Remove '")).firstMatch
