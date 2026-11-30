@@ -19,8 +19,8 @@ Both need to run outside the agent sandbox:
 
 `scripts/check.sh` is the gate every change passes before it is committed, about 4 min: the engine tests, an unsigned iOS build of the app, `repo-standard check`, the docs shape rule, Markdown, a secret scan, zizmor and shellcheck; `--fast` skips the iOS build.
 It replaces macOS CI, which the owner turned down on cost; GitHub Actions runs only the dependency-advisory caller.
-`cd FerryKit && swift test` alone runs the engine, store and torrent tests, 150 tests in about 110 s.
-`scripts/uitest.sh [simulator]` runs the 61 UI tests against `scripts/test-server.py` in about 30 min, and exports each screen's screenshot; run it outside the sandbox.
+`cd FerryKit && swift test` alone runs the engine, store and torrent tests, 157 tests in about 3 min.
+`scripts/uitest.sh [simulator]` runs the 67 UI tests against `scripts/test-server.py` in about 30 min, and exports each screen's screenshot; run it outside the sandbox.
 On a simulator it grants Ferry Paste from Other Apps in the simulator's TCC store, and builds libtorrent first if a clone lacks it.
 `TEST_RUNNER_FERRY_TOUR=1` adds a screen tour in light and dark for design review (`UITests/FerryTourTests.swift`).
 Runs share one build cache, `$TMPDIR/ferry-uitest-derived` (`UITEST_DERIVED` overrides it); a run's own folder holds only its results and screenshots.
