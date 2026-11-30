@@ -22,7 +22,7 @@ Both need to run outside the agent sandbox:
 It replaces macOS CI, which the owner turned down on cost; GitHub Actions runs only the dependency-advisory caller.
 `cd FerryKit && swift test` alone runs the engine, store and torrent tests, 168 tests in about 3 min.
 `python3.14 -I Python/test_ferry_media.py` runs the media-link tests on the Mac's CPython 3.14, the version Ferry embeds, in seconds.
-`scripts/uitest.sh [simulator]` runs the 75 UI tests (5 skip on a simulator: 3 device measurements, the design tour, and one for a screen that turns to two columns) against `scripts/test-server.py` in about 30 min, and exports each screen's screenshot; run it outside the sandbox.
+`scripts/uitest.sh [simulator]` runs the 76 UI tests (5 skip on a simulator: 3 device measurements, the design tour, and one for a screen that turns to two columns) against `scripts/test-server.py` in about 30 min, and exports each screen's screenshot; run it outside the sandbox.
 On a simulator it grants Ferry Paste from Other Apps in the simulator's TCC store, and builds libtorrent first if a clone lacks it.
 `TEST_RUNNER_FERRY_TOUR=1` adds a screen tour in light and dark for design review (`UITests/FerryTourTests.swift`).
 Runs share one build cache, `$TMPDIR/ferry-uitest-derived` (`UITEST_DERIVED` overrides it); a run's own folder holds only its results and screenshots.
