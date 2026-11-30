@@ -57,6 +57,10 @@ final class BackgroundRunner {
     /// Whether a torrent runs, waits to run or shares, as the last beat saw it: read at once on
     /// leaving Ferry, before the store is suspended, since the next beat may come too late.
     private var torrentsBusy = false
+    /// Whether the torrent engine was last told Ferry is away, and the store held open while it
+    /// steps them aside, since that writes each row back to the queue.
+    private var torrentsAway = false
+    private var parkingTorrents = false
     /// A refused request is not asked again at once: the beat asks whenever bytes move with no
     /// task, and on a simulator, where iOS has none to give, that logged a refusal every second.
     private var continuedRefusedAt = Date.distantPast
@@ -470,6 +474,7 @@ final class BackgroundRunner {
         let background = appState != "active"
         // The keep-alive holds the process running, so torrents keep writing to the store.
         let suspended = background && task == nil && !handlingSessionEvents && !pausingAll && !lending && !keepAlive.playing
+            && !parkingTorrents
         storeSuspension.set(wanted: suspended)
     }
 
@@ -499,11 +504,17 @@ final class BackgroundRunner {
             let sums = (try? store.webByteTotals(finishedSince: runBegan)) ?? (received: 0, total: 0)
             let running = ((try? store.unfinished()) ?? []).filter { $0.state == .active }
             SpeedLimit.updateShares(web: running.count { $0.kind == .http }, torrent: running.count { $0.kind == .torrent })
-            let torrentWork = ((try? store.unfinished()) ?? []).contains {
-                $0.kind == .torrent && ($0.state == .active || ($0.state == .queued && hold == nil))
+            // Unreadable while the store is suspended: the last answer stands, so a keep-alive a
+            // call interrupted is still wanted when the call ends.
+            if let rows = try? store.unfinished() {
+                let torrentWork = rows.contains {
+                    $0.kind == .torrent && ($0.state == .active || ($0.state == .queued && hold == nil))
+                }
+                let sharing = await !(torrents?.seedingIDs.isEmpty ?? true)
+                // Away, the engine has let its sharers go; the rows still say what is to be shared.
+                let toShare = torrentsAway && !((try? store.downloads(matching: .seeding)) ?? []).isEmpty
+                torrentsBusy = torrentWork || sharing || toShare
             }
-            let sharing = await !(torrents?.seedingIDs.isEmpty ?? true)
-            torrentsBusy = torrentWork || sharing
             applyKeepAlive()
             if keepAlive.playing, sampleCount % 60 == 0 { noteBattery() }
             var bytes = sums.received
@@ -668,11 +679,33 @@ final class BackgroundRunner {
     private func applyKeepAlive() {
         let was = keepAlive.playing
         keepAlive.set(KeepAlive.enabled && appState != "active" && torrentsBusy)
-        guard keepAlive.playing != was else { return }
+        stepTorrentsAside(appState != "active" && !keepAlive.playing)
+        // Each time, not only on a change: a call stops the silence without the runner asking.
         updateSuspension()
+        guard keepAlive.playing != was else { return }
         // The battery level goes in the log while it plays: its cost is decision 0002's open question.
         UIDevice.current.isBatteryMonitoringEnabled = keepAlive.playing
         if keepAlive.playing { noteBattery() }
+    }
+
+    /// Off screen with nothing keeping Ferry running, iOS suspends it and closes every socket, so
+    /// torrents go back to the queue with their resume data first, under a short background task
+    /// with the store held open; they carry on when Ferry is back or the keep-alive plays.
+    private func stepTorrentsAside(_ away: Bool) {
+        guard let torrents, away != torrentsAway else { return }
+        torrentsAway = away
+        parkingTorrents = true
+        let application = UIApplication.shared
+        var background = UIBackgroundTaskIdentifier.invalid
+        background = application.beginBackgroundTask(withName: "ferry.torrents-away") {
+            application.endBackgroundTask(background)
+        }
+        Task {
+            await torrents.setAway(away)
+            parkingTorrents = false
+            updateSuspension()
+            application.endBackgroundTask(background)
+        }
     }
 
     private func noteBattery() {

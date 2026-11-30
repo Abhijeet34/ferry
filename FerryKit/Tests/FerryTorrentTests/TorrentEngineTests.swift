@@ -303,6 +303,51 @@ struct TorrentEngineTests {
         try await waitUntil(seconds: 60) { (try? store.download(id))?.state == .completed }
     }
 
+    /// Leaving Ferry with no keep-alive: a running torrent steps back into the queue with what it
+    /// has and its resume data, a shared one stops, and both carry on on return. Before, they ran
+    /// on into a suspended store, which refused every write (simulator, 2026-11-30).
+    @Test func torrentsStepAsideWhileFerryIsAwayAndCarryOnAfter() async throws {
+        let seed = try await seed(bytes: 8 << 20, upload: 2 << 20)
+        defer { try? FileManager.default.removeItem(at: seed.root) }  // best effort: a temporary fixture
+        let store = try Store.inMemory()
+        let id = try #require(try store.add(url: seed.magnet).id)
+        let engine = try engine(store, in: seed.root)
+        await engine.start()
+        try await waitUntil(seconds: 30) { ((try? store.download(id))?.receivedBytes ?? 0) > 0 }
+        await engine.setAway(true)
+        #expect(await engine.runningIDs.isEmpty, "a torrent kept running with Ferry away")
+        let waiting = try #require(try store.download(id))
+        #expect(waiting.state == .queued)
+        #expect(waiting.receivedBytes > 0)
+        #expect(FileManager.default.fileExists(atPath: engine.resumeFile(for: id).path), "no resume data was kept")
+        await engine.start()
+        #expect(await engine.runningIDs.isEmpty, "a start while away ran the torrent")
+        await engine.setAway(false)
+        #expect(await engine.runningIDs == [id])
+        try await waitUntil(seconds: 60) { (try? store.download(id))?.state == .completed }
+    }
+
+    @Test func sharingStopsWhileFerryIsAway() async throws {
+        let seed = try await seed(upload: 1 << 20)
+        defer { try? FileManager.default.removeItem(at: seed.root) }  // best effort: a temporary fixture
+        let store = try Store.inMemory()
+        let id = try #require(try store.add(url: seed.magnet).id)
+        let downloads = seed.root.appending(path: "Downloads")
+        try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
+        let engine = try TorrentEngine(store: store, directory: downloads, partials: seed.root.appending(path: "Partial"),
+                                       listen: "127.0.0.1:0", discovery: false, seedGoal: { 0 })
+        await engine.start()
+        try await waitUntil(seconds: 60) { (try? store.download(id))?.state == .completed }
+        for _ in 0..<50 where await engine.seedingIDs != [id] { try await Task.sleep(for: .milliseconds(100)) }
+        #expect(await engine.seedingIDs == [id], "the finished torrent was not shared")
+        await engine.setAway(true)
+        #expect(await engine.seedingIDs.isEmpty, "sharing went on with Ferry away")
+        #expect(try store.download(id)?.seedGoal == 0, "the goal was dropped while away")
+        await engine.setAway(false)
+        #expect(await engine.seedingIDs == [id])
+        await engine.stopSharing([id])
+    }
+
     /// LSD, UPnP and NAT-PMP start off, since they prompt for Local Network access; the switch
     /// turns them on, and an engine that may not use discovery never does, even with a torrent.
     @Test func localDiscoveryWaitsToBeTurnedOn() async throws {

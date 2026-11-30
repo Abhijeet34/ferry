@@ -40,6 +40,9 @@ public actor TorrentEngine {
     /// Why the queue waits (no connection, cellular with it off, Low Power Mode), as the web
     /// engine waits; torrents give their slots back and wait with it.
     private var hold: QueueHold?
+    /// Ferry is off screen with nothing keeping it running: iOS will suspend it and close every
+    /// socket, so torrents step aside with their resume data rather than die mid-write.
+    private var away = false
     /// Placed in the save folder but not yet recorded as finished: the write is tried again each
     /// beat, and the torrent is never added again meanwhile, which would fetch it a second time.
     private var placed: [Int64: @Sendable (inout DownloadRecord) -> Void] = [:]
@@ -155,6 +158,17 @@ public actor TorrentEngine {
         tick()
     }
 
+    /// Ferry left the screen with no keep-alive (true), or came back (false). Away, running
+    /// torrents go back to the queue and sharing stops, all before iOS suspends the store; back,
+    /// they carry on from their resume data (spec: torrents pause when Ferry leaves).
+    public func setAway(_ away: Bool) {
+        guard away != self.away else { return }
+        self.away = away
+        onEvent("torrent-away \(away)")
+        start()
+        tick()
+    }
+
     /// The network changed (Wi-Fi to cellular, say): sockets bound to the old address are opened
     /// again rather than left to time out.
     public func networkChanged() {
@@ -225,7 +239,7 @@ public actor TorrentEngine {
             onEvent("torrent-read-failed \(error)")
             return false
         }
-        let slots = hold == nil ? max(0, freeSlots()) : 0
+        let slots = hold == nil && !away ? max(0, freeSlots()) : 0
         while handles.count > slots, let youngest = started.last {
             onEvent("torrent-yielded id=\(youngest)")
             try? halt([youngest]) { $0.state = .queued }
@@ -251,7 +265,7 @@ public actor TorrentEngine {
             return
         }
         // Cellular is the owner's Share on cellular; no connection and Low Power Mode stop it.
-        let allowed = seedingAllowed() && hold != .noConnection && hold != .lowPower
+        let allowed = seedingAllowed() && hold != .noConnection && hold != .lowPower && !away
         let wanted = allowed ? Set(rows.compactMap(\.id)) : []
         for (id, handle) in seeders where !wanted.contains(id) { unshare(id, handle) }
         for record in rows {

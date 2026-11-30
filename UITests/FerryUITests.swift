@@ -952,6 +952,25 @@ final class FerryUITests: XCTestCase {
         XCTAssertGreaterThan(after - before, 9, "the torrent did not keep going in the background (\(before) MB to \(after) MB)")
     }
 
+    /// With Keep going off, a torrent steps back into the queue when Ferry leaves the screen and
+    /// carries on from what it had on return.
+    func testATorrentCarriesOnAfterFerryWasAway() throws {
+        let magnet = try XCTUnwrap(ProcessInfo.processInfo.environment["FERRY_MAGNET"], "uitest.sh started no seeder")
+        app.launchArguments = ["-ferryReset", "YES", "-saveFolderAsked", "YES", "-speedLimit", "512000"]
+        app.launch()
+        typeLink(magnet)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Magnet link'")).firstMatch.waitForExistence(timeout: 5))
+        app.buttons["Download"].firstMatch.tap()
+        let row = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'of 25.2 MB'")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 30), "the torrent never started")
+        XCUIDevice.shared.press(.home)
+        sleep(15)
+        app.activate()
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "the torrent's row was gone on return")
+        XCTAssertGreaterThan(moved(row, over: 6), 1, "the torrent did not carry on after Ferry was away")
+        shot("queue-torrent-after-away")
+    }
+
     func testAMagnetLinkDownloadsFromPeersAndFinishes() throws {
         let magnet = try XCTUnwrap(ProcessInfo.processInfo.environment["FERRY_MAGNET"], "uitest.sh started no seeder")
         app.launchArguments = ["-ferryReset", "YES", "-saveFolderAsked", "YES"]
