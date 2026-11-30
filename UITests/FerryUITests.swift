@@ -737,7 +737,10 @@ final class FerryUITests: XCTestCase {
         app.launch()
         addSheet("\(server)/big/Blender-5.2-macos.dmg?mb=420")
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Not enough space'")).firstMatch.exists, "no space warning")
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS 'When there is room'")).firstMatch.exists, "Start was not set to wait for room")
+        // The one valid start is fixed text, not a menu that offers starts that would fail.
+        // Read as one fixed row, its title and value together.
+        XCTAssertTrue(app.staticTexts["Start, When there is room"].exists, "Start was not set to wait for room")
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS 'When there is room'")).firstMatch.exists, "Start still offers a choice")
         shot("add-not-enough-space")
         app.buttons["Add to queue 420 MB"].tap()
         let waiting = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Waiting for room'")).firstMatch
