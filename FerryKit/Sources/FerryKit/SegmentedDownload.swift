@@ -130,6 +130,9 @@ public final class SegmentedDownload: NSObject, URLSessionDataDelegate, @uncheck
     private let checkingHandler: (@Sendable (Int64) -> Void)?
     /// Read off the delegate queue by the hash loop, so a Stop also ends a long check.
     private let stopRequested = OSAllocatedUnfairLock(initialState: false)
+    /// The probe's session while it waits, so a cancel ends it: a server that took the
+    /// connection and never answered held Pause for the whole request timeout.
+    private let probing = OSAllocatedUnfairLock<URLSession?>(initialState: nil)
 
     /// - Parameters:
     ///   - resume: where an earlier run stopped; ignored, and the file restarted, if the server's
@@ -185,6 +188,7 @@ public final class SegmentedDownload: NSObject, URLSessionDataDelegate, @uncheck
     /// Stops every connection; `run()` then throws `CancellationError`.
     public func cancel() {
         stopRequested.withLock { $0 = true }
+        probing.withLock { $0 }?.invalidateAndCancel()
         delegateQueue.addOperation {
             // A cancel that lands before run() has set up is remembered, not lost.
             self.cancelled = true
@@ -205,7 +209,16 @@ public final class SegmentedDownload: NSObject, URLSessionDataDelegate, @uncheck
 
         let probeSession = URLSession(configuration: config)
         defer { probeSession.finishTasksAndInvalidate() }
-        let probe = try await Probe.run(url, session: probeSession)
+        probing.withLock { $0 = probeSession }
+        // A cancel before this point found no session to end; it is honoured here instead.
+        if stopRequested.withLock({ $0 }) { throw CancellationError() }
+        let probe: ProbeResult
+        do {
+            probe = try await Probe.run(url, session: probeSession)
+        } catch where stopRequested.withLock({ $0 }) {
+            throw CancellationError()
+        }
+        probing.withLock { $0 = nil }
         // A server that sends neither ranges nor a length (chunked encoding) can still be read
         // to the end on one connection; only a ranged download needs the length up front.
         if probe.length == nil && probe.acceptsRanges { throw DownloadError.unknownLength }

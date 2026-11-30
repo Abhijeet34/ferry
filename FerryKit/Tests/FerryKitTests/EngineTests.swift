@@ -225,6 +225,29 @@ struct EngineTests {
         #expect(records.allSatisfy { ($0.fileName?.utf8.count ?? 0) <= 255 })
     }
 
+    /// A server that takes the connection and does not answer held Pause until the request timed
+    /// out, a minute, and on expiry iOS could suspend Ferry before the pause was saved.
+    @Test func pauseEndsAProbeTheServerNeverAnswers() async throws {
+        let dir = try Fixtures.tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var options = RangeServer.Options()
+        options.firstAnswerDelay = 60
+        let served = try await serve(size: Self.mib, in: dir, options)
+        defer { served.server.stop() }
+        let store = try Store.inMemory()
+        let id = try #require(try store.add(url: served.url.absoluteString).id)
+        let engine = try engine(store, in: dir)
+        await engine.start()
+        try await Task.sleep(for: .milliseconds(300))
+        let clock = ContinuousClock()
+        let began = clock.now
+        try await engine.halt([id]) { $0.state = .paused }
+        #expect(clock.now - began < .seconds(2), "Pause waited for the server")
+        let record = try store.download(id)
+        #expect(record?.state == .paused)
+        #expect(record?.lastError == nil, "a Pause was recorded as a failure")
+    }
+
     /// Runs the queue and returns its average rate in bytes a second.
     private func rate(of engine: DownloadEngine, bytes: Int) async -> Double {
         let clock = ContinuousClock()

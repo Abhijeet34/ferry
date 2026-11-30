@@ -63,6 +63,9 @@ public actor DownloadEngine {
     /// Running downloads in the order they started, for choosing who gives up a slot.
     private var started: [Int64] = []
     private var transfers: [Int64: SegmentedDownload] = [:]
+    /// The engine's own probe for a download whose size is not known yet, so Pause and Stop
+    /// can end it; it runs before `transfers` holds the download.
+    private var probes: [Int64: URLSession] = [:]
     /// Being stopped on their own (Pause, Remove): not started again until the change is saved.
     private var halting: Set<Int64> = []
     /// Downloads handed to the background session to start later; the engine leaves them alone
@@ -172,6 +175,7 @@ public actor DownloadEngine {
         wake?.cancel()
         wake = nil
         for transfer in transfers.values { transfer.cancel() }
+        for session in probes.values { session.invalidateAndCancel() }
         for run in Array(runs.values) { await run.value }
     }
 
@@ -191,7 +195,10 @@ public actor DownloadEngine {
             halting.subtract(ids)
             if !stopping { fill() }
         }
-        for id in ids { transfers[id]?.cancel() }
+        for id in ids {
+            transfers[id]?.cancel()
+            probes[id]?.invalidateAndCancel()
+        }
         for id in ids { await runs[id]?.value }
         guard let update else { return }
         var failure: Error?
@@ -405,8 +412,19 @@ public actor DownloadEngine {
             // Probed until the size is known: a name chosen when adding skips only the naming.
             if fileName == nil || record.totalBytes == nil {
                 let session = URLSession(configuration: options.configuration)
-                defer { session.finishTasksAndInvalidate() }
-                let probe = try await Probe.run(url, session: session)
+                probes[id] = session
+                defer {
+                    probes[id] = nil
+                    session.finishTasksAndInvalidate()
+                }
+                // A Pause that came while this run was being set up is honoured before asking.
+                if stopping || halting.contains(id) { throw CancellationError() }
+                let probe: ProbeResult
+                do {
+                    probe = try await Probe.run(url, session: session)
+                } catch where stopping || halting.contains(id) {
+                    throw CancellationError()
+                }
                 let name = fileName ?? probe.fileName
                 fileName = name
                 try store.update(id) { $0.fileName = name; $0.totalBytes = probe.length }
