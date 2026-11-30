@@ -701,7 +701,8 @@ final class FerryUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Show all 5"].waitForExistence(timeout: 5), "the link was not queued")
 
         app.open(URL(string: "magnet:?xt=urn:btih:dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c&dn=Field-Guide")!)
-        XCTAssertTrue(app.staticTexts["Ferry can't download torrents or magnet links yet."].waitForExistence(timeout: 10), "a magnet link did not open in Add")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Magnet link'")).firstMatch.waitForExistence(timeout: 10),
+                      "a magnet link did not open in Add")
     }
 
     /// A copied link fills Add once; closed without downloading, it does not come back each time
