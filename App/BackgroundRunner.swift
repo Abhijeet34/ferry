@@ -164,6 +164,17 @@ final class BackgroundRunner {
                 }
             }
         }
+        // `-ferryAddLater <url>` queues one link set to start `-ferryLaterAfter` seconds out (60
+        // by default) beside the others, for the Stop-withdraws-a-lent-download test.
+        if let later = defaults.string(forKey: "ferryAddLater") {
+            let asked = defaults.double(forKey: "ferryLaterAfter")
+            let seconds = asked > 0 ? asked : 60
+            do {
+                try store.add(url: later, startAfter: Date().addingTimeInterval(seconds))
+            } catch {
+                note("add-failed \(error)")
+            }
+        }
         // Finished downloads spread one every few hours back in time, for long-list checks.
         let seed = defaults.integer(forKey: "ferrySeedFinished")
         if seed > 0 {
@@ -338,6 +349,9 @@ final class BackgroundRunner {
         // run ends the task as soon as the engine goes idle.
         stopping = true
         pausingAll = true
+        // Now, not only when done: with no task left to hold it, the store was still suspended
+        // and every row's Paused was refused (simulator, 2026-11-30).
+        updateSuspension()
         task?.updateTitle("Paused", subtitle: "Open Ferry to resume")
         Task {
             defer {
@@ -348,10 +362,10 @@ final class BackgroundRunner {
             // A scheduled download lent to iOS's session would still start at its time with the
             // row saying Paused. Its chunks have not begun, so they are withdrawn; the next
             // start takes it back from the engine (start()), which here would undo the Stop.
-            if !(await engine.lentIDs).isEmpty {
-                let begun = await handoff.cancelUnstarted()
-                note("stop-withdrew-lent begun=\(begun)")
-            }
+            // Asked of the session, not of lentIDs: a lend under way records its id only after
+            // its chunks exist, and one that had not begun its hand-off sees `stopping`.
+            let begun = await handoff.cancelUnstarted()
+            note("stop-withdrew-lent begun=\(begun)")
             for record in (try? store.unfinished()) ?? [] where record.kind == .http && (record.state == .queued || record.state == .active) {
                 guard let id = record.id else { continue }
                 do {
@@ -604,6 +618,13 @@ final class BackgroundRunner {
                 do {
                     guard try await engine.prepareForLater(id) != nil else {
                         note("lend-skipped id=\(id) no ranges or validator")
+                        continue
+                    }
+                    // Stop may have come while this one was prepared (simulator, 2026-11-30: the
+                    // hand-off landed 5 s after Stop and started at its time). Checked with no
+                    // await before handOff, so Stop cannot slip between the two.
+                    guard !stopping, (try store.download(id))?.state == .queued else {
+                        note("lend-skipped id=\(id) stopped")
                         continue
                     }
                     if try handoff.handOff(downloadID: id, url: url, earliestBegin: record.startAfter, cellular: QueueRules.useCellular) > 0 {

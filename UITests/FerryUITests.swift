@@ -468,6 +468,24 @@ final class FerryUITests: XCTestCase {
                        "an expiry while in use paused the queue")
     }
 
+    /// The owner's Stop pauses a download set to start later too: it was lent to iOS's session on
+    /// the way out, and without withdrawing it iOS fetched it at its time with the row saying
+    /// Paused. The running download keeps Ferry alive in the background for the expiry to land.
+    func testStopWithdrawsADownloadLentToStartLater() {
+        launch(["-ferryAddLater", "\(server)/small/Later.bin?mb=8", "-ferryLaterAfter", "30", "-ferryExpireAfter", "15"])
+        XCUIDevice.shared.press(.home)
+        sleep(45)
+        app.activate()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label ENDSWITH 'downloads paused'")).firstMatch.waitForExistence(timeout: 10),
+                      "Stop did not pause the queue")
+        openShowAll(6)
+        // Its start time passed 15 s before this; untouched it reads "Paused · 0 bytes of 8 MB".
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Later.bin'")).firstMatch
+        XCTAssertTrue(reveal(row))
+        shot("stop-withdrew-lent")
+        XCTAssertEqual(row.label, "Later.bin, Paused · 0 bytes of 8 MB", "iOS fetched the lent download after Stop")
+    }
+
     func testCellularOffWaitsForWiFiAndOnCarriesOn() {
         launch(["-ferryPretendCellular", "YES"])
         flip("Use cellular data")
