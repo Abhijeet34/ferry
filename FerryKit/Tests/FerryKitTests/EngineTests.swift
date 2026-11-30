@@ -122,6 +122,30 @@ struct EngineTests {
         #expect(try store.checkpoint(for: ids[0]) != nil, "the halted download lost what it had")
     }
 
+    @Test func haltingSeveralNeverStartsOneOfThemInAFreedSlot() async throws {
+        let dir = try Fixtures.tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let served = [try await serve(size: 2 * Self.mib, in: dir, name: "a", slow()),
+                      try await serve(size: 2 * Self.mib, in: dir, name: "b", slow()),
+                      try await serve(size: Self.mib, in: dir, name: "c", slow()),
+                      try await serve(size: Self.mib, in: dir, name: "d", slow())]
+        defer { served.forEach { $0.server.stop() } }
+        let store = try Store.inMemory()
+        let ids = try served.map { try #require(try store.add(url: $0.url.absoluteString).id) }
+        let engine = try engine(store, in: dir, atOnce: { 2 })
+        await engine.start()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(Set(await engine.runningIDs) == [ids[0], ids[1]])
+        try await engine.halt(Array(ids[0...2])) { $0.state = .paused }
+        #expect(await engine.runningIDs == [ids[3]], "a freed slot went to a download being paused")
+        await engine.idle()
+
+        let records = try store.downloads()
+        #expect(records.filter { ids[0...2].contains($0.id ?? -1) }.allSatisfy { $0.state == .paused })
+        #expect(records.first { $0.id == ids[2] }?.startedAt == nil, "the queued pick started before it was paused")
+        #expect(records.first { $0.id == ids[3] }?.state == .completed)
+    }
+
     /// Runs the queue and returns its average rate in bytes a second.
     private func rate(of engine: DownloadEngine, bytes: Int) async -> Double {
         let clock = ContinuousClock()

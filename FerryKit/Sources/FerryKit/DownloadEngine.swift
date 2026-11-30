@@ -178,14 +178,27 @@ public actor DownloadEngine {
     /// Stops one download, leaves the others running, and applies `update` before anything can
     /// start it again; a download that is not running is only updated.
     public func halt(_ id: Int64, update: (@Sendable (inout DownloadRecord) -> Void)? = nil) async throws {
-        halting.insert(id)
+        try await halt([id], update: update)
+    }
+
+    /// Several at once, as Select does. Every one is held out of the queue before any is
+    /// cancelled: halted one by one, the slot the first freed went to the next picked download,
+    /// which started only to be stopped. Each is updated even when an earlier one fails.
+    public func halt(_ ids: [Int64], update: (@Sendable (inout DownloadRecord) -> Void)? = nil) async throws {
+        let ids = Set(ids)
+        halting.formUnion(ids)
         defer {
-            halting.remove(id)
+            halting.subtract(ids)
             if !stopping { fill() }
         }
-        transfers[id]?.cancel()
-        await runs[id]?.value
-        if let update { try store.update(id, update) }
+        for id in ids { transfers[id]?.cancel() }
+        for id in ids { await runs[id]?.value }
+        guard let update else { return }
+        var failure: Error?
+        for id in ids {
+            do { try store.update(id) { update(&$0) } } catch { failure = failure ?? error }
+        }
+        if let failure { throw failure }
     }
 
     /// Resume means now: the download runs at once, and when every slot is taken the one that
