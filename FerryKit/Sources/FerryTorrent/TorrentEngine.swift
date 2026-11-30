@@ -83,12 +83,15 @@ public actor TorrentEngine {
             }
             // Finished means every wanted byte arrived and was checked against its piece hash.
             if status.hasMetadata, status.totalWanted > 0, status.totalDone >= status.totalWanted, status.isSeeding {
-                finish(id, handle, name: status.name, bytes: status.totalWanted)
+                finish(id, handle, name: status.name, bytes: status.totalWanted, infoHash: status.infoHash)
                 continue
             }
             do {
                 try store.update(id) {
                     $0.receivedBytes = status.totalDone
+                    $0.peers = Int(status.numPeers)
+                    $0.uploadedBytes = status.totalUpload
+                    if !status.infoHash.isEmpty { $0.infoHash = status.infoHash }
                     if status.hasMetadata {
                         $0.totalBytes = status.totalWanted
                         if !status.name.isEmpty { $0.fileName = FileName.sanitize(status.name) }
@@ -104,19 +107,27 @@ public actor TorrentEngine {
         }
     }
 
-    /// Stops these torrents, keeping what arrived on disk, and applies `update` to each row
-    /// unless it already finished.
+    /// Stops those of these it is running, keeping what arrived on disk, and applies `update` to
+    /// each of their rows unless it already finished. Ids it does not hold are left alone, so the
+    /// app can pass a mixed selection here and to DownloadEngine.halt, which updates every row.
     public func halt(_ ids: [Int64], update: (@Sendable (inout DownloadRecord) -> Void)? = nil) throws {
         var failure: Error?
         for id in ids {
-            if let handle = handles[id] { drop(id, handle) }
-            guard let update else { continue }
-            do { try store.update(id) { if $0.state != .completed { update(&$0) } } } catch { failure = failure ?? error }
+            guard let handle = handles[id] else { continue }
+            drop(id, handle)
+            do {
+                try store.update(id) {
+                    $0.peers = 0
+                    if $0.state != .completed { update?(&$0) }
+                }
+            } catch {
+                failure = failure ?? error
+            }
         }
         if let failure { throw failure }
     }
 
-    private func finish(_ id: Int64, _ handle: Int32, name: String, bytes: Int64) {
+    private func finish(_ id: Int64, _ handle: Int32, name: String, bytes: Int64, infoHash: String) {
         drop(id, handle)
         let preferred = FileName.sanitize(name)
         do {
@@ -129,6 +140,9 @@ public actor TorrentEngine {
                 $0.fileName = placed
                 $0.receivedBytes = bytes
                 $0.totalBytes = bytes
+                $0.peers = 0
+                // A torrent can finish within one beat, before any progress wrote its hash.
+                if !infoHash.isEmpty { $0.infoHash = infoHash }
             }
             onEvent("torrent-finished id=\(id)")
         } catch {

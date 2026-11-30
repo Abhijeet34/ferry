@@ -47,6 +47,12 @@ public struct DownloadRecord: Codable, Sendable, Equatable, Identifiable, Fetcha
     /// Seconds spent fetching, by Ferry's runs and by iOS's session, without pauses or waits:
     /// what "Time downloading" and its average speed are measured over.
     public var activeSeconds: Double = 0
+    /// A torrent's info hash in hex (v1, or v2 when it has no v1), known once it is added.
+    public var infoHash: String? = nil
+    /// Peers a torrent is connected to, as of its engine's last beat.
+    public var peers: Int = 0
+    /// Bytes a torrent has sent to peers, all time.
+    public var uploadedBytes: Int64 = 0
 
     /// The owner's Start choice allows it now: not before its time, and, waiting for room, only
     /// once it fits. A size not known yet lets it run far enough to learn it.
@@ -252,6 +258,13 @@ public final class Store: Sendable {
         migrator.registerMigration("v8") { db in
             try db.alter(table: "download") { t in
                 t.add(column: "activeSeconds", .double).notNull().defaults(to: 0)
+            }
+        }
+        migrator.registerMigration("v9") { db in
+            try db.alter(table: "download") { t in
+                t.add(column: "infoHash", .text)
+                t.add(column: "peers", .integer).notNull().defaults(to: 0)
+                t.add(column: "uploadedBytes", .integer).notNull().defaults(to: 0)
             }
         }
         return migrator

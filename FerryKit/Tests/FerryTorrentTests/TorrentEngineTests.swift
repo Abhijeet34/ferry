@@ -45,16 +45,26 @@ struct TorrentEngineTests {
     }
 
     @Test func aMagnetInTheQueueDownloadsFromAPeerAndFinishesInTheFolder() async throws {
-        let seed = try await seed()
+        // 4 MiB at 1 MiB a second: unthrottled on loopback it finished inside the first beat,
+        // before a beat could count the seeder.
+        let seed = try await seed(upload: 1 << 20)
         defer { try? FileManager.default.removeItem(at: seed.root) }  // best effort: a temporary fixture
         let store = try Store.inMemory()
         let id = try #require(try store.add(url: seed.magnet).id)
         let engine = try engine(store, in: seed.root)
         await engine.start()
-        try await waitUntil(seconds: 60) { (try? store.download(id))?.state == .completed }
+        var sawPeer = false
+        try await waitUntil(seconds: 60) {
+            let row = try? store.download(id)
+            sawPeer = sawPeer || (row?.peers ?? 0) > 0
+            return row?.state == .completed
+        }
 
         let record = try #require(try store.download(id))
         #expect(record.fileName == "payload.bin")
+        #expect(record.infoHash == (try TorrentSession.parse(magnet: seed.magnet)).infoHash)
+        #expect(sawPeer, "the row never counted the seeder")
+        #expect(record.peers == 0, "a finished torrent still counts peers")
         #expect(record.totalBytes == Int64(seed.payload.count))
         let file = engine.directory.appending(path: "payload.bin")
         #expect(SHA256.hash(data: try Data(contentsOf: file)) == SHA256.hash(data: seed.payload))
