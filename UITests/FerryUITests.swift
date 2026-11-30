@@ -846,6 +846,12 @@ final class FerryUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS '1 waiting for room'")).firstMatch.exists,
                       "the summary does not say what the queue waits for")
         shot("queue-waiting-for-room")
+        // Start now on a wait for room failed it at once for want of space; it is offered only
+        // for a time.
+        app.staticTexts["Blender-5.2-macos.dmg"].press(forDuration: 1.0)
+        XCTAssertTrue(app.buttons["Copy link"].waitForExistence(timeout: 5), "no press-and-hold menu")
+        XCTAssertFalse(app.buttons["Start now"].exists, "Start now offered on a wait for room")
+        app.buttons["Copy link"].tap()
         // Room made: opened again with the disk's real free space, it starts by itself.
         app.terminate()
         app.launchArguments = ["-saveFolderAsked", "YES", "-downloadsAtOnce", "1"]
@@ -853,6 +859,23 @@ final class FerryUITests: XCTestCase {
         let moving = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'of 420 MB'")).firstMatch
         XCTAssertTrue(moving.waitForExistence(timeout: 20), "with room it did not start")
         XCTAssertGreaterThan(moved(moving, over: 3), 1)
+    }
+
+    /// Retry all leaves a checksum mismatch out: retrying re-checks the same bytes, and its way
+    /// out is Download again or Keep anyway.
+    func testRetryAllLeavesAChecksumMismatchAlone() {
+        app.launchArguments = ["-ferryReset", "YES", "-saveFolderAsked", "YES", "-downloadsAtOnce", "1",
+                               "-ferryAdd", "(\"\(server)/missing/One.zip\", \"\(server)/missing/Two.zip\", \"\(server)/missing/Three.zip\")",
+                               "-ferryAddMismatch", "\(server)/small/Disk-Image.dmg?mb=3"]
+        app.launch()
+        // Retry all is the folded section's key, shown past three rows.
+        XCTAssertTrue(app.buttons["Show all 4"].waitForExistence(timeout: 20), "the four did not all need attention")
+        openShowAll(4)
+        XCTAssertTrue(app.staticTexts["Does not match its checksum"].waitForExistence(timeout: 5))
+        let retryAll = app.buttons["Retry all 3"]
+        XCTAssertTrue(retryAll.waitForExistence(timeout: 5), "Retry all does not leave the mismatch out")
+        XCTAssertFalse(app.buttons["Retry all 4"].exists)
+        shot("retry-all-leaves-mismatch")
     }
 
     func testAddSavesUnderTheNameTheOwnerTypes() {
