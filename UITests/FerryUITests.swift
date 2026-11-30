@@ -960,6 +960,29 @@ final class FerryUITests: XCTestCase {
                       "the torrent's row does not say when it starts")
     }
 
+    /// A magnet's file list is fetched from peers while Add is open, so its files are chosen
+    /// before it starts, as a .torrent's are.
+    func testAMagnetsFilesAreChosenInAddOnceItsListArrives() throws {
+        let magnet = try XCTUnwrap(ProcessInfo.processInfo.environment["FERRY_PACK_MAGNET"], "uitest.sh started no pack seeder")
+        // An empty queue: launch()'s web downloads take the slots first and the torrent would wait.
+        app.launchArguments = ["-ferryReset", "YES", "-saveFolderAsked", "YES"]
+        app.launch()
+        typeLink(magnet)
+        let files = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Files' AND label CONTAINS '3 of 3'")).firstMatch
+        XCTAssertTrue(files.waitForExistence(timeout: 30), "the magnet's file list never arrived in Add")
+        shot("add-magnet-files-arrived")
+        files.tap()
+        let part = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Part-2.bin'")).firstMatch
+        XCTAssertTrue(part.waitForExistence(timeout: 5))
+        part.tap()
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Files' AND label CONTAINS '2 of 3'")).firstMatch.waitForExistence(timeout: 5),
+                      "Add did not keep the choice")
+        app.buttons["Download"].firstMatch.tap()
+        tab("Finished")
+        XCTAssertTrue(app.staticTexts["Seeded-Pack"].waitForExistence(timeout: 60), "the torrent did not finish")
+    }
+
     /// On cellular with Use cellular data off, a torrent waits for Wi-Fi as a web download does.
     func testATorrentWaitsForWiFiWithCellularOff() throws {
         let magnet = try XCTUnwrap(ProcessInfo.processInfo.environment["FERRY_MAGNET"], "uitest.sh started no seeder")

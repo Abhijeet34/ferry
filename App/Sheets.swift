@@ -203,6 +203,8 @@ struct AddSheet: View {
     /// A torrent's files when Ferry has its .torrent, and the owner's choice of them.
     @State private var torrentFiles: [TorrentFile]?
     @State private var wantedFiles: [Bool]?
+    /// Peers answered while a magnet's file list is fetched; nil when no fetch runs.
+    @State private var peersSoFar: Int?
     /// Settings' choice to begin with; this torrent's own once changed here.
     @State private var share = Seeding.goal
     @State private var choosingFiles = false
@@ -322,6 +324,9 @@ struct AddSheet: View {
                             .font(.legible(.body).monospacedDigit())
                         if let files = torrentFiles {
                             filesRow(files)
+                        } else if let peersSoFar {
+                            LabeledContent("Files", value: peersSoFar == 0 ? "Looking for people sharing it" : "Asking · \(peersSoFar) \(peersSoFar == 1 ? "peer" : "peers") so far")
+                                .monospacedDigit()
                         }
                         ChoiceRow(title: "Share after downloading", selection: $share, choices: Seeding.Goal.allCases, name: \.title)
                         // Only with Keep going on: iOS suspends Ferry soon after it leaves the
@@ -412,6 +417,8 @@ struct AddSheet: View {
             .scrollContentBackground(.hidden)
             .background(Palette.ground)
             .navigationTitle("New download")
+            // A file list still being fetched is let go with the sheet.
+            .onDisappear { probing?.cancel() }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -510,6 +517,18 @@ struct AddSheet: View {
         return nil
     }
 
+    private func fetchFiles(_ magnet: String) {
+        peersSoFar = 0
+        probing = Task {
+            let files = await model.fetchTorrentFiles(link: magnet) { count in
+                Task { @MainActor in if peersSoFar != nil { peersSoFar = count } }
+            }
+            guard !Task.isCancelled else { return }
+            peersSoFar = nil
+            torrentFiles = files
+        }
+    }
+
     /// One file says its size; several open the chooser, which says how many are chosen.
     @ViewBuilder
     private func filesRow(_ files: [TorrentFile]) -> some View {
@@ -543,6 +562,7 @@ struct AddSheet: View {
         fromTorrentFile = nil
         torrentFiles = nil
         wantedFiles = nil
+        peersSoFar = nil
         existing = several ? nil : model.existing(link: text)
         saveAs = ""
         if several { probe = .empty; return }
@@ -553,6 +573,9 @@ struct AddSheet: View {
             do {
                 probe = .magnet(try TorrentSession.parse(magnet: trimmed))
                 torrentFiles = model.torrentFiles(link: trimmed)
+                // From peers while the sheet is open, so files can be chosen before it starts; Add
+                // to queue works meanwhile. Not for one already here: libtorrent holds it once.
+                if torrentFiles == nil, existing == nil { fetchFiles(trimmed) }
             } catch {
                 probe = .refused("This magnet link is not valid: \(error). Copy it again from where you found it.")
             }

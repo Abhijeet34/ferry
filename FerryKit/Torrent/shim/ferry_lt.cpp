@@ -3,6 +3,7 @@
 #include <libtorrent/add_torrent_params.hpp>
 #include <libtorrent/alert_types.hpp>
 #include <libtorrent/announce_entry.hpp>
+#include <libtorrent/bencode.hpp>
 #include <libtorrent/create_torrent.hpp>
 #include <libtorrent/magnet_uri.hpp>
 #include <libtorrent/peer_class.hpp>
@@ -19,6 +20,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <iterator>
 #include <sstream>
 #include <iterator>
 #include <memory>
@@ -256,6 +258,21 @@ int ferry_add_magnet(ferry_session *s, const char *uri, const char *save_path, c
     }
 }
 
+int ferry_add_magnet_metadata_only(ferry_session *s, const char *uri, const char *save_path, char *err, size_t errlen) {
+    try {
+        lt::add_torrent_params p = lt::parse_magnet_uri(uri);
+        p.save_path = save_path;
+        p.flags |= lt::torrent_flags::upload_mode;
+        // Auto-managed, libtorrent would take it out of upload mode by itself and start downloading.
+        // and the default flags add it paused for the auto-manager to start, so it is unpaused here.
+        p.flags &= ~(lt::torrent_flags::auto_managed | lt::torrent_flags::paused);
+        return add(s, std::move(p));
+    } catch (std::exception const &e) {
+        set_err(err, errlen, e.what());
+        return -1;
+    }
+}
+
 int ferry_add_resume(ferry_session *s, const char *resume_path, const char *save_path, char *err, size_t errlen) {
     try {
         std::ifstream in(resume_path, std::ios::binary);
@@ -278,7 +295,9 @@ int ferry_add_resume(ferry_session *s, const char *resume_path, const char *save
     }
 }
 
-int ferry_save_resume(ferry_session *s, int id, const char *path, char *err, size_t errlen) {
+// Asks libtorrent for the torrent's state with its metadata and writes it to path, as resume data
+// or as a .torrent, through a temporary file so a reader never sees half of one.
+static int save_params(ferry_session *s, int id, const char *path, bool as_torrent, char *err, size_t errlen) {
     try {
         lt::torrent_handle h = handle_for(s, id);
         if (!h.is_valid()) {
@@ -299,7 +318,20 @@ int ferry_save_resume(ferry_session *s, int id, const char *path, char *err, siz
                 }
                 auto *saved = lt::alert_cast<lt::save_resume_data_alert>(a);
                 if (saved == nullptr || saved->handle != h) continue;
-                std::vector<char> const buf = lt::write_resume_data_buf(saved->params);
+                std::vector<char> buf;
+                if (as_torrent) {
+                    // A torrent whose metadata alone came from peers holds v2 hash trees only in
+                    // part, which libtorrent refuses to write ("a piece layer is invalid"); left
+                    // out, they are missing rather than wrong, and peers send them when it runs.
+                    lt::add_torrent_params params = saved->params;
+                    params.merkle_trees.clear();
+                    params.merkle_tree_mask.clear();
+                    params.verified_leaf_hashes.clear();
+                    lt::bencode(std::back_inserter(buf),
+                                lt::write_torrent_file(params, lt::write_flags::allow_missing_piece_layer));
+                } else {
+                    buf = lt::write_resume_data_buf(saved->params);
+                }
                 std::string const temp = std::string(path) + ".partial";
                 {
                     std::ofstream out(temp, std::ios::binary | std::ios::trunc);
@@ -323,6 +355,14 @@ int ferry_save_resume(ferry_session *s, int id, const char *path, char *err, siz
         set_err(err, errlen, e.what());
         return -1;
     }
+}
+
+int ferry_save_resume(ferry_session *s, int id, const char *path, char *err, size_t errlen) {
+    return save_params(s, id, path, false, err, errlen);
+}
+
+int ferry_save_torrent(ferry_session *s, int id, const char *path, char *err, size_t errlen) {
+    return save_params(s, id, path, true, err, errlen);
 }
 
 int ferry_torrent_file_files(const char *torrent_path, ferry_file *out, int max, char *err, size_t errlen) {

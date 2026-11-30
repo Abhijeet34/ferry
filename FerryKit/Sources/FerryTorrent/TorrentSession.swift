@@ -132,6 +132,11 @@ public final class TorrentSession: @unchecked Sendable {
         try Self.check { ferry_add_magnet(raw, uri, savePath, $0, $1) }
     }
 
+    /// Adds a magnet only to fetch its metadata: no piece is requested and no file is written.
+    public func addMagnetForMetadata(_ uri: String, savePath: String) throws -> Int32 {
+        try Self.check { ferry_add_magnet_metadata_only(raw, uri, savePath, $0, $1) }
+    }
+
     /// Adds a torrent from saved resume data, trusting its finished pieces without a recheck.
     public func addResume(_ path: String, savePath: String) throws -> Int32 {
         try Self.check { ferry_add_resume(raw, path, savePath, $0, $1) }
@@ -140,6 +145,11 @@ public final class TorrentSession: @unchecked Sendable {
     /// Saves this torrent's resume data to `path` atomically; waits up to 10 s.
     public func saveResume(_ id: Int32, to path: String) throws {
         try Self.check { ferry_save_resume(raw, id, path, $0, $1) }
+    }
+
+    /// Writes the torrent's metadata as a .torrent file; it must have its metadata.
+    public func saveTorrentFile(_ id: Int32, to path: String) throws {
+        try Self.check { ferry_save_torrent(raw, id, path, $0, $1) }
     }
 
     /// The files a .torrent on disk holds.

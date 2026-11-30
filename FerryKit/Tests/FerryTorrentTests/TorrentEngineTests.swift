@@ -267,6 +267,62 @@ struct TorrentEngineTests {
         try await waitUntil(seconds: 60) { (try? store.download(id))?.state == .completed }
     }
 
+    /// A magnet's file list comes from a peer before the torrent is queued, with no file data
+    /// fetched; it is kept, so asking again needs no peer, and with no peer it gives up in time.
+    @Test func aMagnetsFileListIsFetchedWithoutDownloadingIt() async throws {
+        let seed = try await seed(bytes: 4 << 20, upload: 1 << 20)
+        defer { try? FileManager.default.removeItem(at: seed.root) }  // best effort: a temporary fixture
+        let store = try Store.inMemory()
+        let engine = try engine(store, in: seed.root)
+        let counted = Mutex(0)
+        let kept = try await engine.fetchMetadata(magnet: seed.magnet) { n in counted.withLock { $0 = max($0, n) } }
+        let files = try TorrentSession.files(ofTorrent: kept.path)
+        #expect(files.map(\.path) == ["payload.bin"])
+        #expect(files.first?.size == 4 << 20)
+        let partials = seed.root.appending(path: "Partial")
+        let written = (FileManager.default.enumerator(at: partials, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL } ?? [])
+            .filter { $0.lastPathComponent == "payload.bin" }
+        #expect(written.isEmpty, "fetching the file list wrote the file")
+        #expect(!FileManager.default.fileExists(atPath: partials.appending(path: "metadata-\(try TorrentSession.parse(magnet: seed.magnet).infoHash)").path))
+
+        // The queued magnet starts from the kept file and arrives whole.
+        let id = try #require(try store.add(url: seed.magnet).id)
+        await engine.start()
+        try await waitUntil(seconds: 60) { (try? store.download(id))?.state == .completed }
+        let name = try #require(try store.download(id)?.fileName)
+        let file = seed.root.appending(path: "Downloads").appending(path: name)
+        #expect(SHA256.hash(data: try Data(contentsOf: file)) == SHA256.hash(data: seed.payload))
+
+        seed.seeder.setRateLimits(upload: 1, download: 0)
+        let again = try await engine.fetchMetadata(magnet: seed.magnet, timeout: .seconds(1)) { _ in }
+        #expect(again == kept)
+
+        let nobody = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Nobody.bin"
+        await #expect(throws: TorrentError.self) {
+            try await engine.fetchMetadata(magnet: nobody, timeout: .seconds(2)) { _ in }
+        }
+    }
+
+    /// Download tapped while Add still fetches the file list: the queue's torrent takes over, and
+    /// the fetch ending does not take the download with it.
+    @Test func aDownloadStartedMidFetchIsNotTakenByTheFetchEnding() async throws {
+        let seed = try await seed(bytes: 4 << 20, upload: 1 << 20)
+        defer { try? FileManager.default.removeItem(at: seed.root) }  // best effort: a temporary fixture
+        // The seeder sends almost nothing, so the fetch is still running when the download starts.
+        seed.seeder.setRateLimits(upload: 1, download: 0)
+        let store = try Store.inMemory()
+        let engine = try engine(store, in: seed.root)
+        let fetch = Task { try await engine.fetchMetadata(magnet: seed.magnet, timeout: .seconds(30)) { _ in } }
+        try await Task.sleep(for: .seconds(1))
+        let id = try #require(try store.add(url: seed.magnet).id)
+        await engine.start()
+        #expect(await engine.runningIDs == [id])
+        fetch.cancel()
+        _ = try? await fetch.value
+        seed.seeder.setRateLimits(upload: 1 << 20, download: 0)
+        try await waitUntil(seconds: 60) { (try? store.download(id))?.state == .completed }
+    }
+
     @Test func sharingWaitsWhileItIsNotAllowed() async throws {
         let seed = try await seed(upload: 1 << 20)
         defer { try? FileManager.default.removeItem(at: seed.root) }  // best effort: a temporary fixture

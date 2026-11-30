@@ -83,6 +83,9 @@ int ferry_parse_magnet(const char *uri, char *name, size_t namelen, char *hash, 
 // Return a torrent id >= 0, or -1.
 int ferry_add_torrent_file(ferry_session *s, const char *torrent_path, const char *save_path, char *err, size_t errlen);
 int ferry_add_magnet(ferry_session *s, const char *uri, const char *save_path, char *err, size_t errlen);
+// Adds a magnet only to fetch its metadata from peers: in upload mode and not auto-managed, so no
+// piece is requested and no file is written.
+int ferry_add_magnet_metadata_only(ferry_session *s, const char *uri, const char *save_path, char *err, size_t errlen);
 
 // Adds a torrent from resume data a save wrote, trusting its record of finished pieces so
 // nothing is checked again. Returns a torrent id >= 0, or -1.
@@ -91,6 +94,8 @@ int ferry_add_resume(ferry_session *s, const char *resume_path, const char *save
 // Saves a torrent's resume data (finished pieces, file list, peers) to path, replacing it
 // whole: written beside it, then renamed. Waits up to 10 s for libtorrent. Returns 0 or -1.
 int ferry_save_resume(ferry_session *s, int id, const char *path, char *err, size_t errlen);
+// Writes a torrent's metadata as a .torrent file, atomically; it must have its metadata.
+int ferry_save_torrent(ferry_session *s, int id, const char *path, char *err, size_t errlen);
 
 // The files of a .torrent on disk, or of a running torrent once its file list is known, in the
 // torrent's order. Writes up to max into out and returns how many the torrent has, which may be

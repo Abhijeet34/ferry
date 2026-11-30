@@ -359,6 +359,23 @@ final class AppModel {
         return try? TorrentSession.files(ofTorrent: kept.path)
     }
 
+    /// A magnet's file list from peers, for Add, kept so it is never fetched twice; nil when the
+    /// torrent engine is not running, the same torrent already runs, or no one sharing it answered.
+    /// `peers` hears how many have answered so far.
+    func fetchTorrentFiles(link: String, peers: @escaping @Sendable (Int) -> Void) async -> [TorrentFile]? {
+        guard let torrents = runner?.torrents else { return nil }
+        do {
+            let kept = try await torrents.fetchMetadata(magnet: link, peers: peers)
+            return try TorrentSession.files(ofTorrent: kept.path)
+        } catch is CancellationError {
+            return nil
+        } catch {
+            // Add still works without the list: every file is chosen and the list comes later.
+            EventLog.shared.append("torrent-metadata-failed \(error)")
+            return nil
+        }
+    }
+
     /// A torrent's files with the owner's choice and, while it runs, what arrived of each.
     func torrentFiles(_ id: Int64) async -> [TorrentFile]? {
         guard let torrents = runner?.torrents, let record = download(id) else { return nil }
