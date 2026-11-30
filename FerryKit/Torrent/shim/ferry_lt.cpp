@@ -74,7 +74,11 @@ ferry_session *ferry_session_create(const char *listen, int discovery, char *err
         pack.set_bool(lt::settings_pack::enable_lsd, on);
         pack.set_bool(lt::settings_pack::enable_upnp, on);
         pack.set_bool(lt::settings_pack::enable_natpmp, on);
-        pack.set_int(lt::settings_pack::alert_mask, lt::alert_category::error);
+        // iOS gives OpenSSL no root certificates, so checking a tracker's would refuse every
+        // HTTPS tracker; unchecked it is no weaker than an HTTP tracker (decision 0004).
+        pack.set_bool(lt::settings_pack::validate_https_trackers, false);
+        // Storage carries save_resume_data_alert and its failure.
+        pack.set_int(lt::settings_pack::alert_mask, lt::alert_category::error | lt::alert_category::storage);
         return new ferry_session(pack);
     } catch (std::exception const &e) {
         set_err(err, errlen, e.what());
@@ -84,9 +88,17 @@ ferry_session *ferry_session_create(const char *listen, int discovery, char *err
 
 void ferry_session_destroy(ferry_session *s) { delete s; }
 
-int ferry_session_listen_port(ferry_session *s) { return s->session.listen_port(); }
+int ferry_session_listen_port(ferry_session *s) {
+    try {
+        return s->session.listen_port();
+    } catch (...) {
+        return -1;
+    }
+}
 
 void ferry_session_set_rate_limits(ferry_session *s, int upload, int download) {
+    // An exception must not cross into Swift; a limit that fails to apply keeps the last one.
+    try {
     lt::settings_pack pack;
     pack.set_int(lt::settings_pack::upload_rate_limit, upload);
     pack.set_int(lt::settings_pack::download_rate_limit, download);
@@ -96,6 +108,8 @@ void ferry_session_set_rate_limits(ferry_session *s, int upload, int download) {
     local.upload_limit = upload;
     local.download_limit = download;
     s->session.set_peer_class(lt::session::local_peer_class_id, local);
+    } catch (...) {
+    }
 }
 
 int ferry_create_torrent(const char *file_path, const char *torrent_out, int piece_size, char *err, size_t errlen) {
