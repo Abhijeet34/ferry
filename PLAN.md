@@ -171,6 +171,11 @@ The add sheet shows title, length and a short list of formats instead of a file 
 
 Proof: three sites from yt-dlp's supported list complete on the device with a playable file, and one is resumed after an app kill.
 
+The route is decision [0005](docs/decisions/0005-media-links.md), the Phase 0b spike.
+
+1. Done 2026-12-01: a page link in Add is read by yt-dlp 2026.11.23 in Ferry's own CPython 3.14 (`scripts/build-python.sh` fetches both, pinned by SHA-256), with the spike's JavaScriptCore challenge provider. Add shows the title, the site, the length and a Format: up to three H.264 MP4 heights to 1080p, then Audio only, stereo before surround. A live stream, a playlist and a video with no format iPhone plays each say so; a page with no video still says it is a page. The standard library's `test`, `idlelib`, `ensurepip`, `tkinter` and `turtledemo` are left out; the Release app is 23.3 MB zipped. Proof: `Python/test_ferry_media.py` (6 tests on the Mac's CPython 3.14, one a real yt-dlp read of a local page), `testAVideoPageShowsItsTitleAndFormatsInAdd`, `testAPageWithoutAVideoSaysItIsNotAFile`.
+1. Not yet: downloading the chosen format and joining video and audio with AVFoundation, extraction again before a resume, the retry on a 403 the spike saw, and the device proof.
+
 ## Phase 5: system surfaces
 
 Live Activity and Dynamic Island, notifications, Share extension, App Intents and Shortcuts, Control Center control, `ferry://` and `magnet:` handling, Files.app visibility.

@@ -38,6 +38,15 @@ if [ ! -d FerryKit/Vendor/FerryLT.xcframework ]; then
 fi
 
 # Each failing test and error by name, then the totals: the totals alone hid which test failed.
+if [ ! -d Vendor/python ]; then
+  step "python fetch" scripts/build-python.sh
+fi
+# Media links' Python on this Mac's CPython 3.14, the version Ferry embeds (PLAN.md Phase 4b).
+if command -v python3.14 >/dev/null; then
+  step "media tests" python3.14 -I Python/test_ferry_media.py
+else
+  skip "media tests" "python3.14 not installed"
+fi
 step "engine tests" bash -c 'cd FerryKit && swift test 2>&1 | grep -E "✘ Test|error:|Test run with|Executed .* tests" | tail -40; exit ${PIPESTATUS[0]}'
 
 if [ $fast -eq 1 ]; then
@@ -84,7 +93,7 @@ else
   skip "workflows (zizmor)" "zizmor not installed"
 fi
 if command -v shellcheck >/dev/null; then
-  step "shell" shellcheck scripts/check.sh spikes/libtorrent/build.sh
+  step "shell" shellcheck scripts/check.sh scripts/build-python.sh spikes/libtorrent/build.sh
 else
   skip "shell" "shellcheck not installed"
 fi

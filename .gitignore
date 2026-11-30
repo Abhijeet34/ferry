@@ -8,3 +8,4 @@ spikes/bgthroughput/runs/
 FerryKit/Vendor/
 # Decision records cite raw run data, whatever its extension; a global *.log rule dropped one.
 !docs/decisions/data/**
+Vendor/

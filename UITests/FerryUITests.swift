@@ -1080,6 +1080,27 @@ final class FerryUITests: XCTestCase {
         XCTAssertGreaterThan(after - before, 9, "the torrent did not keep going in the background (\(before) MB to \(after) MB)")
     }
 
+    /// A page with a video shows what yt-dlp found there, read in Ferry's own Python
+    /// (PLAN.md Phase 4b): its title, and a Format to pick.
+    func testAVideoPageShowsItsTitleAndFormatsInAdd() {
+        launch()
+        typeLink("\(server)/video-page")
+        // The first read starts CPython and imports yt-dlp, seconds on a simulator.
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Video page'")).firstMatch.waitForExistence(timeout: 60),
+                      "the page's video was not found")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Harbour Talk'")).firstMatch.exists)
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Format'")).firstMatch.exists, "no Format to pick")
+        shot("add-video-page")
+    }
+
+    /// A page with no video still says it is a page, with the way to the browser.
+    func testAPageWithoutAVideoSaysItIsNotAFile() {
+        launch()
+        typeLink("\(server)/page")
+        XCTAssertTrue(app.staticTexts["This link opens a web page, not a file."].waitForExistence(timeout: 60))
+        XCTAssertTrue(app.buttons["Open in browser"].exists)
+    }
+
     /// A magnet link from another app and a .torrent opened from Files both arrive in Add, as
     /// iOS hands them to Ferry: the magnet with its name, the file with its size and file count.
     func testAMagnetAndATorrentFileOpenedFromOutsideArriveInAdd() throws {

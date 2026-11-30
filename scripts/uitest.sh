@@ -44,6 +44,7 @@ if [[ -n ${FERRY_SIM_UDID:-} ]]; then
 fi
 # The app's package graph needs libtorrent, which a fresh clone has not built yet.
 [[ -d FerryKit/Vendor/FerryLT.xcframework ]] || scripts/build-libtorrent.sh
+[[ -d Vendor/python ]] || scripts/build-python.sh
 out=${UITEST_OUT:-$(mktemp -d)}
 # One build cache for every run: a cache per run left about 700 MB behind each time.
 derived=${UITEST_DERIVED:-${TMPDIR:-/tmp}/ferry-uitest-derived}

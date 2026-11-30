@@ -1,4 +1,4 @@
-# UI-test server for scripts/uitest.sh: /torrent/* serves FERRY_SEED_TORRENT and /pack/* FERRY_SEED_PACK_TORRENT, a torrent of 3 files, as application/x-bittorrent; /trackers.txt lists one dead tracker; /pbcopy?text=T copies T on the simulator named by FERRY_SIM_UDID, as another app would; /page is a web page with one download link, /missing/* is 404, /hang/* takes the connection and never answers, /big/<name>?mb=N streams N MB throttled, /small/<name>?mb=N fast; Range supported.
+# UI-test server for scripts/uitest.sh: /torrent/* serves FERRY_SEED_TORRENT and /pack/* FERRY_SEED_PACK_TORRENT, a torrent of 3 files, as application/x-bittorrent; /trackers.txt lists one dead tracker; /pbcopy?text=T copies T on the simulator named by FERRY_SIM_UDID, as another app would; /page is a web page with one download link, /video-page one with a <video> (yt-dlp's generic extractor reads it), /missing/* is 404, /hang/* takes the connection and never answers, /big/<name>?mb=N streams N MB throttled, /small/<name>?mb=N fast; Range supported.
 import http.server, os, re, subprocess, time, sys
 from urllib.parse import urlparse, parse_qs
 # A copy the test runner makes itself never reaches the app on iOS 27 simulators (2026-11-30).
@@ -13,6 +13,11 @@ class H(http.server.BaseHTTPRequestHandler):
         u = urlparse(self.path)
         if u.path == "/page":
             body = b'<!doctype html><meta name="viewport" content="width=device-width"><h1>Field notes</h1><p><a href="/small/Shared-Report.pdf?mb=1">Shared-Report.pdf</a></p>'
+            self.send_response(200); self.send_header("Content-Type", "text/html"); self.send_header("Content-Length", str(len(body))); self.end_headers()
+            if send_body: self.wfile.write(body)
+            return
+        if u.path == "/video-page":
+            body = b'<!doctype html><title>Harbour Talk</title><h1>Harbour Talk</h1><video src="/small/harbour-talk.mp4?mb=2"></video>'
             self.send_response(200); self.send_header("Content-Type", "text/html"); self.send_header("Content-Length", str(len(body))); self.end_headers()
             if send_body: self.wfile.write(body)
             return

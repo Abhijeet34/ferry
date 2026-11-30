@@ -218,7 +218,13 @@ struct AddSheet: View {
         /// No connection to check the link with; it can still wait in the queue, as several
         /// links pasted at once always could.
         case offline
+        /// A web page, which yt-dlp is reading for a video (PLAN.md Phase 4b).
+        case readingPage
+        case media(MediaInfo)
     }
+
+    /// The format picked for a video page; the first offered until the owner picks another.
+    @State private var format: MediaInfo.Choice?
 
     @State private var showsChecksum = false
     @FocusState private var checksumFocused: Bool
@@ -347,6 +353,20 @@ struct AddSheet: View {
                         } else {
                             Text("To start a torrent later, turn on Keep going when iOS would stop in Settings.")
                         }
+                    }
+                    .card()
+                    if let existing { alreadyNote(existing) }
+                } else if case .media(let info) = probe {
+                    Section {
+                        Text(info.title ?? "Untitled video")
+                            .font(.legible(.body, weight: .semibold))
+                            .foregroundStyle(Palette.ink)
+                        if let host = URL(string: link)?.host() { LabeledContent("From", value: host) }
+                        if let duration = info.duration { LabeledContent("Length", value: Format.duration(duration)) }
+                        ChoiceRow(title: "Format", selection: Binding(get: { format ?? info.choices[0] }, set: { format = $0 }),
+                                  choices: info.choices, name: Self.formatName)
+                    } footer: {
+                        Text("Downloading videos comes in the next build; for now Ferry shows what it found.")
                     }
                     .card()
                     if let existing { alreadyNote(existing) }
@@ -492,6 +512,10 @@ struct AddSheet: View {
                     .foregroundStyle(Palette.slate)
             }
         case .refused(let why): Label(why, systemImage: "exclamationmark.triangle").foregroundStyle(Palette.fault)
+        case .readingPage: Label("Looking for a video on this page…", systemImage: "ellipsis").foregroundStyle(Palette.slate)
+        case .media:
+            Label("Video page · Ferry fetches the video and its sound itself", systemImage: "checkmark")
+                .foregroundStyle(Palette.ok)
         case .magnet:
             Label(fromTorrentFile != nil ? "Torrent file · the files come from other people sharing it"
                                          : "Magnet link · the files come from other people sharing it", systemImage: "checkmark")
@@ -499,6 +523,22 @@ struct AddSheet: View {
         case .offline:
             Label("No connection to check this link. Add it now and it downloads when you are back online.", systemImage: "wifi.slash")
                 .foregroundStyle(Palette.slate)
+        }
+    }
+
+    /// "1080p · 288 MB": the size when the site says it.
+    static func formatName(_ choice: MediaInfo.Choice) -> String {
+        choice.bytes.map { "\(choice.label) · \(Format.bytes($0))" } ?? choice.label
+    }
+
+    /// What a page Ferry cannot fetch a video from says, and what to do instead.
+    static func mediaFault(_ error: MediaProbeError) -> String {
+        switch error {
+        case .unsupported: "This link opens a web page, not a file."
+        case .live: "This is a live stream, which Ferry cannot save. Try again once it has ended."
+        case .playlist: "This link is a playlist. Open one video from it and copy that link."
+        case .noFormat: "This video comes only in formats iPhone cannot play without converting them."
+        case .failed(let reason): "Ferry could not read this page. \(reason)"
         }
     }
 
@@ -602,7 +642,23 @@ struct AddSheet: View {
                     try await openTorrentFile(url, session: session)
                     return
                 }
-                probe = result.isWebPage ? .notAFile : .ready(result)
+                guard result.isWebPage else {
+                    probe = .ready(result)
+                    return
+                }
+                probe = .readingPage
+                do {
+                    let info = try await MediaProbe.probe(trimmed)
+                    guard !Task.isCancelled else { return }
+                    format = nil
+                    probe = .media(info)
+                } catch MediaProbeError.unsupported {
+                    guard !Task.isCancelled else { return }
+                    probe = .notAFile
+                } catch let error as MediaProbeError {
+                    guard !Task.isCancelled else { return }
+                    probe = .refused(Self.mediaFault(error))
+                }
             } catch let error as URLError where [.notConnectedToInternet, .dataNotAllowed, .internationalRoamingOff].contains(error.code) {
                 guard !Task.isCancelled else { return }
                 probe = .offline
