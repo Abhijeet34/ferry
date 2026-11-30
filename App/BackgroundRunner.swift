@@ -47,6 +47,7 @@ final class BackgroundRunner {
     private var pausingAll = false
     /// Keeps the store open while scheduled downloads are readied for the session.
     private var lending = false
+    private let storeSuspension = StoreSuspension()
     private var handedOff = false
     private var handlingSessionEvents = false
     private var measurementEnded = false
@@ -86,9 +87,12 @@ final class BackgroundRunner {
             logRelay.note(event)
         })
         let engine = self.engine
-        handoff = RangeHandoff(store: store, partialFile: { engine.partialFile(for: $0) }) { event in
+        let storeSuspension = self.storeSuspension
+        handoff = RangeHandoff(store: store, partialFile: { engine.partialFile(for: $0) }, onEvent: { event in
             logRelay.note(event)
-        }
+        }, delivering: { body in
+            storeSuspension.delivering(body)
+        })
         logRelay.runner = self
         observeAppState()
         observeNetwork()
@@ -415,7 +419,7 @@ final class BackgroundRunner {
         // Ferry was on screen and every checkpoint refused (iPhone 13, 2026-11-19).
         let background = appState != "active"
         let suspended = background && task == nil && !handlingSessionEvents && !pausingAll && !lending
-        Store.setSuspended(suspended)
+        storeSuspension.set(wanted: suspended)
     }
 
     /// The system woke the app for hand-off events; the store stays usable until they are handled.
@@ -754,5 +758,40 @@ final class MeasurementLog: Sendable {
             // Best effort: a failed log line must not stop the run it is recording.
             try? fileHandle.write(contentsOf: Data((line + "\n").utf8))
         }
+    }
+}
+
+/// The store's suspension: wanted or not as the runner decides on the main actor, and held off
+/// while a hand-off chunk is written from the session's queue, so the write is never refused.
+final class StoreSuspension: Sendable {
+    private let state = Mutex((wanted: false, delivering: 0))
+
+    func set(wanted: Bool) {
+        state.withLock { state in
+            state.wanted = wanted
+            Store.setSuspended(wanted && state.delivering == 0)
+        }
+    }
+
+    /// Runs one delivery with the process held awake and the store resumed. Ferry may be in the
+    /// background with nothing else keeping it running, so the write gets its own assertion.
+    func delivering(_ body: () -> Void) {
+        let held = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        ProcessInfo.processInfo.performExpiringActivity(withReason: "ferry.handoff-write") { expired in
+            held.signal()
+            if !expired { release.wait() }
+        }
+        held.wait()
+        state.withLock { state in
+            state.delivering += 1
+            Store.setSuspended(false)
+        }
+        body()
+        state.withLock { state in
+            state.delivering -= 1
+            if state.delivering == 0, state.wanted { Store.setSuspended(true) }
+        }
+        release.signal()
     }
 }

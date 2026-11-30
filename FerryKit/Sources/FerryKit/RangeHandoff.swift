@@ -26,6 +26,10 @@ public final class RangeHandoff: NSObject, URLSessionDownloadDelegate, @unchecke
     private var idleWaiters: [CheckedContinuation<Void, Never>] = []
     private var eventsCompletion: (@Sendable () -> Void)?
     private let onEvent: @Sendable (String) -> Void
+    /// Wraps each delivery's store writes. The app keeps the process awake and the store
+    /// resumed through it: a chunk that lands while Ferry still runs in the background was
+    /// refused by the suspended store and its bytes lost (simulator, 2026-11-30).
+    private let delivering: @Sendable (() -> Void) -> Void
     /// Per download, the end of the time already counted: chunks run side by side, and their
     /// overlap is counted once. Touched only on the delegate queue.
     private var countedUntil: [Int64: Date] = [:]
@@ -37,9 +41,11 @@ public final class RangeHandoff: NSObject, URLSessionDownloadDelegate, @unchecke
         configuration: URLSessionConfiguration = .background(withIdentifier: RangeHandoff.identifier),
         partialFile: @escaping @Sendable (Int64) -> URL,
         chunkSize: Int64 = 16 << 20,
-        onEvent: @escaping @Sendable (String) -> Void = { _ in }
+        onEvent: @escaping @Sendable (String) -> Void = { _ in },
+        delivering: @escaping @Sendable (() -> Void) -> Void = { $0() }
     ) {
         self.chunkSize = chunkSize
+        self.delivering = delivering
         self.store = store
         self.partialFile = partialFile
         self.onEvent = onEvent
@@ -173,12 +179,14 @@ public final class RangeHandoff: NSObject, URLSessionDownloadDelegate, @unchecke
             onEvent("handoff-refused \(chunk) status=\(http?.statusCode ?? -1)")
             return
         }
-        do {
-            try Self.write(location, into: partialFile(chunk.downloadID), at: chunk.start, length: chunk.end - chunk.start)
-            try store.markOnDisk(chunk.start, chunk.end, for: chunk.downloadID)
-            onEvent("handoff-chunk \(chunk)")
-        } catch {
-            onEvent("handoff-write-failed \(chunk) \(error)")
+        delivering {
+            do {
+                try Self.write(location, into: partialFile(chunk.downloadID), at: chunk.start, length: chunk.end - chunk.start)
+                try store.markOnDisk(chunk.start, chunk.end, for: chunk.downloadID)
+                onEvent("handoff-chunk \(chunk)")
+            } catch {
+                onEvent("handoff-write-failed \(chunk) \(error)")
+            }
         }
     }
 
@@ -198,10 +206,12 @@ public final class RangeHandoff: NSObject, URLSessionDownloadDelegate, @unchecke
         let from = max(start, countedUntil[chunk.downloadID] ?? start)
         countedUntil[chunk.downloadID] = max(end, countedUntil[chunk.downloadID] ?? end)
         guard end > from else { return }
-        do {
-            try store.addActiveSeconds(end.timeIntervalSince(from), for: chunk.downloadID)
-        } catch {
-            onEvent("handoff-active-failed \(chunk) \(error)")
+        delivering {
+            do {
+                try store.addActiveSeconds(end.timeIntervalSince(from), for: chunk.downloadID)
+            } catch {
+                onEvent("handoff-active-failed \(chunk) \(error)")
+            }
         }
     }
 
