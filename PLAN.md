@@ -29,7 +29,7 @@ Result, 2026-11-17: all three spikes passed except battery cost, which needs an 
 
 ## Phase 1: foundations
 
-1. Repository through `repo-standard new` (private), Xcode project, `FerryKit` package, CI running `swift test` and an iOS build.
+1. Repository through `repo-standard new`, Xcode project, `FerryKit` package, CI running `swift test` and an iOS build.
 1. GRDB store with migrations in the app group container; schema for tasks, segments, torrents, settings.
 1. Local range test server (a small script in `Tests/Support`) honouring `Range`, `ETag`, slow and failing modes.
 
