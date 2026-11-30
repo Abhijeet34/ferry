@@ -59,6 +59,8 @@ struct RootView: View {
     @State private var adding = false
     @State private var settings = false
     @State private var tab = AppTab.queue
+    /// The Queue's Select mode; its selection bar takes the tab bar's place.
+    @State private var selectingQueue = false
     @State private var searchText = ""
     @State private var searchTokens: [FilterToken] = []
     /// A link another app sent; the Add sheet checks it and the owner decides.
@@ -129,7 +131,7 @@ struct RootView: View {
     private var tabs: some View {
         TabView(selection: $tab) {
             Tab(value: AppTab.queue) {
-                stack { QueueView(model: model, adding: $adding, settings: $settings, showFinished: { tab = .finished }) }
+                stack { QueueView(model: model, adding: $adding, settings: $settings, selecting: $selectingQueue, showFinished: { tab = .finished }) }
             }
             Tab(value: AppTab.finished) {
                 stack { FinishedView(model: model, settings: $settings) }
@@ -146,7 +148,9 @@ struct RootView: View {
         ListDetail(model: model, list: content()
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 // Downloads still to come; a failed one waits on the owner, not on Ferry.
-                TabStrip(tab: $tab, queued: model.queue.filter { $0.state != .failed }.count)
+                if !(tab == .queue && selectingQueue) {
+                    TabStrip(tab: $tab, queued: model.queue.filter { $0.state != .failed }.count)
+                }
             }
             .toolbar(.hidden, for: .tabBar))
     }

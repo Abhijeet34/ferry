@@ -5,7 +5,12 @@ struct QueueView: View {
     let model: AppModel
     @Binding var adding: Bool
     @Binding var settings: Bool
+    /// Owned by the root, which hides the tab bar while the selection bar takes its edge.
+    @Binding var selecting: Bool
     var showFinished: () -> Void = {}
+    @State private var picks: Set<Int64?> = []
+    @State private var confirmingRemove = false
+    @AppStorage("removeChoice") private var removeChoice = RemoveChoice.ask
 
     private var attention: [DownloadRecord] { model.queue.filter { $0.state == .failed } }
     private var downloading: [DownloadRecord] { model.queue.filter { $0.state == .active } }
@@ -26,6 +31,7 @@ struct QueueView: View {
             ShortSection(title: "Downloading", rows: downloading, model: model, limit: .max)
             ShortSection(title: "Up next", rows: upNext, model: model, counted: true)
         }
+        .environment(\.downloadPicks, selecting ? $picks : nil)
         .listStyle(.insetGrouped)
         // A download changing state moves to its new section rather than blinking there.
         .motion(Motion.state, value: model.queueShape)
@@ -40,13 +46,90 @@ struct QueueView: View {
         }
         .navigationTitle("Queue")
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                Button("Settings", systemImage: "gearshape") { settings = true }
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button("Add", systemImage: "plus") { adding = true }
+            if selecting {
+                ToolbarItem(placement: .topBarLeading) {
+                    let all = picked.count == model.queue.count
+                    Button(all ? "Deselect all" : "Select all") { picks = all ? [] : Set(model.queue.map(\.id)) }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { endSelecting() }
+                }
+            } else {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Settings", systemImage: "gearshape") { settings = true }
+                }
+                if !model.queue.isEmpty {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Select") { selecting = true }
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Add", systemImage: "plus") { adding = true }
+                }
             }
         }
+        .safeAreaInset(edge: .bottom) {
+            if selecting { selectionBar }
+        }
+        // The last download finished or was removed elsewhere: nothing is left to pick.
+        .onChange(of: model.queue.isEmpty) { _, empty in if empty { endSelecting() } }
+        .confirmSheet(
+            picked.count == 1 ? "Remove 1 download?" : "Remove \(picked.count) downloads?",
+            isPresented: $confirmingRemove,
+            message: "What has arrived so far is deleted. You can undo for a few seconds.",
+            choices: [ConfirmChoice(title: picked.count == 1 ? "Remove download" : "Remove downloads", role: .destructive) { removePicks() }]
+        )
+    }
+
+    /// The picks still in the queue: one that finished or was removed while picking drops out.
+    private var picked: [DownloadRecord] { model.queue.filter { picks.contains($0.id) } }
+
+    private func endSelecting() {
+        selecting = false
+        picks = []
+    }
+
+    /// Pause and Resume for what is picked, each acting only on the picks it can change, then
+    /// the count, then Remove. Picking stays on after Pause or Resume, so the other key undoes it.
+    private var selectionBar: some View {
+        let picked = picked
+        let pausable = picked.filter(AppModel.pausable).compactMap(\.id)
+        let resumable = picked.filter(AppModel.resumable).compactMap(\.id)
+        return HStack(spacing: 10) {
+            Button { model.pause(pausable) } label: { RoundKey(systemImage: "pause.fill") }
+                .roundKeyStyle()
+                .accessibilityLabel("Pause \(pausable.count)")
+                .disabled(pausable.isEmpty)
+            Button { model.resume(resumable) } label: { RoundKey(systemImage: "play.fill") }
+                .roundKeyStyle()
+                .accessibilityLabel("Resume \(resumable.count)")
+                .disabled(resumable.isEmpty)
+            Text(picked.isEmpty ? "Select downloads" : Summary.count(picked))
+                .font(.legible(.subheadline))
+                .foregroundStyle(Palette.slate)
+                .monospacedDigit()
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+            Button(role: .destructive) {
+                // An unfinished download has no file to keep, so Keep and Delete both just remove;
+                // only Ask asks, and Undo covers the rest.
+                if removeChoice == .ask { confirmingRemove = true } else { removePicks() }
+            } label: {
+                RoundKey(systemImage: "trash", color: Palette.fault)
+            }
+            .roundKeyStyle()
+            .accessibilityLabel("Remove \(picked.count)")
+            .disabled(picked.isEmpty)
+        }
+        .padding(.horizontal, 20)
+        .padding(.bottom, 8)
+        .bottomBarBacking()
+    }
+
+    private func removePicks() {
+        model.remove(picked.compactMap(\.id), deleteFile: true)
+        endSelecting()
     }
 }
 
@@ -126,14 +209,18 @@ struct ShortSection: View {
     /// Harbour counts only the section that waits: "Up next 4 files, 4.9 GB".
     var counted = false
 
+    @Environment(\.downloadPicks) private var picks
+
     var body: some View {
         if !rows.isEmpty {
+            // While picking every row shows, so what Select all picks is on screen to see.
+            let short = picks == nil && rows.count > limit
             Section {
-                let shown = rows.count > limit ? Array(rows.prefix(2)) : rows
+                let shown = short ? Array(rows.prefix(2)) : rows
                 ForEach(shown) { record in
                     DownloadRow(record: record, model: model)
                 }
-                if rows.count > limit {
+                if short {
                     NavigationLink {
                         SectionList(title: title, rows: rows, model: model)
                             .environment(\.listIsPushed, true)

@@ -907,6 +907,40 @@ final class FerryUITests: XCTestCase {
         XCTAssertTrue(moved.waitForExistence(timeout: 5), "the header does not name \(oldestMonth) after jumping to it")
     }
 
+    func testQueueSelectPausesResumesAndRemovesSeveral() {
+        launch()
+        app.buttons["Select"].tap()
+        XCTAssertFalse(app.buttons["Queue"].firstMatch.exists, "the tab bar stayed under the selection bar")
+        let pause = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Pause '")).firstMatch
+        let resume = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Resume '")).firstMatch
+        let remove = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Remove '")).firstMatch
+        XCTAssertTrue(pause.waitForExistence(timeout: 5))
+        XCTAssertFalse(pause.isEnabled, "Pause works with nothing picked")
+        XCTAssertFalse(remove.isEnabled, "Remove works with nothing picked")
+        app.buttons["Select all"].tap()
+        XCTAssertTrue(app.buttons["Deselect all"].waitForExistence(timeout: 5))
+        // Up next has four, which outside Select shortens to two and Show all.
+        XCTAssertTrue(reveal(app.staticTexts["SF-Symbols-8.dmg"]), "a picked row was hidden behind Show all")
+        shot("queue-select")
+        pause.tap()
+        let downloading = app.staticTexts["Downloading"]
+        let stopped = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: downloading)
+        wait(for: [stopped], timeout: 10)
+        XCTAssertTrue(resume.isEnabled, "nothing to resume after pausing every download")
+        XCTAssertFalse(pause.isEnabled, "Pause still offered with everything paused")
+        resume.tap()
+        XCTAssertTrue(downloading.waitForExistence(timeout: 10), "Resume did not start the queue again")
+        remove.tap()
+        let confirm = app.buttons["Remove downloads"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        confirm.tap()
+        XCTAssertTrue(app.buttons["Undo"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Queue"].firstMatch.exists, "the tab bar did not come back after Remove")
+        app.buttons["Undo"].tap()
+        XCTAssertTrue(reveal(app.staticTexts["ubuntu-26.04-desktop-arm64.iso"]), "Undo did not bring the downloads back")
+        XCTAssertTrue(downloading.waitForExistence(timeout: 10), "Undo did not start the running download again")
+    }
+
     func testSelectRemovesSeveralAndOneUndoBringsThemBack() {
         app.launchArguments = ["-ferryReset", "YES", "-ferrySeedFinished", "5", "-removeChoice", "ask", "-saveFolderAsked", "YES"]
         app.launch()

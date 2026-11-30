@@ -56,8 +56,9 @@ final class AppModel {
     struct PendingRemoval {
         var records: [DownloadRecord]
         var deleteFile: Bool
-        /// The download that was running when removed, so Undo can start it again.
-        var running: Int64?
+        /// Each unfinished download's state when removed: it is paused while hidden, so the queue
+        /// cannot start it under the owner's eyes, and Undo puts it back as it was.
+        var states: [Int64: DownloadRecord.State]
         var task: Task<Void, Never>
         var ids: Set<Int64> { Set(records.compactMap(\.id)) }
         var title: String { records.count == 1 ? "Removed \(records[0].displayName)" : "Removed \(records.count) downloads" }
@@ -257,7 +258,33 @@ final class AppModel {
     }
 
     func pause(_ id: Int64) {
-        change(id) { $0.state = .paused }
+        pause([id])
+    }
+
+    /// Only what is running or waiting pauses: a download that finished or failed between the
+    /// tap and the write keeps its state rather than turning into a paused finished file.
+    func pause(_ ids: [Int64]) {
+        change(ids) { if $0.state == .active || $0.state == .queued { $0.state = .paused } }
+    }
+
+    /// Select's Resume: paused and failed downloads go back in line, in queue order, and fill the
+    /// free slots; unlike a row's Resume none takes a running download's slot, since several
+    /// resumed together would otherwise push each other out. A checksum mismatch is left for its
+    /// own choice, Download again or Keep anyway.
+    func resume(_ ids: [Int64]) {
+        change(ids) {
+            guard $0.state == .paused || ($0.state == .failed && !$0.checksumMismatch) else { return }
+            $0.state = .queued
+            $0.lastError = nil
+            $0.retryAt = nil
+            $0.autoRetries = 0
+        }
+    }
+
+    /// Whether Select's Pause or Resume would change this download.
+    static func pausable(_ record: DownloadRecord) -> Bool { record.state == .active || record.state == .queued }
+    static func resumable(_ record: DownloadRecord) -> Bool {
+        record.state == .paused || (record.state == .failed && !record.checksumMismatch)
     }
 
     func resume(_ id: Int64) {
@@ -345,14 +372,17 @@ final class AppModel {
         commitPendingRemoval()
         let records = ids.compactMap(download)
         guard !records.isEmpty else { return }
-        let running = records.first { $0.state == .active }?.id
+        // Every unfinished one, not only the first running one: a second running download kept
+        // fetching while hidden, and a queued one could start in the slot the first freed.
+        var states: [Int64: DownloadRecord.State] = [:]
+        for record in records where record.state != .completed { if let id = record.id { states[id] = record.state } }
         let task = Task { [weak self] in
             try? await Task.sleep(for: .seconds(5))
             guard !Task.isCancelled else { return }
             self?.commitPendingRemoval()
         }
-        pendingRemoval = PendingRemoval(records: records, deleteFile: deleteFile, running: running, task: task)
-        if let running { change(running) { $0.state = .paused } }
+        pendingRemoval = PendingRemoval(records: records, deleteFile: deleteFile, states: states, task: task)
+        if !states.isEmpty { change(Array(states.keys)) { if $0.state != .completed { $0.state = .paused } } }
         refresh()
     }
 
@@ -360,7 +390,9 @@ final class AppModel {
         guard let pending = pendingRemoval else { return }
         pending.task.cancel()
         pendingRemoval = nil
-        if let running = pending.running { resume(running) } else { refresh() }
+        let states = pending.states
+        // An active state with no run is what the queue takes first, so a running one carries on.
+        if states.isEmpty { refresh() } else { change(Array(states.keys)) { if let id = $0.id, let state = states[id] { $0.state = state } } }
     }
 
     private func commitPendingRemoval() {
@@ -395,10 +427,14 @@ final class AppModel {
     /// Stops only this download if it is running, records the change before anything can start
     /// it again, and lets the queue fill the slot; the other downloads carry on.
     private func change(_ id: Int64, _ update: @escaping @Sendable (inout DownloadRecord) -> Void) {
-        guard let runner else { return }
+        change([id], update)
+    }
+
+    private func change(_ ids: [Int64], _ update: @escaping @Sendable (inout DownloadRecord) -> Void) {
+        guard let runner, !ids.isEmpty else { return }
         Task {
             do {
-                try await runner.engine.halt(id, update: update)
+                try await runner.engine.halt(ids, update: update)
             } catch {
                 notice = "Ferry could not change the download. \(error.localizedDescription)"
             }
