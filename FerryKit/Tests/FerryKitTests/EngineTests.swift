@@ -1,4 +1,5 @@
 import Foundation
+import GRDB
 import Synchronization
 import Testing
 @testable import FerryKit
@@ -246,6 +247,26 @@ struct EngineTests {
         let record = try store.download(id)
         #expect(record?.state == .paused)
         #expect(record?.lastError == nil, "a Pause was recorded as a failure")
+    }
+
+    @Test func aStoreThatCannotBeReadIsReportedNotTakenForAnEmptyQueue() async throws {
+        let dir = try Fixtures.tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let queue = try DatabaseQueue(path: dir.appending(path: "store.sqlite").path)
+        let store = try Store(writer: queue)
+        _ = try store.add(url: "https://example.com/a.iso")
+        try queue.close()
+        let events = Mutex<[String]>([])
+        let engine = DownloadEngine(store: store, directory: dir, partials: dir.appending(path: "Partials"),
+                                    onEvent: { event in events.withLock { $0.append(event) } })
+        await engine.start()
+        #expect(events.withLock { $0.contains { $0.hasPrefix("queue-read-failed") } }, "the failed read was silent")
+    }
+
+    @Test func aFailureAfterProgressIsTheFirstRetryAgain() {
+        #expect(DownloadEngine.retryNumber(previous: 7, progressed: true) == 1)
+        #expect(DownloadEngine.retryNumber(previous: 7, progressed: false) == 8)
+        #expect(DownloadEngine.retryNumber(previous: 0, progressed: false) == 1)
     }
 
     /// Runs the queue and returns its average rate in bytes a second.

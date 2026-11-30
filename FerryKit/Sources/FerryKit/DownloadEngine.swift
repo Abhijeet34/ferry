@@ -339,17 +339,30 @@ public actor DownloadEngine {
     private func scheduleWake() {
         wake?.cancel()
         let now = Date()
-        let waits = ((try? store.unfinished()) ?? []).flatMap { record -> [Date] in
-            guard record.kind == .http, record.state == .queued else { return [] }
-            return [record.retryAt, record.startAfter].compactMap { $0 }.filter { $0 > now }
+        let delay: TimeInterval
+        if let rows = queueRows() {
+            let waits = rows.flatMap { record -> [Date] in
+                guard record.kind == .http, record.state == .queued else { return [] }
+                return [record.retryAt, record.startAfter].compactMap { $0 }.filter { $0 > now }
+            }
+            guard let next = waits.min() else { return }
+            delay = max(0, next.timeIntervalSinceNow)
+        } else {
+            // Unread, the queue looked empty and nothing would wake it; look again shortly.
+            delay = Self.unreadRetry
         }
-        guard let next = waits.min() else { return }
-        let delay = max(0, next.timeIntervalSinceNow)
         wake = Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled else { return }
             await self?.start()
         }
+    }
+
+    /// Which automatic retry this failure is. Counted only in a row without progress, as
+    /// `autoRetries` says: a large file on a flaky server that gained ground on every attempt
+    /// ran out of retries and failed for good.
+    static func retryNumber(previous: Int, progressed: Bool) -> Int {
+        progressed ? 1 : previous + 1
     }
 
     /// Failures that may pass on their own: no route, a refused or dropped connection, a
@@ -379,9 +392,22 @@ public actor DownloadEngine {
         guard let volume = options.freeSpace(directory) else { return nil }
         let others = Set(runs.keys).subtracting(id.map { [$0] } ?? [])
         guard !others.isEmpty else { return volume }
-        let reserved = ((try? store.unfinished()) ?? []).filter { others.contains($0.id ?? -1) }
+        let reserved = (queueRows() ?? []).filter { others.contains($0.id ?? -1) }
             .reduce(Int64(0)) { $0 + max(0, ($1.totalBytes ?? 0) - $1.receivedBytes) }
         return volume - reserved
+    }
+
+    static let unreadRetry: TimeInterval = 30
+
+    /// The unfinished rows for scheduling, or nil when the store cannot be read (suspended,
+    /// say). The failure is reported: read as an empty queue it stalled the queue silently.
+    private func queueRows() -> [DownloadRecord]? {
+        do {
+            return try store.unfinished()
+        } catch {
+            onEvent("queue-read-failed \(error)")
+            return nil
+        }
     }
 
     private func nextRunnable() -> DownloadRecord? {
@@ -390,7 +416,7 @@ public actor DownloadEngine {
         // Only unfinished rows, through the state index: Finished can hold tens of thousands.
         let busy = Set(runs.keys).union(halting).union(lent)
         let free = freeSpace(besides: nil)
-        let all = ((try? store.unfinished()) ?? []).filter { record in
+        let all = (queueRows() ?? []).filter { record in
             guard !busy.contains(record.id ?? -1), record.retryAt.map({ $0 <= now }) ?? true else { return false }
             return record.startAllowed(now: now, freeSpace: free)
         }
@@ -513,7 +539,9 @@ public actor DownloadEngine {
             try? store.update(id) { $0.state = state }
         } catch {
             let delays = options.retryDelays
-            let tries = ((try? store.download(id))?.autoRetries ?? 0) + 1
+            let now = try? store.download(id)
+            let tries = Self.retryNumber(previous: now?.autoRetries ?? 0,
+                                         progressed: (now?.receivedBytes ?? 0) > record.receivedBytes)
             let waits = Self.mayPass(error) && tries <= delays.count
             do {
                 try store.update(id) {
