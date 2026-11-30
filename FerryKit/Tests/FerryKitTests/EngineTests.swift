@@ -162,6 +162,23 @@ struct EngineTests {
         #expect(try store.download(id)?.state == .completed)
     }
 
+    @Test func aScheduledDownloadStartsAtItsTimeWhileAnotherRuns() async throws {
+        let dir = try Fixtures.tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let long = try await serve(size: 8 * Self.mib, in: dir, name: "long", slow())
+        let later = try await serve(size: Self.mib, in: dir, name: "later")
+        defer { long.server.stop(); later.server.stop() }
+        let store = try Store.inMemory()
+        _ = try store.add(url: long.url.absoluteString)
+        let scheduled = try #require(try store.add(url: later.url.absoluteString, startAfter: Date().addingTimeInterval(0.5)).id)
+        let engine = try engine(store, in: dir, atOnce: { 2 })
+        await engine.start()
+        // The long one takes about four seconds; the scheduled one is due after half of one.
+        try await Task.sleep(for: .seconds(2))
+        #expect(try store.download(scheduled)?.startedAt != nil, "the scheduled download waited for the other to finish")
+        await engine.idle()
+    }
+
     /// Runs the queue and returns its average rate in bytes a second.
     private func rate(of engine: DownloadEngine, bytes: Int) async -> Double {
         let clock = ContinuousClock()

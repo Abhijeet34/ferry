@@ -289,6 +289,9 @@ public actor DownloadEngine {
             started.append(id)
             runs[id] = Task { await self.run(next); self.ended(id) }
         }
+        // Armed even while others run: armed only when idle, a retry wait or a start time
+        // passed unnoticed until the running download ended, hours later for a long one.
+        scheduleWake()
         settleIfIdle()
     }
 
@@ -301,7 +304,6 @@ public actor DownloadEngine {
 
     private func settleIfIdle() {
         guard runs.isEmpty else { return }
-        if !stopping { scheduleWake() }
         let waiters = idleWaiters
         idleWaiters = []
         for waiter in waiters { waiter.resume() }
