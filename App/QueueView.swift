@@ -532,7 +532,10 @@ struct DownloadRow: View {
             // A .torrent file brought its size; a bare magnet learns it from peers.
             let size = record.totalBytes.map { " · \(Format.bytes($0))" } ?? ""
             // Short, so the size still fits beside the row's key (iPhone 17, 2026-11-30).
-            Label(record.peers == 0 ? "Finding peers\(size)" : "File list from \(Format.peers(record.peers))\(size)",
+            // "File list from" only while the list is still to come: with a .torrent's size known,
+            // it claimed a list that had already arrived (simulator, 2026-12-01).
+            let peers = Format.peers(record.peers)
+            Label(record.peers == 0 ? "Finding peers\(size)" : record.totalBytes == nil ? "File list from \(peers)" : "\(peers)\(size)",
                   systemImage: "person.2")
         case .active where reading.received == 0:
             // Asking the server for the file; "Zero kB" would read as an empty file.

@@ -38,6 +38,9 @@ do {
     let torrent = folder.appending(path: "seed.torrent")
     try TorrentSession.createTorrent(file: file.path, output: torrent.path)
     let session = try TorrentSession(listen: "127.0.0.1:0", discovery: false)
+    // One test's client can still hold its connection when the next test's client arrives from
+    // the same address; turned away, that torrent never got its metadata (simulator, 2026-11-30).
+    session.allowPeersPerAddress()
     if arguments.count > 4, let upload = Int(arguments[4]) { session.setRateLimits(upload: upload, download: 0) }
     let id = try session.addTorrentFile(torrent.path, savePath: folder.path)
     while session.status(id)?.isSeeding != true { Thread.sleep(forTimeInterval: 0.1) }

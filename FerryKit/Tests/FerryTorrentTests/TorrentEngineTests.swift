@@ -122,7 +122,10 @@ struct TorrentEngineTests {
         try store.update(id) { $0.state = .queued; $0.receivedBytes = 0 }
         let second = try engine(store, in: seed.root)
         await second.start()
-        try await waitUntil(seconds: 10) { ((try? store.download(id))?.receivedBytes ?? 0) >= paused }
+        // Resume data vouches for whole pieces, and the last count also had blocks of one not yet
+        // complete: it failed 1 run in 6 at >= paused, 2,981,888 trusted against 3,047,424 counted
+        // (2026-11-30). A check of the zeroed file would trust nothing, so most of it is the proof.
+        try await waitUntil(seconds: 10) { ((try? store.download(id))?.receivedBytes ?? 0) >= paused - (1 << 20) }
         try await second.halt([id]) { $0.state = .paused }
     }
 
@@ -226,6 +229,100 @@ struct TorrentEngineTests {
     }
 
     /// While sharing is not allowed (on cellular, say) nothing is shared, and the goal waits.
+    /// The choice made in Add wins over Settings' when the torrent finishes: Off there means it
+    /// is not shared with Settings sharing, and a goal there shares it with Settings off.
+    @Test func theChoiceInAddWinsOverSettingsWhenATorrentFinishes() async throws {
+        for (chosen, setting, shared) in [(DownloadRecord.notShared, 1.0 as Double?, false), (2.0, nil, true)] {
+            let seed = try await seed(upload: 1 << 20)
+            defer { try? FileManager.default.removeItem(at: seed.root) }  // best effort: a temporary fixture
+            let store = try Store.inMemory()
+            let id = try #require(try store.add(url: seed.magnet).id)
+            try store.update(id) { $0.seedGoal = chosen }
+            let downloads = seed.root.appending(path: "Downloads")
+            try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
+            let engine = try TorrentEngine(store: store, directory: downloads, partials: seed.root.appending(path: "Partial"),
+                                           listen: "127.0.0.1:0", discovery: false, seedGoal: { setting })
+            await engine.start()
+            try await waitUntil(seconds: 60) { (try? store.download(id))?.state == .completed }
+            for _ in 0..<20 where await engine.seedingIDs.isEmpty == shared { try await Task.sleep(for: .milliseconds(100)) }
+            #expect(await engine.seedingIDs == (shared ? [id] : []), "chosen \(chosen) with Settings at \(String(describing: setting))")
+            #expect(try store.download(id)?.seedGoal == (shared ? chosen : nil))
+            if shared { await engine.stopSharing([id]) }
+        }
+    }
+
+    /// A torrent set to start later waits for its time with the engine running, then starts by
+    /// itself: the beat keeps going while it waits.
+    @Test func aScheduledTorrentStartsAtItsTimeAndNotBefore() async throws {
+        let seed = try await seed(upload: 1 << 20)
+        defer { try? FileManager.default.removeItem(at: seed.root) }  // best effort: a temporary fixture
+        let store = try Store.inMemory()
+        let id = try #require(try store.add(url: seed.magnet, startAfter: Date().addingTimeInterval(3)).id)
+        let engine = try engine(store, in: seed.root)
+        await engine.start()
+        #expect(await engine.runningIDs.isEmpty, "a torrent started before its time")
+        try await Task.sleep(for: .seconds(1))
+        #expect(await engine.runningIDs.isEmpty, "a torrent started before its time")
+        try await waitUntil(seconds: 10) { (try? store.download(id))?.state == .active || (try? store.download(id))?.state == .completed }
+        try await waitUntil(seconds: 60) { (try? store.download(id))?.state == .completed }
+    }
+
+    /// A magnet's file list comes from a peer before the torrent is queued, with no file data
+    /// fetched; it is kept, so asking again needs no peer, and with no peer it gives up in time.
+    @Test func aMagnetsFileListIsFetchedWithoutDownloadingIt() async throws {
+        let seed = try await seed(bytes: 4 << 20, upload: 1 << 20)
+        defer { try? FileManager.default.removeItem(at: seed.root) }  // best effort: a temporary fixture
+        let store = try Store.inMemory()
+        let engine = try engine(store, in: seed.root)
+        let counted = Mutex(0)
+        let kept = try await engine.fetchMetadata(magnet: seed.magnet) { n in counted.withLock { $0 = max($0, n) } }
+        let files = try TorrentSession.files(ofTorrent: kept.path)
+        #expect(files.map(\.path) == ["payload.bin"])
+        #expect(files.first?.size == 4 << 20)
+        let partials = seed.root.appending(path: "Partial")
+        let written = (FileManager.default.enumerator(at: partials, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL } ?? [])
+            .filter { $0.lastPathComponent == "payload.bin" }
+        #expect(written.isEmpty, "fetching the file list wrote the file")
+        #expect(!FileManager.default.fileExists(atPath: partials.appending(path: "metadata-\(try TorrentSession.parse(magnet: seed.magnet).infoHash)").path))
+
+        // The queued magnet starts from the kept file and arrives whole.
+        let id = try #require(try store.add(url: seed.magnet).id)
+        await engine.start()
+        try await waitUntil(seconds: 60) { (try? store.download(id))?.state == .completed }
+        let name = try #require(try store.download(id)?.fileName)
+        let file = seed.root.appending(path: "Downloads").appending(path: name)
+        #expect(SHA256.hash(data: try Data(contentsOf: file)) == SHA256.hash(data: seed.payload))
+
+        seed.seeder.setRateLimits(upload: 1, download: 0)
+        let again = try await engine.fetchMetadata(magnet: seed.magnet, timeout: .seconds(1)) { _ in }
+        #expect(again == kept)
+
+        let nobody = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Nobody.bin"
+        await #expect(throws: TorrentError.self) {
+            try await engine.fetchMetadata(magnet: nobody, timeout: .seconds(2)) { _ in }
+        }
+    }
+
+    /// Download tapped while Add still fetches the file list: the queue's torrent takes over, and
+    /// the fetch ending does not take the download with it.
+    @Test func aDownloadStartedMidFetchIsNotTakenByTheFetchEnding() async throws {
+        let seed = try await seed(bytes: 4 << 20, upload: 1 << 20)
+        defer { try? FileManager.default.removeItem(at: seed.root) }  // best effort: a temporary fixture
+        // The seeder sends almost nothing, so the fetch is still running when the download starts.
+        seed.seeder.setRateLimits(upload: 1, download: 0)
+        let store = try Store.inMemory()
+        let engine = try engine(store, in: seed.root)
+        let fetch = Task { try await engine.fetchMetadata(magnet: seed.magnet, timeout: .seconds(30)) { _ in } }
+        try await Task.sleep(for: .seconds(1))
+        let id = try #require(try store.add(url: seed.magnet).id)
+        await engine.start()
+        #expect(await engine.runningIDs == [id])
+        fetch.cancel()
+        _ = try? await fetch.value
+        seed.seeder.setRateLimits(upload: 1 << 20, download: 0)
+        try await waitUntil(seconds: 60) { (try? store.download(id))?.state == .completed }
+    }
+
     @Test func sharingWaitsWhileItIsNotAllowed() async throws {
         let seed = try await seed(upload: 1 << 20)
         defer { try? FileManager.default.removeItem(at: seed.root) }  // best effort: a temporary fixture
@@ -298,6 +395,51 @@ struct TorrentEngineTests {
         await engine.setHold(nil)
         #expect(await engine.runningIDs == [id])
         try await waitUntil(seconds: 60) { (try? store.download(id))?.state == .completed }
+    }
+
+    /// Leaving Ferry with no keep-alive: a running torrent steps back into the queue with what it
+    /// has and its resume data, a shared one stops, and both carry on on return. Before, they ran
+    /// on into a suspended store, which refused every write (simulator, 2026-11-30).
+    @Test func torrentsStepAsideWhileFerryIsAwayAndCarryOnAfter() async throws {
+        let seed = try await seed(bytes: 8 << 20, upload: 2 << 20)
+        defer { try? FileManager.default.removeItem(at: seed.root) }  // best effort: a temporary fixture
+        let store = try Store.inMemory()
+        let id = try #require(try store.add(url: seed.magnet).id)
+        let engine = try engine(store, in: seed.root)
+        await engine.start()
+        try await waitUntil(seconds: 30) { ((try? store.download(id))?.receivedBytes ?? 0) > 0 }
+        await engine.setAway(true)
+        #expect(await engine.runningIDs.isEmpty, "a torrent kept running with Ferry away")
+        let waiting = try #require(try store.download(id))
+        #expect(waiting.state == .queued)
+        #expect(waiting.receivedBytes > 0)
+        #expect(FileManager.default.fileExists(atPath: engine.resumeFile(for: id).path), "no resume data was kept")
+        await engine.start()
+        #expect(await engine.runningIDs.isEmpty, "a start while away ran the torrent")
+        await engine.setAway(false)
+        #expect(await engine.runningIDs == [id])
+        try await waitUntil(seconds: 60) { (try? store.download(id))?.state == .completed }
+    }
+
+    @Test func sharingStopsWhileFerryIsAway() async throws {
+        let seed = try await seed(upload: 1 << 20)
+        defer { try? FileManager.default.removeItem(at: seed.root) }  // best effort: a temporary fixture
+        let store = try Store.inMemory()
+        let id = try #require(try store.add(url: seed.magnet).id)
+        let downloads = seed.root.appending(path: "Downloads")
+        try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
+        let engine = try TorrentEngine(store: store, directory: downloads, partials: seed.root.appending(path: "Partial"),
+                                       listen: "127.0.0.1:0", discovery: false, seedGoal: { 0 })
+        await engine.start()
+        try await waitUntil(seconds: 60) { (try? store.download(id))?.state == .completed }
+        for _ in 0..<50 where await engine.seedingIDs != [id] { try await Task.sleep(for: .milliseconds(100)) }
+        #expect(await engine.seedingIDs == [id], "the finished torrent was not shared")
+        await engine.setAway(true)
+        #expect(await engine.seedingIDs.isEmpty, "sharing went on with Ferry away")
+        #expect(try store.download(id)?.seedGoal == 0, "the goal was dropped while away")
+        await engine.setAway(false)
+        #expect(await engine.seedingIDs == [id])
+        await engine.stopSharing([id])
     }
 
     /// LSD, UPnP and NAT-PMP start off, since they prompt for Local Network access; the switch
@@ -447,6 +589,19 @@ struct TorrentEngineTests {
         #expect(try TorrentSession.parse(magnet: "magnet:?xt=urn:btih:\(hash)").name.isEmpty)
         #expect(throws: TorrentError.self) { try TorrentSession.parse(magnet: "magnet:?xt=urn:btih:nothex") }
         #expect(throws: TorrentError.self) { try TorrentSession.parse(magnet: "magnet:?dn=no-hash") }
+    }
+
+    /// A v2 magnet is known by its SHA-256 hash, and a hybrid by its v1 hash, the one v1 peers
+    /// and the kept .torrent's name share (PLAN.md Phase 4: v1, v2 and hybrid).
+    @Test func v2AndHybridMagnetsAreCheckedAndKnownByOneHash() throws {
+        let v1 = "0123456789abcdef0123456789abcdef01234567"
+        let v2 = "1f0e1d2c3b4a59687766554433221100ffeeddccbbaa99887766554433221100"
+        let only2 = try TorrentSession.parse(magnet: "magnet:?xt=urn:btmh:1220\(v2)&dn=New.iso")
+        #expect(only2.infoHash == v2)
+        #expect(only2.name == "New.iso")
+        let hybrid = try TorrentSession.parse(magnet: "magnet:?xt=urn:btih:\(v1)&xt=urn:btmh:1220\(v2)")
+        #expect(hybrid.infoHash == v1)
+        #expect(throws: TorrentError.self) { try TorrentSession.parse(magnet: "magnet:?xt=urn:btmh:1220abc") }
     }
 
     private func waitUntil(seconds: Double, _ condition: () -> Bool) async throws {

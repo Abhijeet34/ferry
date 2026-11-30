@@ -40,6 +40,13 @@ public actor TorrentEngine {
     /// Why the queue waits (no connection, cellular with it off, Low Power Mode), as the web
     /// engine waits; torrents give their slots back and wait with it.
     private var hold: QueueHold?
+    /// Ferry is off screen with nothing keeping it running: iOS will suspend it and close every
+    /// socket, so torrents step aside with their resume data rather than die mid-write.
+    private var away = false
+    /// Add's file-list fetches by info hash. A download of the same torrent takes over from its
+    /// fetch: libtorrent holds a torrent once, and would hand the download the fetch's handle,
+    /// which the fetch then removed as it ended.
+    private var fetching: [String: Int32] = [:]
     /// Placed in the save folder but not yet recorded as finished: the write is tried again each
     /// beat, and the torrent is never added again meanwhile, which would fetch it a second time.
     private var placed: [Int64: @Sendable (inout DownloadRecord) -> Void] = [:]
@@ -155,6 +162,69 @@ public actor TorrentEngine {
         tick()
     }
 
+    /// Ferry left the screen with no keep-alive (true), or came back (false). Away, running
+    /// torrents go back to the queue and sharing stops, all before iOS suspends the store; back,
+    /// they carry on from their resume data (spec: torrents pause when Ferry leaves).
+    public func setAway(_ away: Bool) {
+        guard away != self.away else { return }
+        self.away = away
+        onEvent("torrent-away \(away)")
+        start()
+        tick()
+    }
+
+    /// A magnet's file list before it is queued, for Add (PLAN.md Phase 4): fetched from peers with
+    /// no piece requested, kept in the library as a .torrent so it is never fetched twice, and
+    /// returned. `peers` hears how many answered, every half second. Throws when cancelled, when
+    /// the same torrent already runs here, or when no peer sent it within `timeout`.
+    public func fetchMetadata(magnet: String, timeout: Duration = .seconds(180),
+                              peers: @Sendable (Int) -> Void) async throws -> URL {
+        let hash = try TorrentSession.parse(magnet: magnet).infoHash
+        if let kept = TorrentFiles.kept(infoHash: hash, in: library) { return kept }
+        let folder = partials.appending(path: "metadata-\(hash)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let handle = try session.addMagnetForMetadata(magnet, savePath: folder.path)
+        fetching[hash] = handle
+        defer {
+            // Unless a download took it over, which removed it already.
+            if fetching[hash] == handle {
+                fetching[hash] = nil
+                _ = session.remove(handle, deleteFiles: true)
+            }
+            // Best effort: in upload mode nothing was written, so only the empty folder is left.
+            try? FileManager.default.removeItem(at: folder)
+        }
+        for peer in TorrentFiles.peerHints(in: magnet) {
+            do {
+                try session.connectPeer(handle, ip: peer.ip, port: peer.port)
+            } catch {
+                onEvent("torrent-metadata-peer-hint-failed \(error)")
+            }
+        }
+        // Add is where the torrent first meets the network, so iOS asks about the local one here.
+        if discovery, !session.localDiscovery {
+            session.localDiscovery = true
+            onEvent("torrent-local-discovery on")
+        }
+        let extra = extraTrackers()
+        if !extra.isEmpty { try? session.addTrackers(handle, extra, tier: TrackerList.tier) }
+        let deadline = ContinuousClock.now + timeout
+        while true {
+            try Task.checkCancellation()
+            guard fetching[hash] == handle else { throw CancellationError() }
+            guard let status = session.status(handle) else { throw TorrentError(description: "the torrent was dropped") }
+            if status.hasMetadata {
+                try FileManager.default.createDirectory(at: library, withIntermediateDirectories: true)
+                let kept = library.appending(path: "\(hash).torrent")
+                try session.saveTorrentFile(handle, to: kept.path)
+                return kept
+            }
+            peers(Int(status.numPeers))
+            guard ContinuousClock.now < deadline else { throw TorrentError(description: "no one sharing it answered") }
+            try await Task.sleep(for: .milliseconds(500))
+        }
+    }
+
     /// The network changed (Wi-Fi to cellular, say): sockets bound to the old address are opened
     /// again rather than left to time out.
     public func networkChanged() {
@@ -225,7 +295,7 @@ public actor TorrentEngine {
             onEvent("torrent-read-failed \(error)")
             return false
         }
-        let slots = hold == nil ? max(0, freeSlots()) : 0
+        let slots = hold == nil && !away ? max(0, freeSlots()) : 0
         while handles.count > slots, let youngest = started.last {
             onEvent("torrent-yielded id=\(youngest)")
             try? halt([youngest]) { $0.state = .queued }
@@ -251,7 +321,7 @@ public actor TorrentEngine {
             return
         }
         // Cellular is the owner's Share on cellular; no connection and Low Power Mode stop it.
-        let allowed = seedingAllowed() && hold != .noConnection && hold != .lowPower
+        let allowed = seedingAllowed() && hold != .noConnection && hold != .lowPower && !away
         let wanted = allowed ? Set(rows.compactMap(\.id)) : []
         for (id, handle) in seeders where !wanted.contains(id) { unshare(id, handle) }
         for record in rows {
@@ -338,6 +408,10 @@ public actor TorrentEngine {
             // Resume data trusts what arrived; a kept .torrent brings its file list; a bare
             // magnet asks peers for it.
             let hash = (try? TorrentSession.parse(magnet: record.url))?.infoHash ?? ""
+            if let fetch = fetching.removeValue(forKey: hash) {
+                _ = session.remove(fetch, deleteFiles: true)
+                onEvent("torrent-metadata-taken-over id=\(id)")
+            }
             let resume = resumeFile(for: id)
             var handle: Int32?
             if FileManager.default.fileExists(atPath: resume.path) {
@@ -470,7 +544,9 @@ public actor TorrentEngine {
 
     private func finish(_ id: Int64, _ handle: Int32, name: String, bytes: Int64, infoHash: String) {
         // Shared from where it lands, which takes its resume data with every piece.
-        let goal = seedGoal()
+        // The owner's choice in Add, when made, before Settings' (PLAN.md Phase 4).
+        let chosen = ((try? store.download(id)) ?? nil)?.seedGoal
+        let goal = chosen.map { $0 < 0 ? nil : $0 } ?? seedGoal()
         if goal != nil { save(id, handle) }
         drop(id, handle)
         let preferred = FileName.sanitize(name)

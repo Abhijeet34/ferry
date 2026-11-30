@@ -53,6 +53,10 @@ ferry_session *ferry_session_create(const char *listen, int discovery, char *err
 void ferry_session_destroy(ferry_session *s);
 int ferry_session_listen_port(ferry_session *s);
 
+// Lets several peers share one address, as every test client on loopback does; for the test
+// seeder only, since a client's lingering connection otherwise turns the next one away.
+void ferry_session_allow_peers_per_address(ferry_session *s);
+
 // Turns LSD, UPnP and NAT-PMP on or off. iOS asks for Local Network access the first time they
 // run, so Ferry turns them on with the first torrent, where the question makes sense.
 void ferry_session_set_local_discovery(ferry_session *s, int on);
@@ -79,6 +83,9 @@ int ferry_parse_magnet(const char *uri, char *name, size_t namelen, char *hash, 
 // Return a torrent id >= 0, or -1.
 int ferry_add_torrent_file(ferry_session *s, const char *torrent_path, const char *save_path, char *err, size_t errlen);
 int ferry_add_magnet(ferry_session *s, const char *uri, const char *save_path, char *err, size_t errlen);
+// Adds a magnet only to fetch its metadata from peers: in upload mode and not auto-managed, so no
+// piece is requested and no file is written.
+int ferry_add_magnet_metadata_only(ferry_session *s, const char *uri, const char *save_path, char *err, size_t errlen);
 
 // Adds a torrent from resume data a save wrote, trusting its record of finished pieces so
 // nothing is checked again. Returns a torrent id >= 0, or -1.
@@ -87,6 +94,8 @@ int ferry_add_resume(ferry_session *s, const char *resume_path, const char *save
 // Saves a torrent's resume data (finished pieces, file list, peers) to path, replacing it
 // whole: written beside it, then renamed. Waits up to 10 s for libtorrent. Returns 0 or -1.
 int ferry_save_resume(ferry_session *s, int id, const char *path, char *err, size_t errlen);
+// Writes a torrent's metadata as a .torrent file, atomically; it must have its metadata.
+int ferry_save_torrent(ferry_session *s, int id, const char *path, char *err, size_t errlen);
 
 // The files of a .torrent on disk, or of a running torrent once its file list is known, in the
 // torrent's order. Writes up to max into out and returns how many the torrent has, which may be

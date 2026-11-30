@@ -317,12 +317,15 @@ final class AppModel {
 
     /// `wanted` is a torrent's chosen files in its order, nil for every file.
     func add(_ text: String, sha256: String?, fileName: String? = nil, startAfter: Date? = nil, waitsForRoom: Bool = false,
-             wanted: [Bool]? = nil) throws {
+             wanted: [Bool]? = nil, share: Seeding.Goal? = nil) throws {
         guard let store else { return }
         let checksum = sha256?.trimmingCharacters(in: .whitespacesAndNewlines)
         let record = try store.add(url: text, sha256: (checksum?.isEmpty ?? true) ? nil : checksum, fileName: fileName,
                                    startAfter: startAfter, waitsForRoom: waitsForRoom)
         recordInfoHash(record)
+        if let share, record.kind == .torrent, let id = record.id {
+            try store.update(id) { $0.seedGoal = share.ratio ?? DownloadRecord.notShared }
+        }
         // Kept before the queue starts, so a skipped file is never begun.
         if let wanted, wanted.contains(false), let id = record.id, let torrents = runner?.torrents {
             try torrents.keepChoice(id, wanted: wanted)
@@ -354,6 +357,23 @@ final class AppModel {
         guard let library = runner?.torrents?.library, let hash = try? TorrentSession.parse(magnet: link).infoHash,
               let kept = TorrentFiles.kept(infoHash: hash, in: library) else { return nil }
         return try? TorrentSession.files(ofTorrent: kept.path)
+    }
+
+    /// A magnet's file list from peers, for Add, kept so it is never fetched twice; nil when the
+    /// torrent engine is not running, the same torrent already runs, or no one sharing it answered.
+    /// `peers` hears how many have answered so far.
+    func fetchTorrentFiles(link: String, peers: @escaping @Sendable (Int) -> Void) async -> [TorrentFile]? {
+        guard let torrents = runner?.torrents else { return nil }
+        do {
+            let kept = try await torrents.fetchMetadata(magnet: link, peers: peers)
+            return try TorrentSession.files(ofTorrent: kept.path)
+        } catch is CancellationError {
+            return nil
+        } catch {
+            // Add still works without the list: every file is chosen and the list comes later.
+            EventLog.shared.append("torrent-metadata-failed \(error)")
+            return nil
+        }
     }
 
     /// A torrent's files with the owner's choice and, while it runs, what arrived of each.

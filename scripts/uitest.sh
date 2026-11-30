@@ -67,6 +67,11 @@ for _ in $(seq 50); do curl -fsI "http://$host:$port/small/ready?mb=0.001" >/dev
 for _ in $(seq 300); do [[ -s $out/seed.magnet && -s $out/seed-pack.magnet ]] && break; sleep 0.1; done
 TEST_RUNNER_FERRY_MAGNET=$(head -1 "$out/seed.magnet")
 export TEST_RUNNER_FERRY_MAGNET
+# The pack's .torrent, which a test opens as Files would hand it to Ferry.
+export TEST_RUNNER_FERRY_SEED_PACK_TORRENT=$FERRY_SEED_PACK_TORRENT
+# And its magnet, whose file list a test fetches from the seeder in Add.
+TEST_RUNNER_FERRY_PACK_MAGNET=$(head -1 "$out/seed-pack.magnet")
+export TEST_RUNNER_FERRY_PACK_MAGNET
 
 status=0
 xcodebuild test -project Ferry.xcodeproj -scheme Ferry -destination "$destination" -allowProvisioningUpdates \
