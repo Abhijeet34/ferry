@@ -479,11 +479,11 @@ final class FerryUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label ENDSWITH 'downloads paused'")).firstMatch.waitForExistence(timeout: 10),
                       "Stop did not pause the queue")
         openShowAll(6)
-        // Its start time passed 15 s before this; untouched it reads "Paused · 0 bytes of 8 MB".
+        // Its start time passed 15 s before this; untouched it reads "Paused · 8 MB".
         let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Later.bin'")).firstMatch
         XCTAssertTrue(reveal(row))
         shot("stop-withdrew-lent")
-        XCTAssertEqual(row.label, "Later.bin, Paused · 0 bytes of 8 MB", "iOS fetched the lent download after Stop")
+        XCTAssertEqual(row.label, "Later.bin, Paused · 8 MB", "iOS fetched the lent download after Stop")
     }
 
     func testCellularOffWaitsForWiFiAndOnCarriesOn() {

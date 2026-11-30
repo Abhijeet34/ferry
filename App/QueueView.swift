@@ -548,7 +548,11 @@ struct DownloadRow: View {
                 }
             }
         case .paused:
-            Label(record.totalBytes.map { "Paused · \(Format.bytes(record.receivedBytes)) of \(Format.bytes($0))" } ?? "Paused", systemImage: "pause.fill")
+            // Nothing arrived yet: its size alone, not "0 bytes of 8 MB".
+            let size = record.totalBytes.map { total in
+                record.receivedBytes > 0 ? " · \(Format.bytes(record.receivedBytes)) of \(Format.bytes(total))" : " · \(Format.bytes(total))"
+            } ?? ""
+            Label("Paused\(size)", systemImage: "pause.fill")
         case .failed:
             Label(Fault(record.lastError).short, systemImage: "exclamationmark.triangle")
         case .completed:
