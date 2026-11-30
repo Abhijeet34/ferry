@@ -313,8 +313,23 @@ final class BackgroundRunner {
         // Ferry to resume (owner, iPhone 13, 2026-11-19). If iOS ever does end it, the owner
         // finds paused rows with Resume, which is honest and one tap away.
         note("continued-expired state=\(appState)")
+        // Reaching Stop takes the Lock Screen or Notification Center, so Ferry is no longer
+        // active then. Expired while Ferry is on screen and active, it was iOS, not the owner
+        // (iPhone 13, 2026-11-22 and 2026-11-30: 6 and 9 s into a task, bytes moving), and
+        // pausing the whole queue under the owner's eyes was wrong. The downloads carry on and,
+        // at most every 30 s, a fresh task is asked for so leaving Ferry keeps them going.
+        if UIApplication.shared.applicationState == .active {
+            finishTask(success: true)
+            if Date().timeIntervalSince(lastInUseRequest) > 30 {
+                lastInUseRequest = Date()
+                submitContinuedTask()
+            }
+            return
+        }
         stopAtOwnersWord()
     }
+
+    private var lastInUseRequest = Date.distantPast
 
     /// Pauses everything that would download, running or waiting, each keeping its bytes and
     /// showing Resume, and ends the task without a hand-off.

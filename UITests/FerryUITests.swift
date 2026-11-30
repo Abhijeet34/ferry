@@ -388,6 +388,32 @@ final class FerryUITests: XCTestCase {
     }
 
     /// Use cellular data: off on cellular, the queue waits for Wi-Fi and says so; on, it carries on.
+    /// iOS fails a continued task that reports no progress for about 30 s and posts a Task Failed
+    /// entry the owner cannot clear; Ferry took that expiry for Stop and paused the queue. Now it
+    /// ends the task itself first, and the download waits unpaused. Run on a phone: the
+    /// simulator runs no continued task.
+    func testNothingMovingInTheBackgroundEndsQuietlyWithoutPausing() throws {
+        app.launchArguments = ["-ferryReset", "YES", "-ferryAdd", "(\"\(server)/hang/Stuck.zip\")", "-saveFolderAsked", "YES", "-downloadsAtOnce", "1"]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Stuck.zip"].waitForExistence(timeout: 20))
+        XCUIDevice.shared.press(.home)
+        sleep(45)
+        app.activate()
+        XCTAssertTrue(app.staticTexts["Stuck.zip"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Paused'")).firstMatch.exists,
+                       "iOS failed the task and Ferry paused the queue")
+    }
+
+    /// iOS sometimes ends Ferry's continued task while Ferry is on screen; that is not the
+    /// owner's Stop, which needs the Lock Screen or Notification Center, so nothing pauses.
+    func testAnExpiryWhileFerryIsInUseDoesNotPauseTheQueue() {
+        launch(["-ferryExpireAfter", "4"])
+        sleep(8)
+        XCTAssertTrue(app.staticTexts["Downloading"].exists, "the expiry stopped the running download")
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Paused'")).firstMatch.exists,
+                       "an expiry while in use paused the queue")
+    }
+
     func testCellularOffWaitsForWiFiAndOnCarriesOn() {
         launch(["-ferryPretendCellular", "YES"])
         flip("Use cellular data")

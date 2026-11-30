@@ -1,4 +1,4 @@
-# UI-test server for scripts/uitest.sh: /page is a web page with one download link, /missing/* is 404, /big/<name>?mb=N streams N MB throttled, /small/<name>?mb=N fast; Range supported.
+# UI-test server for scripts/uitest.sh: /page is a web page with one download link, /missing/* is 404, /hang/* takes the connection and never answers, /big/<name>?mb=N streams N MB throttled, /small/<name>?mb=N fast; Range supported.
 import http.server, re, time, sys
 from urllib.parse import urlparse, parse_qs
 RATE = 3_000_000
@@ -12,6 +12,8 @@ class H(http.server.BaseHTTPRequestHandler):
             self.send_response(200); self.send_header("Content-Type", "text/html"); self.send_header("Content-Length", str(len(body))); self.end_headers()
             if send_body: self.wfile.write(body)
             return
+        if u.path.startswith("/hang"):
+            time.sleep(600); return
         if u.path.startswith("/missing"):
             self.send_response(404); self.send_header("Content-Length", "0"); self.end_headers(); return
         size = int(float(parse_qs(u.query).get("mb", ["1"])[0]) * 1_000_000)
