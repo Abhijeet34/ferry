@@ -37,7 +37,8 @@ if [ ! -d FerryKit/Vendor/FerryLT.xcframework ]; then
   step "libtorrent build" scripts/build-libtorrent.sh
 fi
 
-step "engine tests" bash -c 'cd FerryKit && swift test 2>&1 | tail -3; exit ${PIPESTATUS[0]}'
+# Each failing test and error by name, then the totals: the totals alone hid which test failed.
+step "engine tests" bash -c 'cd FerryKit && swift test 2>&1 | grep -E "✘ Test|error:|Test run with|Executed .* tests" | tail -40; exit ${PIPESTATUS[0]}'
 
 if [ $fast -eq 1 ]; then
   skip "iOS build" "--fast"
