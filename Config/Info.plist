@@ -77,6 +77,10 @@
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Ferry downloads from computers on your network when a link points to one.</string>
+	<string>Ferry downloads from computers on your network when a link points to one, and finds people sharing a torrent on your network.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_ferry._tcp</string>
+	</array>
 </dict>
 </plist>

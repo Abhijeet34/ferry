@@ -52,15 +52,19 @@ mkdir -p "$out"
 
 # The seeder below writes its .torrent here; the server reads it when asked for /torrent/.
 export FERRY_SEED_TORRENT="$out/seed/seed.torrent"
+export FERRY_SEED_PACK_TORRENT="$out/seed-pack/seed.torrent"
 python3 -I scripts/test-server.py "$port" "$host" 2>"$out/server.log" &
 server=$!
 # A seeder for the magnet tests: 24 MiB at 4 MiB a second, so its row is seen running.
 (cd FerryKit && swift build --product ferry-seed >"$out/seed-build.log" 2>&1)
 FerryKit/.build/debug/ferry-seed "$out/seed" Seeded-Sample.bin 24 4194304 >"$out/seed.magnet" 2>"$out/seed.log" &
 seeder=$!
-trap 'kill "$server" "$seeder" 2>/dev/null || true' EXIT
+# And a folder of 3 files, 2 MiB each, for the file chooser.
+FerryKit/.build/debug/ferry-seed "$out/seed-pack" Seeded-Pack 6 4194304 3 >"$out/seed-pack.magnet" 2>"$out/seed-pack.log" &
+packer=$!
+trap 'kill "$server" "$seeder" "$packer" 2>/dev/null || true' EXIT
 for _ in $(seq 50); do curl -fsI "http://$host:$port/small/ready?mb=0.001" >/dev/null 2>&1 && break; sleep 0.1; done
-for _ in $(seq 300); do [[ -s $out/seed.magnet ]] && break; sleep 0.1; done
+for _ in $(seq 300); do [[ -s $out/seed.magnet && -s $out/seed-pack.magnet ]] && break; sleep 0.1; done
 TEST_RUNNER_FERRY_MAGNET=$(head -1 "$out/seed.magnet")
 export TEST_RUNNER_FERRY_MAGNET
 

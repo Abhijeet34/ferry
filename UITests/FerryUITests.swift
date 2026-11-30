@@ -486,6 +486,21 @@ final class FerryUITests: XCTestCase {
         XCTAssertEqual(row.label, "Later.bin, Paused · 8 MB", "iOS fetched the lent download after Stop")
     }
 
+    /// Refused Local Network access is named in Settings with the way to allow it; with access
+    /// not refused, Settings says nothing about it.
+    func testRefusedLocalNetworkAccessIsNamedInSettings() {
+        launch()
+        openSettings()
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Off, allow in Settings'")).firstMatch
+        XCTAssertFalse(row.waitForExistence(timeout: 3), "Settings named a refusal that never happened")
+        app.buttons["Done"].firstMatch.tap()
+        app.terminate()
+        launch(["-ferryPretendLocalNetworkRefused", "YES"])
+        openSettings()
+        XCTAssertTrue(reveal(row), "a refused Local Network is not named in Settings")
+        shot("settings-local-network-off")
+    }
+
     func testCellularOffWaitsForWiFiAndOnCarriesOn() {
         launch(["-ferryPretendCellular", "YES"])
         flip("Use cellular data")
@@ -868,6 +883,47 @@ final class FerryUITests: XCTestCase {
 
     /// A magnet link from the Add sheet downloads from a seeder on the Mac (scripts/uitest.sh)
     /// and lands in Finished: the sheet checks the link and names it, the row counts peers.
+    /// With sharing on, a finished torrent says it is shared in Finished, and Stop sharing in
+    /// its detail ends it.
+    func testAFinishedTorrentIsSharedUntilStopped() throws {
+        let magnet = try XCTUnwrap(ProcessInfo.processInfo.environment["FERRY_MAGNET"], "uitest.sh started no seeder")
+        app.launchArguments = ["-ferryReset", "YES", "-saveFolderAsked", "YES", "-seedGoal", "always"]
+        app.launch()
+        typeLink(magnet)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Magnet link'")).firstMatch.waitForExistence(timeout: 5))
+        app.buttons["Download"].firstMatch.tap()
+        tab("Finished")
+        let sharing = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Sharing'")).firstMatch
+        XCTAssertTrue(sharing.waitForExistence(timeout: 90), "the finished torrent does not say it is shared")
+        shot("finished-sharing")
+        app.staticTexts["Seeded-Sample.bin"].tap()
+        let stop = app.buttons["Stop sharing"]
+        XCTAssertTrue(reveal(stop), "the detail offers no Stop sharing")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'until you stop it'")).firstMatch.exists,
+                      "the detail does not say until when it is shared")
+        shot("detail-sharing")
+        stop.tap()
+        XCTAssertTrue(stop.waitForNonExistence(timeout: 5), "Stop sharing did not stop it")
+    }
+
+    /// On cellular with Use cellular data off, a torrent waits for Wi-Fi as a web download does.
+    func testATorrentWaitsForWiFiWithCellularOff() throws {
+        let magnet = try XCTUnwrap(ProcessInfo.processInfo.environment["FERRY_MAGNET"], "uitest.sh started no seeder")
+        app.launchArguments = ["-ferryReset", "YES", "-saveFolderAsked", "YES", "-ferryPretendCellular", "YES"]
+        app.launch()
+        // Turned off in Settings: a launch argument reaches the setting as text, not a switch.
+        flip("Use cellular data")
+        typeLink(magnet)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Magnet link'")).firstMatch.waitForExistence(timeout: 5))
+        app.buttons["Download"].firstMatch.tap()
+        let waiting = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Waiting for Wi-Fi'")).firstMatch
+        XCTAssertTrue(waiting.waitForExistence(timeout: 10), "the torrent did not wait for Wi-Fi")
+        sleep(5)
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS ' peer'")).firstMatch.exists,
+                       "the torrent reached peers over cellular")
+        shot("queue-torrent-waiting-wifi")
+    }
+
     func testAMagnetLinkDownloadsFromPeersAndFinishes() throws {
         let magnet = try XCTUnwrap(ProcessInfo.processInfo.environment["FERRY_MAGNET"], "uitest.sh started no seeder")
         app.launchArguments = ["-ferryReset", "YES", "-saveFolderAsked", "YES"]
@@ -889,6 +945,50 @@ final class FerryUITests: XCTestCase {
     /// A web link to a .torrent, known by its type rather than its name, opens in the sheet as
     /// the torrent it holds, and its row knows the size before any peer answers, which only the
     /// file can give.
+    /// A torrent of several files opens the chooser from Add; a skipped file is left out of what
+    /// the queue counts.
+    func testATorrentsFilesAreChosenBeforeItDownloads() {
+        app.launchArguments = ["-ferryReset", "YES", "-saveFolderAsked", "YES"]
+        app.launch()
+        typeLink("\(server)/pack/Seeded-Pack")
+        let files = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Files'")).firstMatch
+        XCTAssertTrue(files.waitForExistence(timeout: 10), "a torrent of several files offered no choice")
+        XCTAssertTrue(files.label.contains("3 of 3"), "not every file was chosen to begin with: \(files.label)")
+        files.tap()
+        let part = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Part-2.bin'")).firstMatch
+        XCTAssertTrue(part.waitForExistence(timeout: 5), "the chooser did not list the files")
+        part.tap()
+        XCTAssertEqual(part.value as? String, "not chosen")
+        shot("add-torrent-files")
+        app.buttons["Done"].tap()
+        XCTAssertTrue(files.waitForExistence(timeout: 5))
+        XCTAssertTrue(files.label.contains("2 of 3"), "the choice did not come back to Add: \(files.label)")
+        app.buttons["Download"].firstMatch.tap()
+        // 2 of 3 files of 2 MiB each: 4 MiB, which Ferry writes as 4.19 MB; all 3 would be 6.29 MB.
+        let row = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Finding peers · 4.19 MB'")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 15), "the queue counted a skipped file")
+    }
+
+    /// With Extra trackers on, a torrent's detail counts its trackers and the list names one that
+    /// never answers as not answering.
+    func testATrackerThatNeverAnswersShowsAsNotAnswering() {
+        app.launchArguments = ["-ferryReset", "YES", "-saveFolderAsked", "YES", "-extraTrackers", "YES",
+                               "-ferryTrackerSource", "\(server)/trackers.txt"]
+        app.launch()
+        typeLink("\(server)/pack/Seeded-Pack")
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Files'")).firstMatch.waitForExistence(timeout: 10))
+        app.buttons["Download"].firstMatch.tap()
+        let row = app.staticTexts["Seeded-Pack"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        let trackers = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Trackers'")).firstMatch
+        XCTAssertTrue(reveal(trackers), "the detail does not count the torrent's trackers")
+        trackers.tap()
+        let dead = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Not answering'")).firstMatch
+        XCTAssertTrue(dead.waitForExistence(timeout: 30), "the dead tracker is not named as not answering")
+        shot("trackers")
+    }
+
     func testALinkToATorrentFileOpensAsTheTorrent() {
         app.launchArguments = ["-ferryReset", "YES", "-saveFolderAsked", "YES"]
         app.launch()

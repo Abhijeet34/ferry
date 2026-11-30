@@ -119,9 +119,15 @@ struct ListsAndSearchTests {
         let failed = try #require(try store.add(url: "https://example.org/c.iso").id)
         try store.update(failed) { $0.state = .failed }
         try store.add(url: "magnet:?xt=urn:btih:dd8255ecdc7ca55fb0bbf81323d87062db1f6d1c")
+        // A finished torrent still shared is in Seeding; one that stopped sharing is not.
+        let shared = try #require(try store.add(url: "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567").id)
+        try store.update(shared) { $0.state = .completed; $0.finishedAt = now.addingTimeInterval(-7 * 86_400); $0.seedGoal = 1 }
+        let stopped = try #require(try store.add(url: "magnet:?xt=urn:btih:1123456789abcdef0123456789abcdef01234567").id)
+        try store.update(stopped) { $0.state = .completed; $0.finishedAt = now.addingTimeInterval(-7 * 86_400) }
 
         let counts = try store.counts(now: now, calendar: calendar)
-        #expect(counts == [.downloading: 1, .paused: 1, .needsAttention: 1, .seeding: 0, .finishedToday: 1, .torrents: 1])
+        #expect(counts == [.downloading: 1, .paused: 1, .needsAttention: 1, .seeding: 1, .finishedToday: 1, .torrents: 3])
+        #expect(try store.downloads(matching: .seeding, now: now, calendar: calendar).map(\.id) == [shared])
         #expect(try store.downloads(matching: .finishedToday, now: now, calendar: calendar).compactMap(\.fileName) == ["today.iso"])
     }
 

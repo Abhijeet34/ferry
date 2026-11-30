@@ -12,7 +12,7 @@ let signposter = OSSignposter(subsystem: "com.halderworks.ferry", category: "per
 @MainActor
 @Observable
 final class AppModel {
-    static let appGroup = "group.com.halderworks.ferry"
+    nonisolated static let appGroup = "group.com.halderworks.ferry"
     static let shared = AppModel()
     static let pageSize = 100
 
@@ -315,12 +315,18 @@ final class AppModel {
 
     // MARK: - Actions
 
-    func add(_ text: String, sha256: String?, fileName: String? = nil, startAfter: Date? = nil, waitsForRoom: Bool = false) throws {
+    /// `wanted` is a torrent's chosen files in its order, nil for every file.
+    func add(_ text: String, sha256: String?, fileName: String? = nil, startAfter: Date? = nil, waitsForRoom: Bool = false,
+             wanted: [Bool]? = nil) throws {
         guard let store else { return }
         let checksum = sha256?.trimmingCharacters(in: .whitespacesAndNewlines)
         let record = try store.add(url: text, sha256: (checksum?.isEmpty ?? true) ? nil : checksum, fileName: fileName,
                                    startAfter: startAfter, waitsForRoom: waitsForRoom)
         recordInfoHash(record)
+        // Kept before the queue starts, so a skipped file is never begun.
+        if let wanted, wanted.contains(false), let id = record.id, let torrents = runner?.torrents {
+            try torrents.keepChoice(id, wanted: wanted)
+        }
         refresh()
         runner?.start()
     }
@@ -340,6 +346,52 @@ final class AppModel {
 
     func pause(_ id: Int64) {
         pause([id])
+    }
+
+    /// The files of a torrent Ferry keeps the .torrent of, every one wanted; nil for a magnet
+    /// whose file list has not arrived.
+    func torrentFiles(link: String) -> [TorrentFile]? {
+        guard let library = runner?.torrents?.library, let hash = try? TorrentSession.parse(magnet: link).infoHash,
+              let kept = TorrentFiles.kept(infoHash: hash, in: library) else { return nil }
+        return try? TorrentSession.files(ofTorrent: kept.path)
+    }
+
+    /// A torrent's files with the owner's choice and, while it runs, what arrived of each.
+    func torrentFiles(_ id: Int64) async -> [TorrentFile]? {
+        guard let torrents = runner?.torrents, let record = download(id) else { return nil }
+        if let running = await torrents.files(id) { return running }
+        guard let files = torrentFiles(link: record.url) else { return nil }
+        let wanted = torrents.wanted(id)
+        return files.enumerated().map { index, file in
+            TorrentFile(path: file.path, size: file.size, done: 0, wanted: wanted.map { index < $0.count ? $0[index] : true } ?? true)
+        }
+    }
+
+    /// A running or shared torrent's trackers; nil when it is neither.
+    func trackers(_ id: Int64) async -> [TrackerInfo]? {
+        await runner?.torrents?.trackers(id)
+    }
+
+    /// Stops sharing a finished torrent now; it is not shared again.
+    func stopSharing(_ id: Int64) {
+        guard let torrents = runner?.torrents else { return }
+        Task {
+            await torrents.stopSharing([id])
+            refresh()
+        }
+    }
+
+    /// Keeps the owner's new choice of files and applies it at once to a running torrent.
+    func choose(_ id: Int64, wanted: [Bool]) {
+        guard let torrents = runner?.torrents else { return }
+        Task {
+            do {
+                try await torrents.choose(id, wanted: wanted)
+            } catch {
+                notice = "Ferry could not change the files. \(error.localizedDescription)"
+            }
+            refresh()
+        }
     }
 
     /// Only what is running or waiting pauses: a download that finished or failed between the
@@ -370,6 +422,12 @@ final class AppModel {
 
     func resume(_ id: Int64) {
         guard let runner else { return }
+        // A torrent waits for a free slot, which web downloads take first: run now through the
+        // web engine stopped a web download for it and left it marked running with no slot.
+        if download(id)?.kind == .torrent {
+            resume([id])
+            return
+        }
         Task {
             do {
                 try await runner.engine.runNow(id) {
@@ -492,7 +550,13 @@ final class AppModel {
                 try store.remove(id: id)
                 // Best effort: a partial file left behind is only wasted space, not a wrong result.
                 try? FileManager.default.removeItem(at: runner.engine.partialFile(for: id))
-                if let folder = runner.torrents?.partialFolder(for: id) { try? FileManager.default.removeItem(at: folder) }
+                runner.torrents?.discard(id)
+                // The kept .torrent goes with the last download of it; until then, another
+                // download of the same torrent still needs its file list.
+                if let hash = record.infoHash, let torrents = runner.torrents, (try? store.latest(infoHash: hash)) == nil,
+                   let kept = TorrentFiles.kept(infoHash: hash, in: torrents.library) {
+                    try? FileManager.default.removeItem(at: kept)
+                }
                 if pending.deleteFile, record.state == .completed {
                     // A folder Ferry can no longer open (a drive unplugged, access withdrawn) kept
                     // the file with no word to the owner, who had asked for it deleted.
@@ -529,8 +593,10 @@ final class AppModel {
         guard let runner, !ids.isEmpty else { return }
         Task {
             do {
-                // Torrents first: their engine lets go of them, then the rows change with the rest.
-                try await runner.torrents?.halt(ids)
+                // Torrents first: their engine lets go of them and changes their rows in the same
+                // step, since a row left active with no torrent behind it is restarted by the next
+                // beat; then the rest change.
+                try await runner.torrents?.halt(ids, update: update)
                 try await runner.engine.halt(ids, update: update)
             } catch {
                 notice = "Ferry could not change the download. \(error.localizedDescription)"

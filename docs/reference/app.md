@@ -17,7 +17,7 @@ An optional `sha256` is trimmed and lowercased, and anything but 64 hexadecimal 
 
 ## Store schema
 
-File: `Library/Application Support/ferry.sqlite` in the app group, WAL mode, migrations `v1` to `v9`, append-only (`Store.migrator`).
+File: `Library/Application Support/ferry.sqlite` in the app group, WAL mode, migrations `v1` to `v10`, append-only (`Store.migrator`).
 
 | Migration | Adds |
 |---|---|
@@ -30,6 +30,7 @@ File: `Library/Application Support/ferry.sqlite` in the app group, WAL mode, mig
 | `v7` | `startAfter`, `waitsForRoom` |
 | `v8` | `activeSeconds` |
 | `v9` | `infoHash`, `peers`, `uploadedBytes` |
+| `v10` | `seedGoal`, `seedingSince` |
 
 | Table | Column | Type | Default | Required |
 |---|---|---|---|---|
@@ -58,6 +59,8 @@ File: `Library/Application Support/ferry.sqlite` in the app group, WAL mode, mig
 | `download` | `infoHash` | text, a torrent's info hash in hex | null | no |
 | `download` | `peers` | integer, peers a torrent is connected to | 0 | yes |
 | `download` | `uploadedBytes` | integer, bytes a torrent sent to peers | 0 | yes |
+| `download` | `seedGoal` | double, a finished torrent still shared stops at this many times its size; 0 never | null | no |
+| `download` | `seedingSince` | datetime, when the current sharing began | null | no |
 | `download` | `createdAt`, `updatedAt` | datetime | | yes |
 | `segment` | `downloadID` | integer, deleted with its download | | yes |
 | `segment` | `start`, `end` | integer, end exclusive | | yes |
@@ -71,4 +74,9 @@ File: `Library/Application Support/ferry.sqlite` in the app group, WAL mode, mig
 | Path | What it is |
 |---|---|
 | `Library/Application Support/Partial/<id>` in the app's container | A download in progress, named by its `download.id`, outside the downloads directory so Files.app and other apps never see it |
+| `Library/Application Support/Partial/t<id>/` | A torrent in progress, its files under the torrent's own name |
+| `Library/Application Support/Partial/torrents/<infohash>.torrent` | A torrent's metadata, kept until the last row holding that info hash is removed |
+| `Library/Application Support/Partial/resume/<id>.fastresume` | libtorrent's resume data, saved on stop, every 30 s and on leaving the app; unreadable data is deleted and the torrent checks its files again |
+| `Library/Application Support/Partial/resume/<id>.files` | The files chosen in a torrent, a JSON array of booleans in the torrent's file order |
+| `Library/Caches/extra-trackers.txt` in the app group | The extra tracker list, fetched at most once a day while Extra trackers is on |
 | `<fileName>` | A finished download under its sanitized name; a clash becomes `<name> 2.<ext>`, `<name> 3.<ext>`, the name shortened to stay within 255 bytes |

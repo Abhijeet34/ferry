@@ -112,7 +112,12 @@ final class BackgroundRunner {
                                              let web = ((try? store.unfinished()) ?? []).filter { $0.kind == .http && $0.state == .active }.count
                                              return DownloadsAtOnce.value - web
                                          },
-                                         speedLimit: { SpeedLimit.shares.withLock { $0.torrent } }) { event in
+                                         speedLimit: { SpeedLimit.shares.withLock { $0.torrent } },
+                                         seedGoal: { Seeding.goal.ratio },
+                                         seedingAllowed: { Seeding.allowedNow },
+                                         extraTrackers: { ExtraTrackers.current.withLock { $0 } }) { event in
+                // iOS has now asked about the local network, so Settings may say what was answered.
+                if event.hasPrefix("torrent-local-discovery on") { UserDefaults.standard.set(true, forKey: LocalNetwork.askedKey) }
                 logRelay.note(event)
             }
         } catch {
@@ -122,6 +127,9 @@ final class BackgroundRunner {
         logRelay.runner = self
         observeAppState()
         observeNetwork()
+        // The kept list at once, so the first torrents get it; a day-old one is fetched after.
+        ExtraTrackers.load()
+        Task { await ExtraTrackers.refresh() }
         Task { await sample() }
     }
 
@@ -567,7 +575,9 @@ final class BackgroundRunner {
                 guard let self else { return }
                 self.connected = connected
                 self.cellular = cellular
+                Seeding.onCellular.withLock { $0 = cellular || UserDefaults.standard.bool(forKey: "ferryPretendCellular") }
                 self.note("network \(connected ? "up" : "down")\(cellular ? " cellular" : "")")
+                await self.torrents?.networkChanged()
                 await self.reevaluate()
             }
         }
@@ -595,6 +605,8 @@ final class BackgroundRunner {
         hold = next
         note("hold \(next.map { "\($0)" } ?? "none")")
         await engine.setNetworkAvailable(next == nil)
+        // Torrents wait by the same rule; until 2026-11-30 they ran on cellular and in Low Power Mode.
+        await torrents?.setHold(next)
     }
 
     private func observeAppState() {
@@ -619,10 +631,29 @@ final class BackgroundRunner {
                         self.appState = application.isProtectedDataAvailable ? "background" : "locked"
                     }
                     self.note(event)
-                    if event == "enter-background" { self.lendScheduled() }
+                    if event == "enter-foreground" { Task { await ExtraTrackers.refresh() } }
+                    if event == "enter-background" {
+                        self.lendScheduled()
+                        self.saveTorrents()
+                    }
                     self.updateSuspension()
                 }
             }
+        }
+    }
+
+    /// Saves each running torrent's resume data on leaving the screen, under a short background
+    /// task, since iOS may end Ferry from there without another word (PLAN.md Phase 4).
+    private func saveTorrents() {
+        guard let torrents else { return }
+        let application = UIApplication.shared
+        var task = UIBackgroundTaskIdentifier.invalid
+        task = application.beginBackgroundTask(withName: "Save torrents") {
+            application.endBackgroundTask(task)
+        }
+        Task {
+            await torrents.saveAll()
+            application.endBackgroundTask(task)
         }
     }
 
@@ -726,6 +757,111 @@ enum QueueRules {
     /// On unless turned off: a download manager that waits for Wi-Fi out of the box looks broken.
     static var useCellular: Bool { UserDefaults.standard.object(forKey: cellularKey) as? Bool ?? true }
     static var pauseInLowPower: Bool { UserDefaults.standard.bool(forKey: lowPowerKey) }
+}
+
+/// The owner's sharing rules for finished torrents, read by the torrent engine each beat.
+enum Seeding {
+    enum Goal: String, CaseIterable, Identifiable {
+        case off, size, twice, always
+        var id: Self { self }
+        var title: String {
+            switch self {
+            case .off: "Off"
+            case .size: "Until it has sent its size"
+            case .twice: "Until it has sent twice its size"
+            case .always: "Until you stop it"
+            }
+        }
+        /// What a finished torrent's row keeps: times its size to send, 0 for no end.
+        var ratio: Double? {
+            switch self {
+            case .off: nil
+            case .size: 1
+            case .twice: 2
+            case .always: 0
+            }
+        }
+    }
+
+    static let goalKey = "seedGoal"
+    static let cellularKey = "seedOnCellular"
+    /// Off unless chosen: sharing sends data the owner did not ask to send.
+    static var goal: Goal { UserDefaults.standard.string(forKey: goalKey).flatMap(Goal.init) ?? .off }
+    /// Written by the runner's network monitor, read from the torrent engine's actor.
+    static let onCellular = Mutex(false)
+    /// Cellular data is for the owner's own downloads unless they allow sharing on it too.
+    static var allowedNow: Bool { !onCellular.withLock { $0 } || UserDefaults.standard.bool(forKey: cellularKey) }
+}
+
+/// The owner's Extra trackers: a public list fetched at most daily, kept in the app group, and
+/// added to each torrent below its own trackers (PLAN.md Phase 4).
+enum ExtraTrackers {
+    static let key = "extraTrackers"
+    /// ngosang/trackerslist's best: the most used public list, about 20 trackers checked daily.
+    /// `-ferryTrackerSource <url>` points the UI tests at the local server instead.
+    static var source: URL {
+        UserDefaults.standard.string(forKey: "ferryTrackerSource").flatMap(URL.init(string:))
+            ?? URL(string: "https://raw.githubusercontent.com/ngosang/trackerslist/master/trackers_best.txt")!
+    }
+    static var enabled: Bool { UserDefaults.standard.bool(forKey: key) }
+    static let file: URL? = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: AppModel.appGroup)?
+        .appending(path: "Library/Caches/extra-trackers.txt")
+    /// What the torrent engine adds, read from its actor; empty while the switch is off.
+    static let current = Mutex<[String]>([])
+
+    static func load() {
+        let list = enabled ? file.map(TrackerList.cached) ?? [] : []
+        current.withLock { $0 = list }
+    }
+
+    /// Fetches the list when it is a day old; a failure keeps the one in use and is logged.
+    static func refresh() async {
+        load()
+        guard enabled, let file else { return }
+        do {
+            let list = try await TrackerList.refresh(from: source, into: file) { url in
+                try await URLSession.shared.data(from: url).0
+            }
+            current.withLock { $0 = list }
+        } catch {
+            EventLog.shared.append("extra-trackers-failed \(error)")
+        }
+    }
+}
+
+/// Local Network access, which LSD, UPnP and NAT-PMP need and iOS asks for the first time a
+/// torrent runs. iOS offers no way to read the answer; a Bonjour browser for Ferry's own service
+/// type waits with "policy denied" when access was refused (Apple TN3179).
+enum LocalNetwork {
+    static let askedKey = "localNetworkAsked"
+    static var asked: Bool { UserDefaults.standard.bool(forKey: askedKey) }
+
+    /// Whether access was refused; nil when iOS has not said within 2 s. Only asked once iOS has
+    /// put the question, so checking never asks it out of context.
+    @MainActor
+    static func refused() async -> Bool? {
+        if UserDefaults.standard.bool(forKey: "ferryPretendLocalNetworkRefused") { return true }
+        guard asked else { return nil }
+        let browser = NWBrowser(for: .bonjour(type: "_ferry._tcp", domain: nil), using: .tcp)
+        defer { browser.cancel() }
+        return await withCheckedContinuation { (done: CheckedContinuation<Bool?, Never>) in
+            let answered = Mutex(false)
+            let finish: @Sendable (Bool?) -> Void = { value in
+                guard answered.withLock({ let first = !$0; $0 = true; return first }) else { return }
+                done.resume(returning: value)
+            }
+            browser.stateUpdateHandler = { state in
+                switch state {
+                case .ready: finish(false)
+                case .waiting(let error), .failed(let error):
+                    if case .dns(let code) = error, code == kDNSServiceErr_PolicyDenied { finish(true) } else { finish(nil) }
+                default: break
+                }
+            }
+            browser.start(queue: .main)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { finish(nil) }
+        }
+    }
 }
 
 /// The owner's "Downloads at once", read by the engine each time a slot frees.

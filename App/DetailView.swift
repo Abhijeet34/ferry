@@ -1,4 +1,5 @@
 import FerryKit
+import FerryTorrent
 import QuickLook
 import SwiftUI
 
@@ -10,6 +11,10 @@ struct DetailView: View {
     @State private var preview: URL?
     @State private var confirmingKeep = false
     @State private var showsFolder = false
+    /// A torrent's files once its list is known, for the Files row and its chooser.
+    @State private var torrentFiles: [TorrentFile]?
+    @State private var choosingFiles = false
+    @State private var trackers: [TrackerInfo]?
     @AppStorage("removeChoice") private var removeChoice = RemoveChoice.ask
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var size
@@ -35,6 +40,17 @@ struct DetailView: View {
         .ferryFolder(savedFolder, isPresented: $showsFolder)
         .onChange(of: model.pendingRemoval?.ids) { _, removing in
             if removing?.contains(id) == true { dismiss() }
+        }
+        // Again as it runs: a magnet's list arrives from peers, and each file's progress moves.
+        .task(id: model.download(id)?.receivedBytes) {
+            guard model.download(id)?.kind == .torrent else { return }
+            torrentFiles = await model.torrentFiles(id)
+            trackers = await model.trackers(id)
+        }
+        .sheet(isPresented: $choosingFiles) {
+            if let files = torrentFiles {
+                FileChooser(files: files) { wanted in model.choose(id, wanted: wanted) }
+            }
         }
     }
 
@@ -221,6 +237,7 @@ struct DetailView: View {
                 LabeledContent("Connections", value: "\(open)")
             }
             if let host = record.host { LabeledContent("From", value: host) }
+            if record.kind == .torrent { torrentFacts(record) }
             if ranges != nil {
                 LabeledContent("Resumes if the connection drops") {
                     Label("Yes", systemImage: "checkmark").labelStyle(TightLabel()).foregroundStyle(Palette.ok)
@@ -231,6 +248,7 @@ struct DetailView: View {
                 Text(record.url.replacing(/^https?:\/\//, with: "")).lineLimit(1).truncationMode(.middle)
             }
         }
+        if record.kind == .torrent, record.state == .completed { sharingFacts(record) }
         if let sha = record.sha256, record.state != .failed {
             LabeledContent("Checksum") { Text(sha).lineLimit(1).truncationMode(.middle).monospaced() }
         }
@@ -242,6 +260,56 @@ struct DetailView: View {
         // A mismatch's facts are the two hashes and the link; when it was added does not help.
         if record.state != .completed, !(record.state == .failed && mismatch) {
             LabeledContent("Added", value: Format.day(record.createdAt))
+        }
+    }
+
+    /// A finished torrent: whether it is still shared, until when, and a way to stop.
+    @ViewBuilder
+    private func sharingFacts(_ record: DownloadRecord) -> some View {
+        if let goal = record.seedGoal {
+            let until = goal > 0 ? record.totalBytes.map { "until \(Format.bytes(Int64(goal * Double($0)))) sent" } : nil
+            LabeledContent("Sharing", value: until ?? "until you stop it")
+            LabeledContent("Sent to others", value: Format.bytes(record.uploadedBytes))
+            if record.peers > 0 { LabeledContent("Peers", value: "\(record.peers)") }
+            trackersRow
+            Button("Stop sharing", role: .destructive) { model.stopSharing(id) }
+        } else if record.uploadedBytes > 0 {
+            LabeledContent("Sent to others", value: Format.bytes(record.uploadedBytes))
+        }
+    }
+
+    /// How many trackers answer, opening the list of them; absent with none, as for a bare magnet.
+    @ViewBuilder
+    private var trackersRow: some View {
+        if let trackers, !trackers.isEmpty {
+            NavigationLink {
+                TrackersView(id: id, model: model)
+            } label: {
+                LabeledContent("Trackers", value: "\(trackers.filter { $0.state == .answered }.count) of \(trackers.count) answering")
+                    .monospacedDigit()
+            }
+        }
+    }
+
+    /// Harbour's torrent facts: who it comes from, what it gave back, and which files.
+    @ViewBuilder
+    private func torrentFacts(_ record: DownloadRecord) -> some View {
+        if record.state == .active { LabeledContent("Peers", value: "\(record.peers)") }
+        if record.uploadedBytes > 0 { LabeledContent("Sent to others", value: Format.bytes(record.uploadedBytes)) }
+        trackersRow
+        if let files = torrentFiles, files.count > 1 {
+            Button {
+                choosingFiles = true
+            } label: {
+                LabeledContent("Files") {
+                    HStack(spacing: 6) {
+                        Text("\(files.filter(\.wanted).count) of \(files.count) chosen").monospacedDigit()
+                        Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).accessibilityHidden(true)
+                    }
+                }
+            }
+            .foregroundStyle(Palette.ink)
+            .accessibilityHint("Choose which files to download")
         }
     }
 
