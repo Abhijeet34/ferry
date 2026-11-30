@@ -283,6 +283,12 @@ final class BackgroundRunner {
         UserDefaults.standard.removeObject(forKey: SpeedLimit.key)
         UserDefaults.standard.removeObject(forKey: QueueRules.cellularKey)
         UserDefaults.standard.removeObject(forKey: QueueRules.lowPowerKey)
+        // Every setting, or one a test turned on carries into the next: a kept Keep going made a
+        // test that turned it on turn it off (simulator, 2026-11-30).
+        UserDefaults.standard.removeObject(forKey: Seeding.goalKey)
+        UserDefaults.standard.removeObject(forKey: Seeding.cellularKey)
+        UserDefaults.standard.removeObject(forKey: ExtraTrackers.key)
+        UserDefaults.standard.removeObject(forKey: LocalNetwork.askedKey)
         for record in (try? store.downloads()) ?? [] {
             guard let id = record.id else { continue }
             // Best effort: a file that is already gone is the state we want.
