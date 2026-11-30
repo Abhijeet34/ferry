@@ -48,6 +48,10 @@ final class BackgroundRunner {
     /// Keeps the store open while scheduled downloads are readied for the session.
     private var lending = false
     private let storeSuspension = StoreSuspension()
+    /// A refused request is not asked again at once: the beat asks whenever bytes move with no
+    /// task, and on a simulator, where iOS has none to give, that logged a refusal every second.
+    private var continuedRefusedAt = Date.distantPast
+    private var continuedUnavailable = false
     private var handedOff = false
     private var handlingSessionEvents = false
     private var measurementEnded = false
@@ -270,7 +274,8 @@ final class BackgroundRunner {
     // MARK: - Continued processing
 
     private func submitContinuedTask() {
-        guard !requested, UIApplication.shared.applicationState != .background else { return }
+        guard !requested, !continuedUnavailable, Date().timeIntervalSince(continuedRefusedAt) > 30,
+              UIApplication.shared.applicationState != .background else { return }
         requested = true
         // Each request needs a fresh identifier under the permitted wildcard, registered first.
         let identifier = Self.taskPrefix + UUID().uuidString.prefix(8)
@@ -287,6 +292,8 @@ final class BackgroundRunner {
             note("continued-submitted")
         } catch {
             requested = false
+            continuedRefusedAt = Date()
+            if (error as? BGTaskScheduler.Error)?.code == .unavailable { continuedUnavailable = true }
             note("continued-submit-failed \(error)")
         }
     }
