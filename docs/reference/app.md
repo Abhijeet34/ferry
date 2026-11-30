@@ -74,4 +74,9 @@ File: `Library/Application Support/ferry.sqlite` in the app group, WAL mode, mig
 | Path | What it is |
 |---|---|
 | `Library/Application Support/Partial/<id>` in the app's container | A download in progress, named by its `download.id`, outside the downloads directory so Files.app and other apps never see it |
+| `Library/Application Support/Partial/t<id>/` | A torrent in progress, its files under the torrent's own name |
+| `Library/Application Support/Partial/torrents/<infohash>.torrent` | A torrent's metadata, kept until the last row holding that info hash is removed |
+| `Library/Application Support/Partial/resume/<id>.fastresume` | libtorrent's resume data, saved on stop, every 30 s and on leaving the app; unreadable data is deleted and the torrent checks its files again |
+| `Library/Application Support/Partial/resume/<id>.files` | The files chosen in a torrent, a JSON array of booleans in the torrent's file order |
+| `Library/Caches/extra-trackers.txt` in the app group | The extra tracker list, fetched at most once a day while Extra trackers is on |
 | `<fileName>` | A finished download under its sanitized name; a clash becomes `<name> 2.<ext>`, `<name> 3.<ext>`, the name shortened to stay within 255 bytes |
