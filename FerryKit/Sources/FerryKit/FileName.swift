@@ -44,6 +44,25 @@ public enum FileName {
         return truncated(name)
     }
 
+    /// Moves a finished file or folder to `preferred` in `folder`, or `preferred 2.ext`,
+    /// `preferred 3.ext` and so on when the name is taken, so a new download never overwrites an
+    /// older one. Returns the name used. Shared by the web and torrent engines.
+    public static func move(_ source: URL, preferred: String, into folder: URL) throws -> String {
+        let stem = (preferred as NSString).deletingPathExtension
+        let ext = (preferred as NSString).pathExtension
+        var attempt = 1
+        while true {
+            // Shortened to fit: a 255-byte name plus " 2" was refused as too long, not as taken.
+            let name = attempt == 1 ? preferred : fitted(stem: stem, number: attempt, ext: ext)
+            do {
+                try FileManager.default.moveItem(at: source, to: folder.appending(path: name))
+                return name
+            } catch CocoaError.fileWriteFileExists {
+                attempt += 1
+            }
+        }
+    }
+
     /// "stem 2.ext", with the stem shortened so the whole name stays within the limit.
     static func fitted(stem: String, number: Int, ext: String) -> String {
         let suffix = " \(number)" + (ext.isEmpty ? "" : ".\(ext)")

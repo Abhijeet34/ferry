@@ -586,19 +586,6 @@ public actor DownloadEngine {
     /// Moves a finished file to `preferred`, or `preferred 2.ext`, `preferred 3.ext` and so on
     /// when the name is taken, so a new download never overwrites an older one.
     private func moveToFinalName(_ source: URL, preferred: String, in folder: URL) throws -> String {
-        let stem = (preferred as NSString).deletingPathExtension
-        let ext = (preferred as NSString).pathExtension
-        var attempt = 1
-        while true {
-            // Shortened to fit: a 255-byte name plus " 2" was refused as too long, not as taken.
-            let name = attempt == 1 ? preferred : FileName.fitted(stem: stem, number: attempt, ext: ext)
-            let target = folder.appending(path: name)
-            do {
-                try FileManager.default.moveItem(at: source, to: target)
-                return name
-            } catch CocoaError.fileWriteFileExists {
-                attempt += 1
-            }
-        }
+        try FileName.move(source, preferred: preferred, into: folder)
     }
 }
