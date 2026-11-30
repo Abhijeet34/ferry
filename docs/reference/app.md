@@ -17,7 +17,18 @@ An optional `sha256` is trimmed and lowercased, and anything but 64 hexadecimal 
 
 ## Store schema
 
-File: `Library/Application Support/ferry.sqlite` in the app group, WAL mode, migrations `v1` and `v2` (`v2` adds `download.sha256`).
+File: `Library/Application Support/ferry.sqlite` in the app group, WAL mode, migrations `v1` to `v8`, append-only (`Store.migrator`).
+
+| Migration | Adds |
+|---|---|
+| `v1` | `download` and `segment` |
+| `v2` | `download.sha256` |
+| `v3` | `startedAt`, `finishedAt`, `attempts`, `host`, `serverReply`; index `download_state_finished` on `(state, finishedAt DESC, id DESC)`; FTS5 table `downloadSearch` |
+| `v4` | `downloadSearch` rebuilt to index `url` too |
+| `v5` | `retryAt`, `autoRetries` |
+| `v6` | `folder`, `folderMissed` |
+| `v7` | `startAfter`, `waitsForRoom` |
+| `v8` | `activeSeconds` |
 
 | Table | Column | Type | Default | Required |
 |---|---|---|---|---|
@@ -32,6 +43,17 @@ File: `Library/Application Support/ferry.sqlite` in the app group, WAL mode, mig
 | `download` | `priority` | integer, higher starts first | 0 | yes |
 | `download` | `sha256` | text, 64 lowercase hex characters the finished file must match | null | no |
 | `download` | `lastError` | text | null | no |
+| `download` | `startedAt`, `finishedAt` | datetime | null | no |
+| `download` | `attempts` | integer, runs started | 0 | yes |
+| `download` | `host` | text, from the URL | null | no |
+| `download` | `serverReply` | text, the last reply, capped at 4 KB | null | no |
+| `download` | `retryAt` | datetime, the next automatic retry | null | no |
+| `download` | `autoRetries` | integer, automatic retries in a row without progress | 0 | yes |
+| `download` | `folder` | blob, bookmark of the owner's save folder | null | no |
+| `download` | `folderMissed` | boolean, saved in Ferry's folder because the owner's was unavailable | false | yes |
+| `download` | `startAfter` | datetime, not started before it | null | no |
+| `download` | `waitsForRoom` | boolean, started only once it fits | false | yes |
+| `download` | `activeSeconds` | double, time spent fetching | 0 | yes |
 | `download` | `createdAt`, `updatedAt` | datetime | | yes |
 | `segment` | `downloadID` | integer, deleted with its download | | yes |
 | `segment` | `start`, `end` | integer, end exclusive | | yes |
@@ -42,7 +64,7 @@ File: `Library/Application Support/ferry.sqlite` in the app group, WAL mode, mig
 
 ## Files
 
-| Path, inside the downloads directory | What it is |
+| Path | What it is |
 |---|---|
-| `.partial/<id>` | A download in progress, named by its `download.id`; hidden from Files.app by the leading dot |
+| `Library/Application Support/Partial/<id>` in the app's container | A download in progress, named by its `download.id`, outside the downloads directory so Files.app and other apps never see it |
 | `<fileName>` | A finished download under its sanitized name; a clash becomes `<name> 2.<ext>`, `<name> 3.<ext>`, the name shortened to stay within 255 bytes |
