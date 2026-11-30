@@ -966,7 +966,10 @@ final class FerryUITests: XCTestCase {
         let oldestMonth = oldest?.label.components(separatedBy: " · ").first ?? ""
         shot("finished-month-menu")
         oldest?.tap()
-        XCTAssertTrue(app.staticTexts["Archive-00399.zip"].waitForExistence(timeout: 10) || app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Archive-003'")).firstMatch.waitForExistence(timeout: 5), "the jump did not reach the oldest month")
+        // A day header of the oldest month, not a fixed file: which files that month holds moves
+        // with today's date (on 30 November it began at Archive-00288).
+        let day = app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", "^[0-9]{1,2} \(oldestMonth)$")).firstMatch
+        XCTAssertTrue(day.waitForExistence(timeout: 10), "the jump did not reach the oldest month")
         XCTAssertFalse(app.staticTexts["Archive-00033.zip"].isHittable)
         // The bar names the month jumped to; rows scrolled under the bar once made it name the newer one.
         let moved = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Month, ' AND label CONTAINS %@", oldestMonth)).firstMatch
