@@ -729,6 +729,9 @@ struct SettingsSheet: View {
     @AppStorage(Seeding.cellularKey) private var seedOnCellular = false
     @AppStorage(ExtraTrackers.key) private var extraTrackers = false
     @AppStorage(KeepAlive.key) private var keepAlive = false
+    @AppStorage(Notifier.finishedKey) private var notifyFinished = true
+    @AppStorage(Notifier.attentionKey) private var notifyAttention = true
+    @State private var notificationsDenied = false
     @State private var localNetworkRefused: Bool?
     @Environment(\.openURL) private var openSettingsURL
     @AppStorage(QueueRules.lowPowerKey) private var pauseInLowPower = false
@@ -810,6 +813,31 @@ struct SettingsSheet: View {
                 }
                 .card()
                 Section {
+                    Toggle("When a download finishes", isOn: $notifyFinished)
+                        .font(.legible(.subheadline))
+                        .tint(Palette.ok)
+                        .disabled(notificationsDenied)
+                    Toggle("When one needs attention", isOn: $notifyAttention)
+                        .font(.legible(.subheadline))
+                        .tint(Palette.ok)
+                        .disabled(notificationsDenied)
+                    if notificationsDenied {
+                        // Refused in iOS, the switches cannot help; iOS's own page can.
+                        Button {
+                            openSettingsURL(URL(string: UIApplication.openSettingsURLString)!)
+                        } label: {
+                            LabeledContent("Notifications", value: "Off, allow in Settings")
+                        }
+                        .foregroundStyle(Palette.ink)
+                        .font(.legible(.subheadline))
+                    }
+                } header: {
+                    Text("Notifications").sectionHeading()
+                } footer: {
+                    Text("When a download finishes also covers one that waited for room and has started. Nothing is sent while Ferry is open; the list already says it.")
+                }
+                .card()
+                Section {
                     ChoiceRow(title: "When you remove a download", selection: $removeChoice, choices: RemoveChoice.allCases, name: \.title)
                 } header: {
                     Text("Removing").sectionHeading()
@@ -831,6 +859,10 @@ struct SettingsSheet: View {
             .scrollContentBackground(.hidden)
             .background(Palette.ground)
             .task { localNetworkRefused = await LocalNetwork.refused() }
+            .task {
+                notificationsDenied = UserDefaults.standard.bool(forKey: "ferryPretendNotificationsDenied")
+                    ? true : await model.runner?.notifier.denied() ?? false
+            }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

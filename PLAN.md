@@ -179,7 +179,7 @@ Notifications: permission asked after the first download starts; finished files 
 Each download posts under one identifier, its id, so a later state replaces the earlier notification instead of adding another.
 One Live Activity for the whole queue, with Pause and Resume through an App Intent; its ferry shows the real state: sailing while bytes move, grey and still when paused, docked when done, ending with a summary that stays 15 minutes.
 
-Proof: each entry point adds a task end to end on a device, recorded as a screen capture; each of the three notification switches turns its notification off.
+Proof: each entry point adds a task end to end on a device, recorded as a screen capture; each of the two notification switches turns its notifications off.
 
 ## Phase 6: remote mode
 

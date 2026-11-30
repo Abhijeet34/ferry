@@ -52,6 +52,8 @@ final class BackgroundRunner {
     /// Keeps the store open while scheduled downloads are readied for the session.
     private var lending = false
     private let storeSuspension = StoreSuspension()
+    /// Finished and failed downloads, told by notification while Ferry is not in front.
+    let notifier = Notifier()
     /// The silent-audio keep-alive, for torrents in the background (decision 0002).
     private lazy var keepAlive = KeepAlive { [weak self] in self?.note($0) }
     /// Whether a torrent runs, waits to run or shares, as the last beat saw it: read at once on
@@ -100,9 +102,13 @@ final class BackgroundRunner {
         }
         let measure = options.freeSpace
         freeSpace = { measure(directory) }
+        let notifier = self.notifier
+        let notice: @Sendable (DownloadRecord, NotificationRule.Kind) -> Void = { record, kind in
+            Task { @MainActor in notifier.notice(record, kind) }
+        }
         engine = DownloadEngine(store: store, directory: directory, partials: Self.partials, options: options, onProgress: { progress in
             latest.set(progress)
-        }, onEvent: { event in
+        }, onNotice: notice, onEvent: { event in
             logRelay.note(event)
         })
         let engine = self.engine
@@ -124,7 +130,8 @@ final class BackgroundRunner {
                                          speedLimit: { SpeedLimit.shares.withLock { $0.torrent } },
                                          seedGoal: { Seeding.goal.ratio },
                                          seedingAllowed: { Seeding.allowedNow },
-                                         extraTrackers: { ExtraTrackers.current.withLock { $0 } }) { event in
+                                         extraTrackers: { ExtraTrackers.current.withLock { $0 } },
+                                         onNotice: notice) { event in
                 // iOS has now asked about the local network, so Settings may say what was answered.
                 if event.hasPrefix("torrent-local-discovery on") { UserDefaults.standard.set(true, forKey: LocalNetwork.askedKey) }
                 logRelay.note(event)
@@ -299,6 +306,9 @@ final class BackgroundRunner {
         UserDefaults.standard.removeObject(forKey: ExtraTrackers.key)
         UserDefaults.standard.removeObject(forKey: LocalNetwork.askedKey)
         UserDefaults.standard.removeObject(forKey: KeepAlive.key)
+        UserDefaults.standard.removeObject(forKey: Notifier.finishedKey)
+        UserDefaults.standard.removeObject(forKey: Notifier.attentionKey)
+        UserDefaults.standard.removeObject(forKey: Notifier.askedKey)
         for record in (try? store.downloads()) ?? [] {
             guard let id = record.id else { continue }
             // Best effort: a file that is already gone is the state we want.

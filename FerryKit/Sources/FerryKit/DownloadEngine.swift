@@ -58,6 +58,9 @@ public actor DownloadEngine {
     private let options: Options
     private let onProgress: @Sendable (Progress) -> Void
     private let onEvent: @Sendable (String) -> Void
+    private let onNotice: @Sendable (DownloadRecord, NotificationRule.Kind) -> Void
+    /// Downloads passed over for want of room, so the one that then starts says so.
+    private var waitedForRoom: Set<Int64> = []
     /// One task per running download, and its transfer once the probe has set it up.
     private var runs: [Int64: Task<Void, Never>] = [:]
     /// Running downloads in the order they started, for choosing who gives up a slot.
@@ -80,12 +83,16 @@ public actor DownloadEngine {
 
     /// - Parameter onEvent: problems that do not stop a download but cost resumability, such as
     ///   a checkpoint the store refused, so the app can log them instead of losing them.
+    /// - Parameter onNotice: each download as written when it finishes, fails for good, or starts
+    ///   once there is room after waiting for it, so the app can notify without watching the
+    ///   store (PLAN.md Phase 5); never a pause or a retry wait.
     public init(
         store: Store,
         directory: URL,
         partials: URL,
         options: Options = Options(),
         onProgress: @escaping @Sendable (Progress) -> Void = { _ in },
+        onNotice: @escaping @Sendable (DownloadRecord, NotificationRule.Kind) -> Void = { _, _ in },
         onEvent: @escaping @Sendable (String) -> Void = { _ in }
     ) {
         self.store = store
@@ -96,6 +103,7 @@ public actor DownloadEngine {
         Self.adoptLegacyPartials(from: directory.appending(path: ".partial"), into: partials)
         self.onProgress = onProgress
         self.onEvent = onEvent
+        self.onNotice = onNotice
     }
 
     public nonisolated func partialFile(for downloadID: Int64) -> URL {
@@ -470,11 +478,15 @@ public actor DownloadEngine {
                     // until it fits, now that its size is known.
                     if record.waitsForRoom {
                         try store.update(id) { $0.state = .queued }
+                        waitedForRoom.insert(id)
                         onEvent("waiting-for-room id=\(id) needs=\(needed - free)")
                         return
                     }
                     throw DownloadError.notEnoughSpace(needed: needed - free)
                 }
+            }
+            if waitedForRoom.remove(id) != nil, let started = try store.download(id) {
+                onNotice(started, .startedWithRoom)
             }
             let download = SegmentedDownload(
                 url: url,
@@ -520,7 +532,7 @@ public actor DownloadEngine {
             }
             let placed = try place(partialFile(for: id), preferred: fileName ?? FileName.fallback)
             try store.replaceSegments([], for: id)
-            try store.update(id) {
+            let finished = try store.update(id) {
                 $0.state = .completed
                 let now = Date()
                 $0.finishedAt = now
@@ -532,11 +544,12 @@ public actor DownloadEngine {
                 $0.retryAt = nil
                 $0.autoRetries = 0
             }
+            if let finished { onNotice(finished, .finished) }
         } catch where !online || error is CancellationError {
             // Stopped, or cut off by the route going away, which can surface as a URL error
             // rather than a cancellation: neither is the download's fault, so no retry is spent.
             let state: DownloadRecord.State = online ? .queued : .active
-            try? store.update(id) { $0.state = state }
+            _ = try? store.update(id) { $0.state = state }
         } catch {
             let delays = options.retryDelays
             let now = try? store.download(id)
@@ -544,7 +557,7 @@ public actor DownloadEngine {
                                          progressed: (now?.receivedBytes ?? 0) > record.receivedBytes)
             let waits = Self.mayPass(error) && tries <= delays.count
             do {
-                try store.update(id) {
+                let written = try store.update(id) {
                     $0.lastError = String(describing: error)
                     if waits {
                         let delay = delays[tries - 1].components
@@ -556,6 +569,7 @@ public actor DownloadEngine {
                         $0.retryAt = nil
                     }
                 }
+                if let written, written.state == .failed { onNotice(written, .needsAttention) }
             } catch {
                 onEvent("record-failure-failed id=\(id) \(error)")
             }

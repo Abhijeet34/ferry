@@ -129,7 +129,10 @@ struct DetailView: View {
             }
             if let url = model.fileURL(for: record) {
                 HStack(spacing: 10) {
-                    Button { preview = url } label: { Text("Open").frame(maxWidth: .infinity) }
+                    Button {
+                        preview = url
+                        model.opened(id)
+                    } label: { Text("Open").frame(maxWidth: .infinity) }
                         .buttonStyle(.primary)
                     ShareLink(item: url) { RoundKey(systemImage: "square.and.arrow.up") }
                         .roundKeyStyle()

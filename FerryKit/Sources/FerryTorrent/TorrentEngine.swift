@@ -20,6 +20,8 @@ public actor TorrentEngine {
     /// Whether this engine may use the local network at all; tests run on loopback without it.
     private let discovery: Bool
     private let onEvent: @Sendable (String) -> Void
+    /// Each torrent as written when it finishes or fails, as the web engine's `onNotice`.
+    private let onNotice: @Sendable (DownloadRecord, NotificationRule.Kind) -> Void
     private let saveTarget: @Sendable () -> DownloadEngine.SaveTarget
     private let freeSlots: @Sendable () -> Int
     private let speedLimit: @Sendable () -> Int64?
@@ -65,6 +67,7 @@ public actor TorrentEngine {
                 seedGoal: @escaping @Sendable () -> Double? = { nil },
                 seedingAllowed: @escaping @Sendable () -> Bool = { true },
                 extraTrackers: @escaping @Sendable () -> [String] = { [] },
+                onNotice: @escaping @Sendable (DownloadRecord, NotificationRule.Kind) -> Void = { _, _ in },
                 onEvent: @escaping @Sendable (String) -> Void = { _ in }) throws {
         self.store = store
         self.directory = directory
@@ -76,6 +79,7 @@ public actor TorrentEngine {
         self.seedingAllowed = seedingAllowed
         self.extraTrackers = extraTrackers
         self.onEvent = onEvent
+        self.onNotice = onNotice
         self.discovery = discovery
         session = try TorrentSession(listen: listen, discovery: discovery)
     }
@@ -364,7 +368,7 @@ public actor TorrentEngine {
         }
         let size = record.totalBytes ?? status.totalWanted
         if let goal = record.seedGoal, goal > 0, size > 0, Double(status.totalUpload) >= goal * Double(size) {
-            try? store.update(id) { $0.uploadedBytes = status.totalUpload }
+            _ = try? store.update(id) { $0.uploadedBytes = status.totalUpload }
             return stopSharing(id, because: "goal")
         }
         do {
@@ -398,7 +402,7 @@ public actor TorrentEngine {
         _ = session.remove(handle, deleteFiles: false)
         seeders[id] = nil
         scoped.removeValue(forKey: id)?.stopAccessingSecurityScopedResource()
-        try? store.update(id) { $0.peers = 0 }  // best effort: a count of peers no one is connected to
+        _ = try? store.update(id) { $0.peers = 0 }  // best effort: a count of peers no one is connected to
     }
 
     private func add(_ record: DownloadRecord, id: Int64) {
@@ -475,9 +479,10 @@ public actor TorrentEngine {
         applyLimit()
         for (id, record) in placed {
             do {
-                try store.update(id, record)
+                let finished = try store.update(id, record)
                 placed[id] = nil
                 onEvent("torrent-finished id=\(id)")
+                if let finished { onNotice(finished, .finished) }
             } catch {
                 onEvent("torrent-finish-record-failed id=\(id) \(error)")
             }
@@ -580,8 +585,9 @@ public actor TorrentEngine {
                 $0.seedingSince = shares ? finished : nil
             }
             do {
-                try store.update(id, record)
+                let finished = try store.update(id, record)
                 onEvent("torrent-finished id=\(id)")
+                if let finished { onNotice(finished, .finished) }
             } catch {
                 // The file is in place; only the row is behind, so the next beat writes it.
                 self.placed[id] = record
@@ -601,10 +607,11 @@ public actor TorrentEngine {
 
     private func fail(_ id: Int64, _ error: Error) {
         do {
-            try store.update(id) {
+            let failed = try store.update(id) {
                 $0.state = .failed
                 $0.lastError = String(describing: error)
             }
+            if let failed { onNotice(failed, .needsAttention) }
         } catch {
             onEvent("torrent-record-failure-failed id=\(id) \(error)")
         }
