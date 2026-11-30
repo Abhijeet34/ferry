@@ -5,3 +5,4 @@ DerivedData/
 .DS_Store
 spikes/libtorrent/FerryLT.xcframework
 spikes/bgthroughput/runs/
+FerryKit/Vendor/

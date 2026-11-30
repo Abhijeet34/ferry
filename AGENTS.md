@@ -6,6 +6,7 @@ A personal-use iOS download manager; never an App Store build, so on-device BitT
 ## Build
 
 ```bash
+scripts/build-libtorrent.sh   # once per clone: FerryKit/Vendor/FerryLT.xcframework, not committed
 cd FerryKit && swift build
 xcodebuild -project Ferry.xcodeproj -scheme Ferry -destination 'id=<udid>' -allowProvisioningUpdates build
 ```
