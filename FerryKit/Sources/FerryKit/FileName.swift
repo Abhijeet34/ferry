@@ -27,6 +27,16 @@ public enum FileName {
 
     /// Keeps only the final path component, drops control and reserved characters and leading
     /// dots, and caps the UTF-8 length at 255 bytes while keeping a short extension.
+    /// A page's title as a file name: its slashes and colons are words here, not a path, so
+    /// "AC/DC: Live" is "AC-DC - Live" rather than the "DC- Live" a path would leave.
+    public static func fromTitle(_ title: String) -> String {
+        let spelled = title.replacingOccurrences(of: ": ", with: " - ")
+            .replacingOccurrences(of: ":", with: "-")
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: "\\", with: "-")
+        return sanitize(spelled)
+    }
+
     public static func sanitize(_ raw: String) -> String {
         let lastComponent = raw.replacingOccurrences(of: "\\", with: "/").split(separator: "/").last.map(String.init) ?? ""
         var scalars = String.UnicodeScalarView()

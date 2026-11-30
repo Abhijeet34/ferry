@@ -47,6 +47,13 @@ struct FileNameTests {
         #expect(FileName.sanitize(raw) == expected)
     }
 
+    /// A title's slashes and colons are part of it, never a path to cut it at.
+    @Test func aTitleKeepsWhatASlashOrColonWouldCut() {
+        #expect(FileName.fromTitle("AC/DC: Live at River Plate") == "AC-DC - Live at River Plate")
+        #expect(FileName.fromTitle("Part 1\\2:3") == "Part 1-2-3")
+        #expect(FileName.fromTitle("..hidden") == "hidden")
+    }
+
     @Test func longNamesAreCutTo255BytesKeepingTheExtension() {
         let name = FileName.sanitize(String(repeating: "é", count: 300) + ".mkv")
         #expect(name.utf8.count <= 255)

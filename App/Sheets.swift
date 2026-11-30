@@ -728,7 +728,7 @@ struct AddSheet: View {
             let choice = format ?? info.choices[0]
             do {
                 // Named for the page's title; audio alone is an .m4a, the rest one .mp4.
-                let title = (info.title?.isEmpty ?? true) ? "Video" : info.title!
+                let title = FileName.fromTitle((info.title?.isEmpty ?? true) ? "Video" : info.title!)
                 try model.add(link, sha256: nil, fileName: "\(title).\(choice.audioOnly ? "m4a" : "mp4")", mediaFormat: choice.id)
                 dismiss()
             } catch {
