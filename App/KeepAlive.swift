@@ -19,6 +19,9 @@ final class KeepAlive {
     /// Set when starting failed, so the runner's once-a-second ask does not retry it every beat;
     /// cleared when it is no longer wanted or an interruption ends.
     private var failed = false
+    /// From an interruption's start to its end: the runner's beat must not take the session back
+    /// mid-call, as it did 1 s after one on the iPhone 13 (2026-11-30).
+    private var interrupted = false
     private let note: (String) -> Void
 
     init(note: @escaping (String) -> Void) {
@@ -26,14 +29,18 @@ final class KeepAlive {
         NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] notification in
             let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
             let type = raw.flatMap(AVAudioSession.InterruptionType.init)
-            MainActor.assumeIsolated { self?.interrupted(type) }
+            MainActor.assumeIsolated { self?.interruption(type) }
         }
     }
 
     func set(_ want: Bool) {
         wanted = want
-        if !want { failed = false }
-        if want, !playing, !failed {
+        if !want {
+            failed = false
+            // iOS does not promise an interruption's end; a fresh want starts clean.
+            interrupted = false
+        }
+        if want, !playing, !failed, !interrupted {
             start()
         } else if !want, playing {
             stop()
@@ -85,13 +92,15 @@ final class KeepAlive {
 
     /// A call takes the session and stops the engine; when it ends, the silence starts again if
     /// it is still wanted. Meanwhile iOS may suspend Ferry, and torrents carry on on return.
-    private func interrupted(_ type: AVAudioSession.InterruptionType?) {
+    private func interruption(_ type: AVAudioSession.InterruptionType?) {
         switch type {
         case .began:
             guard playing else { return }
+            interrupted = true
             stop()
             note("keepalive-interrupted")
         case .ended:
+            interrupted = false
             failed = false
             if wanted, !playing { start() }
         default:
