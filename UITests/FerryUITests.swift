@@ -1189,6 +1189,30 @@ final class FerryUITests: XCTestCase {
         XCTAssertTrue(downloading.waitForExistence(timeout: 10), "Undo did not start the running download again")
     }
 
+    /// The queue line's key pauses every download and resumes them, in words and in one place:
+    /// it named itself only with an icon, and without the ferry line it moved in beside the text.
+    func testTheQueueKeyPausesAllAndResumesAllFromOnePlace() {
+        launch()
+        let pauseAll = app.buttons["queue Pause all"], resumeAll = app.buttons["queue Resume all"]
+        XCTAssertTrue(pauseAll.waitForExistence(timeout: 10), "no Pause all while downloads run")
+        XCTAssertEqual(pauseAll.label, "Pause all")
+        XCTAssertTrue(app.staticTexts["Pause all"].exists, "Pause all is not written on the key")
+        let place = pauseAll.frame.maxX
+        pauseAll.tap()
+        XCTAssertTrue(resumeAll.waitForExistence(timeout: 10), "Pause all did not offer Resume all")
+        XCTAssertTrue(app.staticTexts["Resume all"].exists, "Resume all is not written on the key")
+        XCTAssertTrue(app.staticTexts["Downloading"].waitForNonExistence(timeout: 10), "a download kept running after Pause all")
+        XCTAssertEqual(resumeAll.frame.maxX, place, accuracy: 1, "the key moved when the queue paused")
+        shot("queue-key-paused")
+        resumeAll.tap()
+        XCTAssertTrue(app.staticTexts["Downloading"].waitForExistence(timeout: 10), "Resume all did not start the queue")
+        XCTAssertTrue(pauseAll.waitForExistence(timeout: 5), "Resume all did not offer Pause all")
+        sleep(3)
+        XCTAssertTrue(pauseAll.exists && !resumeAll.exists, "the queue went back to paused after Resume all")
+        XCTAssertEqual(pauseAll.frame.maxX, place, accuracy: 1, "the key moved when the queue resumed")
+        shot("queue-key-running")
+    }
+
     /// Finished's own list had no Select; today's files took a swipe each.
     func testFinishedSelectAllRemovesTodaysFilesAndUndoBringsThemBack() {
         launch()

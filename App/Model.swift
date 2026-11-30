@@ -345,7 +345,7 @@ final class AppModel {
     /// Only what is running or waiting pauses: a download that finished or failed between the
     /// tap and the write keeps its state rather than turning into a paused finished file.
     func pause(_ ids: [Int64]) {
-        change(ids) { if $0.state == .active || $0.state == .queued { $0.state = .paused } }
+        change(ids, noting: "pause") { if $0.state == .active || $0.state == .queued { $0.state = .paused } }
     }
 
     /// Select's Resume: paused and failed downloads go back in line, in queue order, and fill the
@@ -353,7 +353,7 @@ final class AppModel {
     /// resumed together would otherwise push each other out. A checksum mismatch is left for its
     /// own choice, Download again or Keep anyway.
     func resume(_ ids: [Int64]) {
-        change(ids) {
+        change(ids, noting: "resume") {
             guard $0.state == .paused || ($0.state == .failed && !$0.checksumMismatch) else { return }
             $0.state = .queued
             $0.lastError = nil
@@ -524,7 +524,8 @@ final class AppModel {
         change([id], update)
     }
 
-    private func change(_ ids: [Int64], _ update: @escaping @Sendable (inout DownloadRecord) -> Void) {
+    private func change(_ ids: [Int64], noting action: String? = nil,
+                        _ update: @escaping @Sendable (inout DownloadRecord) -> Void) {
         guard let runner, !ids.isEmpty else { return }
         Task {
             do {
@@ -536,7 +537,20 @@ final class AppModel {
             }
             refresh()
             runner.start()
+            guard let action else { return }
+            // What the rows became, then and 3 s on: a Resume all that came back paused on the
+            // phone left nothing in the log to say which rows or why (owner, 2026-11-30).
+            runner.note("\(action) n=\(ids.count) \(states(of: ids))")
+            try? await Task.sleep(for: .seconds(3))
+            runner.note("\(action)-after-3s \(states(of: ids))")
         }
+    }
+
+    /// The states of these downloads as counts, such as `queued=2 paused=1`, for the event log.
+    private func states(of ids: [Int64]) -> String {
+        let wanted = Set(ids)
+        let counts = Dictionary(grouping: queue.filter { $0.id.map(wanted.contains) ?? false }, by: \.state.rawValue)
+        return counts.keys.sorted().map { "\($0)=\(counts[$0]!.count)" }.joined(separator: " ")
     }
 
     /// Cellular or Low Power Mode changed in Settings: hold or release the queue now.

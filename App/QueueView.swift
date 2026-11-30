@@ -155,30 +155,36 @@ private struct QueueHeader: View {
                     .contentTransition(.identity)
             }
             .accessibilityElement(children: .combine)
+            // Fills the width in every state, so the key keeps one place: without the ferry line
+            // the text shrank to its words and pulled the key in beside them (iPhone 17, 2026-11-30).
+            .frame(maxWidth: .infinity, alignment: .leading)
             // The whole queue in one tap, at the end of the line that speaks for the whole queue:
-            // Select takes three taps for what is most often all of it. Resume all puts them back
-            // in line, as Select's Resume does.
+            // Select takes three taps for what is most often all of it, and stays for a few.
+            // Named in words: a bare play or pause icon read as the queue's state as easily as
+            // the key's action, beside rows that each show their own (owner, 2026-11-30).
             if !pausable.isEmpty {
-                queueKey("Pause all", icon: "pause.circle") { model.pause(pausable) }
+                queueKey("Pause all", icon: "pause.fill") { model.pause(pausable) }
             } else if !paused.isEmpty {
-                queueKey("Resume all", icon: "play.circle") { model.resume(paused) }
+                queueKey("Resume all", icon: "play.fill") { model.resume(paused) }
             }
         }
     }
 
     private func queueKey(_ title: String, icon: String, run: @escaping () -> Void) -> some View {
         Button(action: run) {
-            Image(systemName: icon)
-                .font(.system(size: 22, weight: .regular))
+            Label(title, systemImage: icon)
+                .font(.legible(.subheadline, weight: .semibold))
                 .foregroundStyle(Palette.ink)
-                .contentTransition(.symbolEffect(.replace))
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
+                .labelStyle(.titleAndIcon)
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.horizontal, 12)
+                .frame(minHeight: 44)
+                .contentShape(Capsule())
         }
         .buttonStyle(.borderless)
-        .accessibilityLabel(title)
         .accessibilityIdentifier("queue \(title)")
-        .padding(.trailing, -6)
+        .padding(.trailing, -12)
     }
 
     private func rateLine(_ reading: LiveMeter.Reading, waiting: Int) -> Text {
