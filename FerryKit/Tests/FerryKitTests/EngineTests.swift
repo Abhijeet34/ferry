@@ -22,7 +22,7 @@ struct EngineTests {
         return Served(server: server, url: try await server.start(), sha256: try Fixtures.sha256(source))
     }
 
-    private func engine(_ store: Store, in dir: URL, retryDelays: [Duration]? = nil, onProgress: @escaping @Sendable (DownloadEngine.Progress) -> Void = { _ in }, freeSpace: (@Sendable (URL) -> Int64?)? = nil, saveTarget: (@Sendable () -> DownloadEngine.SaveTarget)? = nil, atOnce: (@Sendable () -> Int)? = nil, speedLimit: (@Sendable () -> Int64?)? = nil) throws -> DownloadEngine {
+    private func engine(_ store: Store, in dir: URL, retryDelays: [Duration]? = nil, onProgress: @escaping @Sendable (DownloadEngine.Progress) -> Void = { _ in }, freeSpace: (@Sendable (URL) -> Int64?)? = nil, saveTarget: (@Sendable () -> DownloadEngine.SaveTarget)? = nil, atOnce: (@Sendable () -> Int)? = nil, speedLimit: (@Sendable () -> Int64?)? = nil, onNotice: @escaping @Sendable (DownloadRecord, NotificationRule.Kind) -> Void = { _, _ in }) throws -> DownloadEngine {
         let downloads = dir.appendingPathComponent("Downloads")
         try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
         var options = DownloadEngine.Options()
@@ -34,7 +34,8 @@ struct EngineTests {
         if let saveTarget { options.saveTarget = saveTarget }
         if let atOnce { options.downloadsAtOnce = atOnce }
         if let speedLimit { options.speedLimit = speedLimit }
-        return DownloadEngine(store: store, directory: downloads, partials: dir.appendingPathComponent("Partials"), options: options, onProgress: onProgress)
+        return DownloadEngine(store: store, directory: downloads, partials: dir.appendingPathComponent("Partials"), options: options,
+                              onProgress: onProgress, onNotice: onNotice)
     }
 
     private func visibleFiles(_ engine: DownloadEngine) throws -> [String] {
@@ -803,6 +804,37 @@ struct EngineTests {
         return try condition()
     }
 
+    /// The engine says when a download ends, finished or failed for good (a checksum mismatch
+    /// included), as written; a retry wait is not an end. Notifications hang on this (Phase 5).
+    @Test func eachEndIsToldOnceAndARetryWaitIsNot() async throws {
+        let dir = try Fixtures.tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var missing = RangeServer.Options()
+        missing.statusAfterProbe = 404
+        let good = try await serve(size: Self.mib, in: dir)
+        let broken = try await serve(size: Self.mib, in: dir, missing)
+        let mismatched = try await serve(size: Self.mib, in: dir)
+        defer { good.server.stop(); broken.server.stop(); mismatched.server.stop() }
+        let store = try Store.inMemory()
+        let goodID = try #require(try store.add(url: good.url.absoluteString).id)
+        let brokenID = try #require(try store.add(url: broken.url.absoluteString).id)
+        let mismatchedID = try #require(try store.add(url: mismatched.url.absoluteString, sha256: wrongSHA).id)
+        let waitingID = try #require(try store.add(url: try await refusingURL().absoluteString).id)
+        let ends = Mutex<[Int64: NotificationRule.Kind]>([:])
+        let engine = try engine(store, in: dir, retryDelays: [.seconds(3600)], onNotice: { record, kind in
+            ends.withLock { ends in
+                #expect(ends[record.id!] == nil, "told twice")
+                #expect(record.state == (kind == .finished ? .completed : .failed))
+                ends[record.id!] = kind
+            }
+        })
+        await engine.start()
+        await engine.idle()
+
+        #expect(ends.withLock { $0 } == [goodID: .finished, brokenID: .needsAttention, mismatchedID: .needsAttention])
+        #expect(try store.download(waitingID)?.state == .queued)
+    }
+
     @Test func aServerThatIsDownWaitsInTheQueueInsteadOfFailing() async throws {
         let dir = try Fixtures.tempDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -994,7 +1026,9 @@ struct EngineTests {
         let store = try Store.inMemory()
         let id = try #require(try store.add(url: served.url.absoluteString, waitsForRoom: true).id)
         let free = Mutex<Int64>(Int64(Self.mib))
-        let engine = try engine(store, in: dir, freeSpace: { _ in free.withLock { $0 } })
+        let notices = Mutex<[NotificationRule.Kind]>([])
+        let engine = try engine(store, in: dir, freeSpace: { _ in free.withLock { $0 } },
+                                onNotice: { _, kind in notices.withLock { $0.append(kind) } })
         await engine.start()
         await engine.idle()
 
@@ -1009,10 +1043,14 @@ struct EngineTests {
         await engine.idle()
         #expect(served.server.seen.requests == 1)
 
+        #expect(notices.withLock { $0 }.isEmpty, "waiting said something")
+
         free.withLock { $0 = Int64(100 * Self.mib) }
         await engine.start()
         #expect(try await waitFor { try store.download(id)?.state == .completed })
         #expect(try Fixtures.sha256(engine.directory.appending(path: "file.bin")) == served.sha256)
+        // Starting once there was room is told, so a notification can say it (PLAN.md Phase 3b).
+        #expect(notices.withLock { $0 } == [.startedWithRoom, .finished])
     }
 
     // MARK: - Start later

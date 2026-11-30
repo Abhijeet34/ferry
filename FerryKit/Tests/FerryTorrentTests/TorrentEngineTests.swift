@@ -38,11 +38,11 @@ struct TorrentEngineTests {
         return Seed(root: root, seeder: seeder, magnet: magnet, payload: payload)
     }
 
-    private func engine(_ store: Store, in root: URL) throws -> TorrentEngine {
+    private func engine(_ store: Store, in root: URL, onNotice: @escaping @Sendable (DownloadRecord, NotificationRule.Kind) -> Void = { _, _ in }) throws -> TorrentEngine {
         let downloads = root.appending(path: "Downloads")
         try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
         return try TorrentEngine(store: store, directory: downloads, partials: root.appending(path: "Partial"),
-                                 listen: "127.0.0.1:0", discovery: false)
+                                 listen: "127.0.0.1:0", discovery: false, onNotice: onNotice)
     }
 
     @Test func aMagnetInTheQueueDownloadsFromAPeerAndFinishesInTheFolder() async throws {
@@ -71,6 +71,25 @@ struct TorrentEngineTests {
         #expect(SHA256.hash(data: try Data(contentsOf: file)) == SHA256.hash(data: seed.payload))
         #expect(!FileManager.default.fileExists(atPath: engine.partialFolder(for: id).path), "the partial folder stayed")
         #expect(await engine.runningIDs.isEmpty)
+    }
+
+    /// The engine says when a torrent ends, finished or failed, as written (PLAN.md Phase 5).
+    @Test func eachTorrentsEndIsToldOnce() async throws {
+        let seed = try await seed(upload: 1 << 20)
+        defer { try? FileManager.default.removeItem(at: seed.root) }  // best effort: a temporary fixture
+        let store = try Store.inMemory()
+        let id = try #require(try store.add(url: seed.magnet).id)
+        let broken = try #require(try store.add(url: "magnet:?xt=urn:btih:nothash").id)
+        let ends = Mutex<[Int64: [DownloadRecord.State]]>([:])
+        let engine = try engine(store, in: seed.root) { record, kind in
+            #expect(kind == (record.state == .completed ? .finished : .needsAttention))
+            ends.withLock { $0[record.id!, default: []].append(record.state) }
+        }
+        await engine.start()
+        try await waitUntil(seconds: 60) { (try? store.download(id))?.state == .completed }
+        for _ in 0..<3 { await engine.tick() }
+
+        #expect(ends.withLock { $0 } == [id: [.completed], broken: [.failed]])
     }
 
     @Test func pauseKeepsWhatArrivedAndResumeFinishes() async throws {

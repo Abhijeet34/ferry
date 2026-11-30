@@ -639,12 +639,15 @@ public final class Store: Sendable {
         }
     }
 
-    public func update(_ downloadID: Int64, now: Date = Date(), _ change: (inout DownloadRecord) -> Void) throws {
+    /// Returns the row as written, or nil when there is no such download.
+    @discardableResult
+    public func update(_ downloadID: Int64, now: Date = Date(), _ change: (inout DownloadRecord) -> Void) throws -> DownloadRecord? {
         try writer.write { db in
-            guard var record = try DownloadRecord.fetchOne(db, key: downloadID) else { return }
+            guard var record = try DownloadRecord.fetchOne(db, key: downloadID) else { return nil }
             change(&record)
             record.updatedAt = now
             try record.update(db)
+            return record
         }
     }
 
