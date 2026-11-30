@@ -179,6 +179,35 @@ struct EngineTests {
         await engine.idle()
     }
 
+    /// Files are sparse until written, so two that each fit alone would both start and then
+    /// run the disk full; the second waits for the room the first one will use.
+    @Test func runningDownloadsCountAgainstTheFreeSpace() async throws {
+        let dir = try Fixtures.tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let served = [try await serve(size: 2 * Self.mib, in: dir, name: "a", slow()),
+                      try await serve(size: 2 * Self.mib, in: dir, name: "b", slow())]
+        defer { served.forEach { $0.server.stop() } }
+        let store = try Store.inMemory()
+        for item in served { _ = try store.add(url: item.url.absoluteString, waitsForRoom: true) }
+        let free = Int64(3 * Self.mib)
+        // The ids moving bytes at once: a run turned away for room never fetches.
+        let moving = Mutex<(now: Set<Int64>, most: Int)>(([], 0))
+        let engine = try engine(store, in: dir, onProgress: { progress in
+            moving.withLock {
+                if progress.receivedBytes > 0, progress.receivedBytes < (progress.totalBytes ?? .max) {
+                    $0.now.insert(progress.downloadID)
+                } else {
+                    $0.now.remove(progress.downloadID)
+                }
+                $0.most = max($0.most, $0.now.count)
+            }
+        }, freeSpace: { _ in free }, atOnce: { 2 })
+        await engine.start()
+        await engine.idle()
+        #expect(moving.withLock { $0.most } == 1, "both fetched together though only one fits")
+        #expect(try store.downloads().allSatisfy { $0.state == .completed }, "the second never started once there was room")
+    }
+
     /// Runs the queue and returns its average rate in bytes a second.
     private func rate(of engine: DownloadEngine, bytes: Int) async -> Double {
         let clock = ContinuousClock()

@@ -365,12 +365,24 @@ public actor DownloadEngine {
         return false
     }
 
+    /// Free space less what the running downloads, other than `id`, have still to write. Files
+    /// are sparse until written, so those bytes are already spoken for: two that each fit alone
+    /// both started, then ran the disk full partway.
+    private func freeSpace(besides id: Int64?) -> Int64? {
+        guard let volume = options.freeSpace(directory) else { return nil }
+        let others = Set(runs.keys).subtracting(id.map { [$0] } ?? [])
+        guard !others.isEmpty else { return volume }
+        let reserved = ((try? store.unfinished()) ?? []).filter { others.contains($0.id ?? -1) }
+            .reduce(Int64(0)) { $0 + max(0, ($1.totalBytes ?? 0) - $1.receivedBytes) }
+        return volume - reserved
+    }
+
     private func nextRunnable() -> DownloadRecord? {
         // A download left `active` was interrupted by a kill or an expiry; it resumes first.
         let now = Date()
         // Only unfinished rows, through the state index: Finished can hold tens of thousands.
         let busy = Set(runs.keys).union(halting).union(lent)
-        let free = options.freeSpace(directory)
+        let free = freeSpace(besides: nil)
         let all = ((try? store.unfinished()) ?? []).filter { record in
             guard !busy.contains(record.id ?? -1), record.retryAt.map({ $0 <= now }) ?? true else { return false }
             return record.startAllowed(now: now, freeSpace: free)
@@ -405,7 +417,7 @@ public actor DownloadEngine {
             let total = try store.download(id)?.totalBytes
             // A file that cannot fit stops before any of it is fetched, not partway through with the
             // disk full. Waiting for room is Phase 3b's stored waitingForSpace state (PLAN.md).
-            if let total, let free = options.freeSpace(directory) {
+            if let total, let free = freeSpace(besides: id) {
                 let needed = total - ((try? store.checkpoint(for: id)).flatMap { $0 }.map { checkpoint in
                     checkpoint.ranges.reduce(Int64(0)) { $0 + ($1.flushed - $1.start) }
                 } ?? 0)
