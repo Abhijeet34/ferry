@@ -12,7 +12,9 @@ if [[ $device =~ ^[0-9A-F]{8}-[0-9A-F]{16}$ ]]; then
   destination="platform=iOS,id=$device"
   host=$(ipconfig getifaddr en0)
   export TEST_RUNNER_FERRY_SERVER="http://$host:8765"
-elif [[ $device =~ ^[0-9A-F-]{36}$ ]]; then destination="platform=iOS Simulator,id=$device"
+elif [[ $device =~ ^[0-9A-F-]{36}$ ]]; then
+  destination="platform=iOS Simulator,id=$device"
+  export FERRY_SIM_UDID=$device
 else
   # By name, two simulators can match (one per iOS version), and xcodebuild picks either; take
   # the one on the newest iOS so every run tests the same device.
@@ -26,7 +28,22 @@ found = [(tuple(int(p) for p in m.groups()), d["udid"])
 print(max(found)[1] if found else "")' "$device")
   [[ -n $id ]] || { echo "no available simulator named $device" >&2; exit 2; }
   destination="platform=iOS Simulator,id=$id"
+  export FERRY_SIM_UDID=$id
 fi
+# A simulator under test records Ferry's Paste from Other Apps as refused without showing the
+# prompt (PBErrorDomain 13, measured 2026-11-30), and simctl privacy has no pasteboard service,
+# so the grant is written to the simulator's own TCC store, which is read only at boot.
+if [[ -n ${FERRY_SIM_UDID:-} ]]; then
+  tcc=~/Library/Developer/CoreSimulator/Devices/$FERRY_SIM_UDID/data/Library/TCC/TCC.db
+  grant="select auth_value from access where service='kTCCServicePasteboard' and client='com.halderworks.ferry'"
+  if [[ -f $tcc && $(sqlite3 "$tcc" "$grant") != 2 ]]; then
+    xcrun simctl shutdown "$FERRY_SIM_UDID" 2>/dev/null || true  # already shut down is fine
+    sqlite3 "$tcc" "insert or replace into access (service, client, client_type, auth_value, auth_reason, auth_version, flags)
+      values ('kTCCServicePasteboard', 'com.halderworks.ferry', 0, 2, 2, 1, 0)"
+  fi
+fi
+# The app's package graph needs libtorrent, which a fresh clone has not built yet.
+[[ -d FerryKit/Vendor/FerryLT.xcframework ]] || scripts/build-libtorrent.sh
 out=${UITEST_OUT:-$(mktemp -d)}
 # One build cache for every run: a cache per run left about 700 MB behind each time.
 derived=${UITEST_DERIVED:-${TMPDIR:-/tmp}/ferry-uitest-derived}

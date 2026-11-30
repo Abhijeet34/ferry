@@ -11,8 +11,9 @@ final class FerryUITests: XCTestCase {
     override func setUp() async throws {
         continueAfterFailure = false
         // Add fills in a fresh copy, and -ferryReset makes every copy fresh again; each test
-        // starts with nothing copied unless it copies itself.
+        // starts with nothing copied unless it copies itself. Text, not a link, so nothing is offered.
         UIPasteboard.general.items = []
+        _ = copyOutsideFerry("")
         app = XCUIApplication()
         let links = [
             "/small/Field-Notes-2026.pdf?mb=4",
@@ -32,6 +33,23 @@ final class FerryUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.staticTexts["linux-6.18.tar.xz"].waitForExistence(timeout: 20), "the 404 never reached Needs attention")
         XCTAssertTrue(reveal(app.staticTexts["ubuntu-26.04-desktop-arm64.iso"]), "the running download never appeared")
+    }
+
+    /// Copies text as another app would: the test server runs `simctl pbcopy` on the Mac. A
+    /// copy the runner made itself never reached Ferry on iOS 27 simulators, and on a phone iOS
+    /// keeps it from the runner ("not available at this time"). False where it cannot.
+    private func copyOutsideFerry(_ text: String) -> Bool {
+        var parts = URLComponents(string: "\(server)/pbcopy")!
+        parts.queryItems = [URLQueryItem(name: "text", value: text)]
+        // A semaphore, not an expectation: setUp is async, where wait(for:) is refused.
+        let done = DispatchSemaphore(value: 0)
+        nonisolated(unsafe) var copied = false
+        URLSession.shared.dataTask(with: parts.url!) { _, response, _ in
+            copied = (response as? HTTPURLResponse)?.statusCode == 200
+            done.signal()
+        }.resume()
+        _ = done.wait(timeout: .now() + 35)
+        return copied
     }
 
     /// Opens one of Finished's Earlier folds: Yesterday, Previous 7 days or Older.
@@ -673,13 +691,10 @@ final class FerryUITests: XCTestCase {
     func testACopiedLinkIsOfferedOnce() throws {
         launch()
         let copied = "\(server)/small/Once.pdf?mb=1"
-        UIPasteboard.general.url = URL(string: copied)
-        // On a phone iOS keeps the clipboard from the test runner ("not available at this time").
-        try XCTSkipUnless(UIPasteboard.general.hasURLs, "the test runner cannot copy on this device")
+        try XCTSkipUnless(copyOutsideFerry(copied), "only a simulator can be given a copy from outside the app")
         app.buttons["Add"].firstMatch.tap()
-        // iOS asks before a first paste from another app unless Ferry is allowed to.
-        let allow = app.buttons["Allow Paste"]
-        if allow.waitForExistence(timeout: 3) { allow.tap() }
+        // scripts/uitest.sh allows Ferry to paste: a simulator under test refuses the read
+        // ("Operation not authorized") and never shows the Allow Paste prompt.
         let field = app.textFields["Link"]
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         XCTAssertEqual(field.value as? String, copied, "a fresh copy was not offered")

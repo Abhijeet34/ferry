@@ -597,6 +597,7 @@ extension View {
 /// One centred group a little above the middle: the mark, one heading, one line, Paste link.
 private struct FirstRun: View {
     @Binding var adding: Bool
+    @State private var linkCopied = false
 
     var body: some View {
         VStack(spacing: 10) {
@@ -612,7 +613,7 @@ private struct FirstRun: View {
                 .buttonStyle(.primary)
                 .fixedSize()
                 .padding(.top, 10)
-            if Clipboard.isFresh {
+            if linkCopied {
                 Text("A link is on your clipboard. Tap Paste link to check it first.")
                     .font(.legible(.footnote))
                     .foregroundStyle(Palette.slate)
@@ -622,6 +623,11 @@ private struct FirstRun: View {
         }
         .padding(.horizontal, 40)
         .offset(y: -40)
+        .task { linkCopied = await Clipboard.hasFreshLink() }
+        // A link copied in another app shows here on the way back.
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            Task { linkCopied = await Clipboard.hasFreshLink() }
+        }
     }
 }
 

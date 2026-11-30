@@ -140,9 +140,41 @@ struct FilterToken: Identifiable, Hashable {
 enum Clipboard {
     static let offeredKey = "clipboardOffered"
 
-    /// Reads only the count and whether a link is there, so no paste prompt appears.
-    static var isFresh: Bool {
-        UIPasteboard.general.hasURLs && UIPasteboard.general.changeCount != UserDefaults.standard.integer(forKey: offeredKey)
+    /// A copy not offered yet that holds a link: typed as one, or text that reads as a web
+    /// link, as Notes and Messages copy them. Neither check reads the contents, so no paste
+    /// prompt appears.
+    static func hasFreshLink() async -> Bool {
+        let board = UIPasteboard.general
+        guard board.changeCount != UserDefaults.standard.integer(forKey: offeredKey) else { return false }
+        if board.hasURLs { return true }
+        guard board.hasStrings else { return false }
+        // Refused when the owner denied pasting: nothing is offered, and the Paste key still works.
+        let found = (try? await board.detectedPatterns(for: [\.probableWebURL])) ?? []
+        return found.contains(\.probableWebURL)
+    }
+
+    /// The links in the copy, read once `hasFreshLink` said there are some; this read is the
+    /// one iOS may ask about.
+    static func links() -> String? {
+        let board = UIPasteboard.general
+        if let urls = board.urls, !urls.isEmpty { return urls.map(\.absoluteString).joined(separator: " ") }
+        guard let text = board.string else { return nil }
+        return links(in: text)
+    }
+
+    /// Web links and magnets in free text, so "see https://x.org/a.iso" yields only the link.
+    static func links(in text: String) -> String? {
+        var found: [String] = []
+        let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+        for match in detector?.matches(in: text, range: NSRange(text.startIndex..., in: text)) ?? [] {
+            if let url = match.url, ["http", "https", "magnet"].contains(url.scheme?.lowercased() ?? "") {
+                found.append(url.absoluteString)
+            }
+        }
+        for word in text.split(whereSeparator: \.isWhitespace) where word.lowercased().hasPrefix("magnet:?") {
+            if !found.contains(String(word)) { found.append(String(word)) }
+        }
+        return found.isEmpty ? nil : found.joined(separator: " ")
     }
 
     static func offered() {
@@ -390,11 +422,11 @@ struct AddSheet: View {
             // Frame 49: a file that does not fit is offered the wait, not a disabled key.
             .onChange(of: doesNotFit) { _, tooBig in if tooBig { start = .room } else if !startChosen { start = .now } }
             .onChange(of: incoming) { _, new in if let new { link = new } }
-            .onAppear {
+            .task {
                 if let incoming {
                     link = incoming
-                } else if link.isEmpty, Clipboard.isFresh, let urls = UIPasteboard.general.urls {
-                    link = urls.map(\.absoluteString).joined(separator: " ")
+                } else if link.isEmpty, await Clipboard.hasFreshLink(), let links = Clipboard.links() {
+                    link = links
                 }
                 Clipboard.offered()
             }
