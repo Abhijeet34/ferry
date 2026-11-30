@@ -258,9 +258,12 @@ struct SectionList: View {
         .navigationTitle(title)
         // The one action that applies to the whole section, as Harbour's wide tonal key.
         .safeAreaInset(edge: .bottom) {
-            if rows.allSatisfy({ $0.state == .failed }) {
-                Button { rows.compactMap(\.id).forEach(model.retry) } label: {
-                    Text("Retry all \(rows.count)").frame(maxWidth: .infinity)
+            // A checksum mismatch is left out: retrying re-checks the same bytes (Fault.swift), and
+            // its way out is Download again or Keep anyway.
+            let retryable = rows.filter { !$0.checksumMismatch }
+            if rows.allSatisfy({ $0.state == .failed }), !retryable.isEmpty {
+                Button { model.resume(retryable.compactMap(\.id)) } label: {
+                    Text("Retry all \(retryable.count)").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.tonal)
                 .padding(.horizontal, 20)
@@ -428,7 +431,7 @@ struct DownloadRow: View {
         guard let id = record.id else { return nil }
         return switch record.state {
         // Held for its time or for room: the owner can start it now, which drops the wait.
-        case .queued where !model.canStart(record): ("Start now", "play.fill", { model.resume(id) })
+        case .queued where model.canStartNow(record): ("Start now", "play.fill", { model.resume(id) })
         case .active, .queued: ("Pause", "pause.fill", { model.pause(id) })
         case .paused: ("Resume", "play.fill", { model.resume(id) })
         case .failed where record.checksumMismatch: ("Download again", "arrow.clockwise", { model.downloadAgain(id) })
@@ -544,7 +547,9 @@ extension View {
     /// It lives above the lists, so a row that re-renders cannot take the dialog with it.
     func removeConfirmation(model: AppModel) -> some View {
         let shown = Binding(get: { model.confirmingRemoval != nil }, set: { if !$0 { model.confirmingRemoval = nil } })
-        let record = model.confirmingRemoval
+        // Read fresh by id: a download that finished while the question was open is offered
+        // the keep-or-delete choice, not "What has arrived so far is deleted".
+        let record = model.removalSubject.flatMap { subject in subject.id.flatMap(model.download) ?? subject }
         let id = record?.id ?? -1
         let finished = record?.state == .completed
         let size = record?.totalBytes.map { "The \(Format.bytes($0)) file" } ?? "The file"

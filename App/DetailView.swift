@@ -253,7 +253,7 @@ struct DetailView: View {
                 switch record.state {
                 case .active where model.checking[id] != nil:
                     primary("Pause") { model.pause(id) }
-                case .queued where !model.canStart(record):
+                case .queued where model.canStartNow(record):
                     primary("Start now") { model.resume(id) }
                 case .active, .queued:
                     primary("Pause") { model.pause(id) }
@@ -338,7 +338,7 @@ struct FinishedHistory: View {
                     }
                 }
         }
-        .task(id: model.finished.count) {
+        .task(id: "\(model.finished.count) \(model.removals)") {
             // Months this fold reaches into, including the one it starts partway through.
             let first = Self.month(period.lowerBound) ?? period.lowerBound
             months = model.finishedMonths().filter { $0.month >= first && $0.month < period.upperBound }

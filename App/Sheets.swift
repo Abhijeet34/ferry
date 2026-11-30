@@ -181,6 +181,8 @@ struct AddSheet: View {
     @State private var start = StartChoice.now
     /// The owner picked Start themselves, so a later size check does not change it.
     @State private var startChosen = false
+    /// The same link already in the queue or finished, read once per link rather than per frame.
+    @State private var existing: DownloadRecord?
     @State private var startTime = Date.now.addingTimeInterval(3600)
 
     /// Harbour frame 50. Tonight is after 01:00, when a phone on its charger is idle; the copy
@@ -287,8 +289,14 @@ struct AddSheet: View {
                         if let length = result.length, let free = model.freeSpace, free >= length {
                             LabeledContent("Free after download", value: Format.bytes(free - length))
                         }
-                        ChoiceRow(title: "Start", selection: Binding(get: { start }, set: { start = $0; startChosen = true }),
-                                  choices: StartChoice.allCases, name: \.title)
+                        // One valid value is shown as fixed text (PLAN, Phase 3a): any other start
+                        // would fail at once for want of room.
+                        if doesNotFit {
+                            LabeledContent("Start", value: StartChoice.room.title)
+                        } else {
+                            ChoiceRow(title: "Start", selection: Binding(get: { start }, set: { start = $0; startChosen = true }),
+                                      choices: StartChoice.allCases, name: \.title)
+                        }
                         if start == .later {
                             DatePicker("Start at", selection: $startTime, in: Date.now..., displayedComponents: [.date, .hourAndMinute])
                         }
@@ -297,8 +305,12 @@ struct AddSheet: View {
                     if let existing {
                         Section {
                             // The check's own description is "Selected"; the line is represented by its words.
-                            let already = "You already downloaded this, \(existing.finishedAt.map { Format.day($0) } ?? "earlier")"
-                            Label(already, systemImage: "checkmark.circle.fill")
+                            // Checked against the whole store: only loaded Finished pages were, so a
+                            // link in Up next or finished long ago was queued twice without a word.
+                            let already = existing.state == .completed
+                                ? "You already downloaded this, \(existing.finishedAt.map { Format.day($0) } ?? "earlier")"
+                                : "This link is already in your queue"
+                            Label(already, systemImage: existing.state == .completed ? "checkmark.circle.fill" : "arrow.down.circle")
                                 .accessibilityRepresentation { Text(already) }
                                 .foregroundStyle(Palette.slate)
                         }
@@ -373,7 +385,7 @@ struct AddSheet: View {
             }
             .onChange(of: link) { _, new in check(new) }
             // Frame 49: a file that does not fit is offered the wait, not a disabled key.
-            .onChange(of: doesNotFit) { _, tooBig in if tooBig, !startChosen { start = .room } }
+            .onChange(of: doesNotFit) { _, tooBig in if tooBig { start = .room } else if !startChosen { start = .now } }
             .onChange(of: incoming) { _, new in if let new { link = new } }
             .onAppear {
                 if let incoming {
@@ -412,10 +424,6 @@ struct AddSheet: View {
         }
     }
 
-    private var existing: DownloadRecord? {
-        model.finished.first { $0.url == link.trimmingCharacters(in: .whitespacesAndNewlines) }
-    }
-
     /// "Download" starts it; any other Start puts it in the queue to wait (frame 50).
     private var verb: String { start == .now ? "Download" : "Add to queue" }
 
@@ -432,6 +440,7 @@ struct AddSheet: View {
 
     private func check(_ text: String) {
         probing?.cancel()
+        existing = several ? nil : model.existing(link: text)
         saveAs = ""
         if several { probe = .empty; return }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)

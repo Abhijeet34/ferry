@@ -907,6 +907,32 @@ final class FerryUITests: XCTestCase {
         XCTAssertTrue(moved.waitForExistence(timeout: 5), "the header does not name \(oldestMonth) after jumping to it")
     }
 
+    /// Only loaded Finished pages were checked, so a link already in Up next was queued twice.
+    func testALinkAlreadyInTheQueueIsNamedInAdd() {
+        launch()
+        addSheet("\(server)/big/Xcode_27.1.xip?mb=3100")
+        XCTAssertTrue(app.staticTexts["This link is already in your queue"].waitForExistence(timeout: 5))
+    }
+
+    /// Removed from search results, a row stayed there for its five seconds, openable and resumable.
+    func testARemovalLeavesSearchResultsAtOnce() {
+        launch()
+        tab("Search")
+        let field = app.searchFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("blender")
+        let row = app.staticTexts["Blender-5.2-macos.dmg"]
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        row.press(forDuration: 1.0)
+        let remove = app.buttons["Remove…"].firstMatch
+        XCTAssertTrue(remove.waitForExistence(timeout: 5))
+        remove.tap()
+        app.buttons["Remove download"].tap()
+        XCTAssertTrue(app.buttons["Undo"].waitForExistence(timeout: 5))
+        XCTAssertTrue(row.waitForNonExistence(timeout: 3), "the removed download stayed in the results")
+    }
+
     func testQueueSelectPausesResumesAndRemovesSeveral() {
         launch()
         app.buttons["Select"].tap()

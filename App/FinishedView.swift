@@ -78,7 +78,7 @@ struct FinishedView: View {
             }
         }
         // Again when a download lands or is removed, and when the day turns over.
-        .task(id: "\(model.finished.count) \(model.finished.first?.id ?? 0) \(Calendar.current.startOfDay(for: .now))") {
+        .task(id: "\(model.finished.count) \(model.finished.first?.id ?? 0) \(model.removals) \(Calendar.current.startOfDay(for: .now))") {
             folds = Self.folds(now: .now).map { fold in
                 var fold = fold
                 (fold.count, fold.bytes) = model.finishedTotals(in: fold.period)

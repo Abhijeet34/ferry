@@ -29,7 +29,14 @@ final class AppModel {
     /// A removal waiting out its five seconds of Undo.
     private(set) var pendingRemoval: PendingRemoval?
     /// The download whose Remove is waiting for the owner's choice; one dialog serves every screen.
-    var confirmingRemoval: DownloadRecord?
+    var confirmingRemoval: DownloadRecord? {
+        didSet { if let confirmingRemoval { removalSubject = confirmingRemoval } }
+    }
+    /// The last download asked about, kept after the dialog closes: read from the cleared
+    /// question, the closing sheet flashed "Remove this download? Nothing has downloaded yet."
+    private(set) var removalSubject: DownloadRecord?
+    /// Counts removals committed, so Finished's totals, read from the store, read again then.
+    private(set) var removals = 0
     /// Counts downloads that finished while Ferry watched, for the one arrival haptic each.
     private(set) var arrivals = 0
     /// False while the device has no route; waiting downloads say so rather than fail.
@@ -41,6 +48,13 @@ final class AppModel {
     /// Whether the queue would take this one now: not before its start time, and only once it fits.
     func canStart(_ record: DownloadRecord) -> Bool {
         record.startAllowed(freeSpace: freeSpace)
+    }
+
+    /// Held for its start time, which the owner may skip. A download held only for room has no
+    /// Start now: it would fail at once for want of space and lose the wait that starts it when
+    /// it fits (PLAN, Phase 3b).
+    func canStartNow(_ record: DownloadRecord) -> Bool {
+        record.state == .queued && !canStart(record) && (record.startAfter ?? .distantPast) > .now
     }
     /// The last error an action hit, shown once and cleared.
     var notice: String?
@@ -157,11 +171,18 @@ final class AppModel {
     func search(_ text: String) -> [DownloadRecord] {
         let interval = signposter.beginInterval("search")
         defer { signposter.endInterval("search", interval) }
-        return (try? store?.search(text)) ?? []
+        return shown((try? store?.search(text)) ?? [])
     }
 
     func downloads(matching filter: Store.Filter) -> [DownloadRecord] {
-        (try? store?.downloads(matching: filter)) ?? []
+        shown((try? store?.downloads(matching: filter)) ?? [])
+    }
+
+    /// Leaves out a removal waiting out its Undo, as the lists do: in search it stayed openable,
+    /// and its Resume ran a download the owner had just removed.
+    private func shown(_ records: [DownloadRecord]) -> [DownloadRecord] {
+        guard let hidden = pendingRemoval?.ids else { return records }
+        return records.filter { !hidden.contains($0.id ?? -1) }
     }
 
     /// Byte ranges of a download still being fetched, from its last checkpoint; nil before the
@@ -169,6 +190,11 @@ final class AppModel {
     func openRanges(_ id: Int64) -> Int? {
         guard let segments = try? store?.segments(for: id), !segments.isEmpty else { return nil }
         return segments.filter { $0.flushed < $0.end }.count
+    }
+
+    /// The same link already downloaded or in the queue, at any depth of Finished.
+    func existing(link: String) -> DownloadRecord? {
+        shown([(try? store?.latest(url: link)) ?? nil].compactMap { $0 }).first
     }
 
     func download(_ id: Int64) -> DownloadRecord? {
@@ -231,8 +257,11 @@ final class AppModel {
         let moving = Set(queue.filter { $0.state == .active }.compactMap(\.id))
         meters = meters.filter { moving.contains($0.key) }
         readings = meters.mapValues { $0.reading() }
-        let received = queue.reduce(Int64(0)) { $0 + max($1.receivedBytes, readings[$1.id ?? -1]?.received ?? 0) }
-        let total = queue.reduce(Int64(0)) { $0 + ($1.totalBytes ?? 0) }
+        // Only what is under way or may start now: a paused, failed or later download would
+        // promise a finish time the queue never reaches (PLAN: live numbers are true).
+        let going = queue.filter { $0.state == .active || ($0.state == .queued && canStart($0)) }
+        let received = going.reduce(Int64(0)) { $0 + max($1.receivedBytes, readings[$1.id ?? -1]?.received ?? 0) }
+        let total = going.reduce(Int64(0)) { $0 + ($1.totalBytes ?? 0) }
         queueMeter.record(received: received, total: total, at: now)
         queueReading = queueMeter.reading()
     }
@@ -376,12 +405,17 @@ final class AppModel {
         // fetching while hidden, and a queued one could start in the slot the first freed.
         var states: [Int64: DownloadRecord.State] = [:]
         for record in records where record.state != .completed { if let id = record.id { states[id] = record.state } }
+        // Longer under VoiceOver, which needs time to reach the key it was just told of (WCAG
+        // 2.2.1, timing adjustable).
+        let window: Duration = UIAccessibility.isVoiceOverRunning ? .seconds(15) : .seconds(5)
         let task = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(5))
+            try? await Task.sleep(for: window)
             guard !Task.isCancelled else { return }
             self?.commitPendingRemoval()
         }
         pendingRemoval = PendingRemoval(records: records, deleteFile: deleteFile, states: states, task: task)
+        // The Undo bar appears without focus; say it is there.
+        AccessibilityNotification.Announcement("\(pendingRemoval?.title ?? "Removed"). Undo is available.").post()
         if !states.isEmpty { change(Array(states.keys)) { if $0.state != .completed { $0.state = .paused } } }
         refresh()
     }
@@ -406,7 +440,13 @@ final class AppModel {
                 try store.remove(id: id)
                 // Best effort: a partial file left behind is only wasted space, not a wrong result.
                 try? FileManager.default.removeItem(at: runner.engine.partialFile(for: id))
-                if pending.deleteFile, let url = fileURL(for: record) {
+                if pending.deleteFile, record.state == .completed {
+                    // A folder Ferry can no longer open (a drive unplugged, access withdrawn) kept
+                    // the file with no word to the owner, who had asked for it deleted.
+                    guard let url = fileURL(for: record) else {
+                        failed.append("the file \(record.displayName): its folder can no longer be opened, so the file is still there.")
+                        continue
+                    }
                     do {
                         try FileManager.default.removeItem(at: url)
                     } catch CocoaError.fileNoSuchFile {
@@ -419,6 +459,7 @@ final class AppModel {
         }
         // The system's own reason already ends in a full stop.
         if !failed.isEmpty { notice = "Ferry could not remove \(failed.joined(separator: " "))" }
+        removals += 1
         refresh()
         // A removed file can make room for one waiting for it.
         runner.start()
