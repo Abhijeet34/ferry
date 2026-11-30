@@ -1,15 +1,20 @@
 #include "ferry_lt.h"
 
 #include <libtorrent/add_torrent_params.hpp>
+#include <libtorrent/alert_types.hpp>
 #include <libtorrent/create_torrent.hpp>
 #include <libtorrent/magnet_uri.hpp>
 #include <libtorrent/peer_class.hpp>
+#include <libtorrent/read_resume_data.hpp>
+#include <libtorrent/write_resume_data.hpp>
 #include <libtorrent/session.hpp>
 #include <libtorrent/settings_pack.hpp>
 #include <libtorrent/torrent_handle.hpp>
 #include <libtorrent/torrent_info.hpp>
 #include <libtorrent/torrent_status.hpp>
 
+#include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <sstream>
@@ -24,6 +29,9 @@ namespace lt = libtorrent;
 struct ferry_session {
     lt::session session;
     std::mutex lock;
+    // Held while saving resume data: the save pops the session's alerts, which one caller at
+    // a time may do.
+    std::mutex alerts;
     // Ids are indices; a removed torrent leaves an invalid handle so ids stay stable.
     std::vector<lt::torrent_handle> torrents;
 
@@ -185,6 +193,75 @@ int ferry_add_magnet(ferry_session *s, const char *uri, const char *save_path, c
         lt::add_torrent_params p = lt::parse_magnet_uri(uri);
         p.save_path = save_path;
         return add(s, std::move(p));
+    } catch (std::exception const &e) {
+        set_err(err, errlen, e.what());
+        return -1;
+    }
+}
+
+int ferry_add_resume(ferry_session *s, const char *resume_path, const char *save_path, char *err, size_t errlen) {
+    try {
+        std::ifstream in(resume_path, std::ios::binary);
+        if (!in) {
+            set_err(err, errlen, "could not read resume data");
+            return -1;
+        }
+        std::vector<char> const buf((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        lt::error_code ec;
+        lt::add_torrent_params p = lt::read_resume_data(buf, ec);
+        if (ec) {
+            set_err(err, errlen, ec.message().c_str());
+            return -1;
+        }
+        p.save_path = save_path;
+        return add(s, std::move(p));
+    } catch (std::exception const &e) {
+        set_err(err, errlen, e.what());
+        return -1;
+    }
+}
+
+int ferry_save_resume(ferry_session *s, int id, const char *path, char *err, size_t errlen) {
+    try {
+        lt::torrent_handle h = handle_for(s, id);
+        if (!h.is_valid()) {
+            set_err(err, errlen, "unknown torrent id");
+            return -1;
+        }
+        std::lock_guard<std::mutex> guard(s->alerts);
+        h.save_resume_data(lt::torrent_handle::flush_disk_cache | lt::torrent_handle::save_info_dict);
+        auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (std::chrono::steady_clock::now() < deadline) {
+            if (s->session.wait_for_alert(std::chrono::milliseconds(500)) == nullptr) continue;
+            std::vector<lt::alert *> alerts;
+            s->session.pop_alerts(&alerts);
+            for (lt::alert *a : alerts) {
+                if (auto *failed = lt::alert_cast<lt::save_resume_data_failed_alert>(a); failed && failed->handle == h) {
+                    set_err(err, errlen, failed->error.message().c_str());
+                    return -1;
+                }
+                auto *saved = lt::alert_cast<lt::save_resume_data_alert>(a);
+                if (saved == nullptr || saved->handle != h) continue;
+                std::vector<char> const buf = lt::write_resume_data_buf(saved->params);
+                std::string const temp = std::string(path) + ".partial";
+                {
+                    std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+                    out.write(buf.data(), static_cast<std::streamsize>(buf.size()));
+                    out.flush();
+                    if (!out) {
+                        set_err(err, errlen, "could not write resume data");
+                        return -1;
+                    }
+                }
+                if (std::rename(temp.c_str(), path) != 0) {
+                    set_err(err, errlen, "could not replace resume data");
+                    return -1;
+                }
+                return 0;
+            }
+        }
+        set_err(err, errlen, "libtorrent did not save resume data within 10 s");
+        return -1;
     } catch (std::exception const &e) {
         set_err(err, errlen, e.what());
         return -1;

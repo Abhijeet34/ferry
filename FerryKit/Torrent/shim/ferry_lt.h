@@ -53,6 +53,14 @@ int ferry_parse_magnet(const char *uri, char *name, size_t namelen, char *hash, 
 int ferry_add_torrent_file(ferry_session *s, const char *torrent_path, const char *save_path, char *err, size_t errlen);
 int ferry_add_magnet(ferry_session *s, const char *uri, const char *save_path, char *err, size_t errlen);
 
+// Adds a torrent from resume data a save wrote, trusting its record of finished pieces so
+// nothing is checked again. Returns a torrent id >= 0, or -1.
+int ferry_add_resume(ferry_session *s, const char *resume_path, const char *save_path, char *err, size_t errlen);
+
+// Saves a torrent's resume data (finished pieces, file list, peers) to path, replacing it
+// whole: written beside it, then renamed. Waits up to 10 s for libtorrent. Returns 0 or -1.
+int ferry_save_resume(ferry_session *s, int id, const char *path, char *err, size_t errlen);
+
 int ferry_connect_peer(ferry_session *s, int id, const char *ip, int port, char *err, size_t errlen);
 int ferry_pause(ferry_session *s, int id);
 int ferry_resume(ferry_session *s, int id);

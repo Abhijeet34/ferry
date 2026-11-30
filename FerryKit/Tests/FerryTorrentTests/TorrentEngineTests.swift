@@ -97,6 +97,57 @@ struct TorrentEngineTests {
         #expect(SHA256.hash(data: try Data(contentsOf: file)) == SHA256.hash(data: seed.payload))
     }
 
+    /// A restart trusts the resume data a pause saved instead of checking every piece again.
+    /// The partial file is zeroed after the pause: checked again it would hold no valid piece,
+    /// so bytes counted at once can only have come from the resume data.
+    @Test func aPausedTorrentResumesInANewSessionWithoutACheck() async throws {
+        let seed = try await seed(bytes: 8 << 20, upload: 2 << 20)
+        defer { try? FileManager.default.removeItem(at: seed.root) }  // best effort: a temporary fixture
+        let store = try Store.inMemory()
+        let id = try #require(try store.add(url: seed.magnet).id)
+        var first: TorrentEngine? = try engine(store, in: seed.root)
+        await first!.start()
+        try await waitUntil(seconds: 30) { ((try? store.download(id))?.receivedBytes ?? 0) >= 2 << 20 }
+        try await first!.halt([id]) { $0.state = .paused }
+        let paused = try #require(try store.download(id)).receivedBytes
+        #expect(FileManager.default.fileExists(atPath: first!.resumeFile(for: id).path), "the pause saved no resume data")
+        first = nil
+        // The seeder sends almost nothing from here, so what the row counts is what was trusted.
+        seed.seeder.setRateLimits(upload: 1, download: 0)
+        let partial = try #require(FileManager.default.enumerator(at: seed.root.appending(path: "Partial/t\(id)"), includingPropertiesForKeys: nil)?
+            .compactMap { $0 as? URL }.first { $0.lastPathComponent == "payload.bin" })
+        let size = try #require(try FileManager.default.attributesOfItem(atPath: partial.path)[.size] as? Int)
+        try Data(count: size).write(to: partial)
+
+        try store.update(id) { $0.state = .queued; $0.receivedBytes = 0 }
+        let second = try engine(store, in: seed.root)
+        await second.start()
+        try await waitUntil(seconds: 10) { ((try? store.download(id))?.receivedBytes ?? 0) >= paused }
+        try await second.halt([id]) { $0.state = .paused }
+    }
+
+    /// Resume data that cannot be read costs a check of the files, never the download.
+    @Test func unreadableResumeDataFallsBackToTheMagnet() async throws {
+        let seed = try await seed(upload: 1 << 20)
+        defer { try? FileManager.default.removeItem(at: seed.root) }  // best effort: a temporary fixture
+        let store = try Store.inMemory()
+        let id = try #require(try store.add(url: seed.magnet).id)
+        let events = Mutex<[String]>([])
+        let downloads = seed.root.appending(path: "Downloads")
+        try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
+        let engine = try TorrentEngine(store: store, directory: downloads, partials: seed.root.appending(path: "Partial"),
+                                       listen: "127.0.0.1:0", discovery: false,
+                                       onEvent: { event in events.withLock { $0.append(event) } })
+        let resume = engine.resumeFile(for: id)
+        try FileManager.default.createDirectory(at: resume.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("not bencoded".utf8).write(to: resume)
+        await engine.start()
+        try await waitUntil(seconds: 60) { (try? store.download(id))?.state == .completed }
+        #expect(events.withLock { $0.contains { $0.hasPrefix("torrent-resume-unreadable id=\(id)") } })
+        let file = downloads.appending(path: "payload.bin")
+        #expect(SHA256.hash(data: try Data(contentsOf: file)) == SHA256.hash(data: seed.payload))
+    }
+
     /// Web downloads take slots first: a torrent starts only in a free one and gives it back,
     /// waiting in the queue again, when a web download needs it.
     @Test func aTorrentStartsOnlyInAFreeSlotAndGivesItBack() async throws {

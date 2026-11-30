@@ -87,6 +87,16 @@ public final class TorrentSession: @unchecked Sendable {
         try Self.check { ferry_add_magnet(raw, uri, savePath, $0, $1) }
     }
 
+    /// Adds a torrent from saved resume data, trusting its finished pieces without a recheck.
+    public func addResume(_ path: String, savePath: String) throws -> Int32 {
+        try Self.check { ferry_add_resume(raw, path, savePath, $0, $1) }
+    }
+
+    /// Saves this torrent's resume data to `path` atomically; waits up to 10 s.
+    public func saveResume(_ id: Int32, to path: String) throws {
+        try Self.check { ferry_save_resume(raw, id, path, $0, $1) }
+    }
+
     public func connectPeer(_ id: Int32, ip: String, port: Int) throws {
         try Self.check { ferry_connect_peer(raw, id, ip, Int32(port), $0, $1) }
     }

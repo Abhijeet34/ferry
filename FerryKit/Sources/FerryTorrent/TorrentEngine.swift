@@ -6,8 +6,9 @@ import Foundation
 /// once every wanted byte is checked its content moves into `directory` and the row completes.
 /// Web downloads take slots first: a torrent starts only in a slot `freeSlots` reports free, and
 /// gives its slot back, waiting in the queue again, when a web download needs it.
-/// Not yet: seeding (the torrent leaves the session when it finishes), resume data (a paused
-/// torrent is rechecked from its partial files) and file choice.
+/// Resume data is saved when a torrent stops and every 30 s while it runs, so a restart trusts
+/// what arrived instead of checking every piece again.
+/// Not yet: seeding (the torrent leaves the session when it finishes) and file choice.
 public actor TorrentEngine {
     public nonisolated let directory: URL
     private let store: Store
@@ -23,6 +24,10 @@ public actor TorrentEngine {
     /// Held torrents in the order they started, for choosing who gives a slot back.
     private var started: [Int64] = []
     private var beat: Task<Void, Never>?
+    private var beats = 0
+    /// Placed in the save folder but not yet recorded as finished: the write is tried again each
+    /// beat, and the torrent is never added again meanwhile, which would fetch it a second time.
+    private var placed: [Int64: @Sendable (inout DownloadRecord) -> Void] = [:]
 
     /// `listen` is a libtorrent listen-interfaces string; tests use loopback with discovery off.
     /// `freeSlots` is how many downloads may run besides the web ones (the app passes Downloads
@@ -51,7 +56,35 @@ public actor TorrentEngine {
         partials.appending(path: "t\(downloadID)", directoryHint: .isDirectory)
     }
 
+    /// A stopped torrent's saved state: which pieces arrived, its file list and its peers.
+    public nonisolated func resumeFile(for downloadID: Int64) -> URL {
+        partials.appending(path: "resume", directoryHint: .isDirectory).appending(path: "\(downloadID).fastresume")
+    }
+
+    /// Everything kept for an unfinished torrent that is being removed: its partial files and
+    /// its resume data. Best effort: what is left behind is only wasted space.
+    public nonisolated func discard(_ downloadID: Int64) {
+        try? FileManager.default.removeItem(at: partialFolder(for: downloadID))
+        try? FileManager.default.removeItem(at: resumeFile(for: downloadID))
+    }
+
     public var runningIDs: [Int64] { Array(handles.keys) }
+
+    /// Saves every running torrent's resume data now, as the app does on leaving the screen,
+    /// since iOS may end it without another word.
+    public func saveAll() {
+        for (id, handle) in handles { save(id, handle) }
+    }
+
+    private func save(_ id: Int64, _ handle: Int32) {
+        do {
+            let file = resumeFile(for: id)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try session.saveResume(handle, to: file.path)
+        } catch {
+            onEvent("torrent-resume-save-failed id=\(id) \(error)")
+        }
+    }
 
     /// Fills the free slots from the queue, interrupted torrents first, and keeps the beat while
     /// any torrent runs or waits, so one waiting for a slot starts when a slot frees.
@@ -95,7 +128,7 @@ public actor TorrentEngine {
         // `active` with no handle was running when the app last stopped; it goes first.
         let candidates = rows.filter { $0.state == .active } + rows.filter { $0.state == .queued }
         for record in candidates where handles.count < slots {
-            guard let id = record.id, handles[id] == nil, record.startAllowed(freeSpace: nil) else { continue }
+            guard let id = record.id, handles[id] == nil, placed[id] == nil, record.startAllowed(freeSpace: nil) else { continue }
             add(record, id: id)
         }
         return rows.contains { $0.id.map { handles[$0] == nil } ?? false }
@@ -105,27 +138,44 @@ public actor TorrentEngine {
         do {
             let folder = partialFolder(for: id)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            // A kept .torrent brings its file list; a bare magnet asks peers for it.
+            // Resume data trusts what arrived; a kept .torrent brings its file list; a bare
+            // magnet asks peers for it.
             let hash = (try? TorrentSession.parse(magnet: record.url))?.infoHash ?? ""
-            if let kept = TorrentFiles.kept(infoHash: hash, in: library) {
-                let handle = try session.addTorrentFile(kept.path, savePath: folder.path)
-                for peer in TorrentFiles.peerHints(in: record.url) {
-                    do {
-                        try session.connectPeer(handle, ip: peer.ip, port: peer.port)
-                    } catch {
-                        onEvent("torrent-peer-hint-failed id=\(id) \(error)")
-                    }
+            let resume = resumeFile(for: id)
+            var handle: Int32?
+            if FileManager.default.fileExists(atPath: resume.path) {
+                do {
+                    handle = try session.addResume(resume.path, savePath: folder.path)
+                } catch {
+                    // Unreadable resume data costs a recheck, never the download.
+                    onEvent("torrent-resume-unreadable id=\(id) \(error)")
+                    try? FileManager.default.removeItem(at: resume)
                 }
-                handles[id] = handle
-            } else {
-                handles[id] = try session.addMagnet(record.url, savePath: folder.path)
             }
+            if handle == nil, let kept = TorrentFiles.kept(infoHash: hash, in: library) {
+                handle = try session.addTorrentFile(kept.path, savePath: folder.path)
+            }
+            let added = try handle ?? session.addMagnet(record.url, savePath: folder.path)
+            for peer in TorrentFiles.peerHints(in: record.url) {
+                do {
+                    try session.connectPeer(added, ip: peer.ip, port: peer.port)
+                } catch {
+                    onEvent("torrent-peer-hint-failed id=\(id) \(error)")
+                }
+            }
+            handles[id] = added
             started.append(id)
-            try store.update(id) {
-                $0.state = .active
-                $0.lastError = nil
-                $0.attempts += 1
-                if $0.startedAt == nil { $0.startedAt = Date() }
+            do {
+                try store.update(id) {
+                    $0.state = .active
+                    $0.lastError = nil
+                    $0.attempts += 1
+                    if $0.startedAt == nil { $0.startedAt = Date() }
+                }
+            } catch {
+                // A torrent running behind a row that does not say so would never be stopped.
+                drop(id, added)
+                throw error
             }
         } catch {
             fail(id, error)
@@ -136,6 +186,17 @@ public actor TorrentEngine {
     /// then the slots, which a web download may have taken or freed since.
     public func tick() {
         applyLimit()
+        for (id, record) in placed {
+            do {
+                try store.update(id, record)
+                placed[id] = nil
+                onEvent("torrent-finished id=\(id)")
+            } catch {
+                onEvent("torrent-finish-record-failed id=\(id) \(error)")
+            }
+        }
+        beats += 1
+        if beats % 30 == 0 { saveAll() }
         for (id, handle) in handles {
             guard let status = session.status(handle) else { continue }
             if !status.error.isEmpty {
@@ -163,7 +224,7 @@ public actor TorrentEngine {
                 onEvent("torrent-progress-failed id=\(id) \(error)")
             }
         }
-        if !fill(), handles.isEmpty {
+        if !fill(), handles.isEmpty, placed.isEmpty {
             beat?.cancel()
             beat = nil
         }
@@ -176,6 +237,7 @@ public actor TorrentEngine {
         var failure: Error?
         for id in ids {
             guard let handle = handles[id] else { continue }
+            save(id, handle)
             drop(id, handle)
             do {
                 try store.update(id) {
@@ -196,10 +258,11 @@ public actor TorrentEngine {
             let placed = try DownloadEngine.place(partialFolder(for: id).appending(path: name), preferred: preferred,
                                                   target: saveTarget(), directory: directory, onEvent: onEvent)
             // Best effort: an empty partial folder left behind is only a directory entry.
-            try? FileManager.default.removeItem(at: partialFolder(for: id))
-            try store.update(id) {
+            discard(id)
+            let finished = Date()
+            let record: @Sendable (inout DownloadRecord) -> Void = {
                 $0.state = .completed
-                $0.finishedAt = Date()
+                $0.finishedAt = finished
                 $0.fileName = placed.name
                 $0.folder = placed.folder
                 $0.folderMissed = placed.missed
@@ -209,7 +272,14 @@ public actor TorrentEngine {
                 // A torrent can finish within one beat, before any progress wrote its hash.
                 if !infoHash.isEmpty { $0.infoHash = infoHash }
             }
-            onEvent("torrent-finished id=\(id)")
+            do {
+                try store.update(id, record)
+                onEvent("torrent-finished id=\(id)")
+            } catch {
+                // The file is in place; only the row is behind, so the next beat writes it.
+                self.placed[id] = record
+                onEvent("torrent-finish-record-failed id=\(id) \(error)")
+            }
         } catch {
             fail(id, error)
         }

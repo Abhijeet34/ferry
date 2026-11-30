@@ -619,10 +619,28 @@ final class BackgroundRunner {
                         self.appState = application.isProtectedDataAvailable ? "background" : "locked"
                     }
                     self.note(event)
-                    if event == "enter-background" { self.lendScheduled() }
+                    if event == "enter-background" {
+                        self.lendScheduled()
+                        self.saveTorrents()
+                    }
                     self.updateSuspension()
                 }
             }
+        }
+    }
+
+    /// Saves each running torrent's resume data on leaving the screen, under a short background
+    /// task, since iOS may end Ferry from there without another word (PLAN.md Phase 4).
+    private func saveTorrents() {
+        guard let torrents else { return }
+        let application = UIApplication.shared
+        var task = UIBackgroundTaskIdentifier.invalid
+        task = application.beginBackgroundTask(withName: "Save torrents") {
+            application.endBackgroundTask(task)
+        }
+        Task {
+            await torrents.saveAll()
+            application.endBackgroundTask(task)
         }
     }
 
