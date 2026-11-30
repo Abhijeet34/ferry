@@ -356,7 +356,8 @@ public final class SegmentedDownload: NSObject, URLSessionDataDelegate, @uncheck
                     pending.append(segment)
                     let parts = wait.components
                     DispatchQueue.global().asyncAfter(deadline: .now() + Double(parts.seconds) + Double(parts.attoseconds) / 1e18) { [weak self] in
-                        self?.delegateQueue.addOperation { self?.fillSlots() }
+                        guard let queue = self?.delegateQueue else { return }
+                        queue.addOperation { [weak self] in self?.fillSlots() }
                     }
                     return
                 }

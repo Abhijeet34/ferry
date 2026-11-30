@@ -415,7 +415,7 @@ struct FinishedHistory: View {
                         DownloadRow(record: record, model: model)
                             // onScrollVisibilityChange does not fire for List rows, and onAppear also fires
                             // for rows scrolled under the month bar, so a row counts once its bottom clears it.
-                            .onGeometryChange(for: Bool.self) { $0.frame(in: .global).maxY > barBottom } action: { shown in
+                            .onGeometryChange(for: Bool.self) { [barBottom] in $0.frame(in: .global).maxY > barBottom } action: { shown in
                                 rowShown(record, shown)
                             }
                             .onAppear {

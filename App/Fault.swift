@@ -12,6 +12,18 @@ extension DownloadRecord {
 }
 
 struct Fault {
+    /// "iPhone" or "iPad", read where UIDevice, which is main-actor only, cannot be: a fault is
+    /// worded off the main actor too. A simulator reports the Mac's machine, so its model is read.
+    static let deviceModel: String = {
+        if let simulated = ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] {
+            return simulated.hasPrefix("iPad") ? "iPad" : "iPhone"
+        }
+        var info = utsname()
+        uname(&info)
+        let machine: String = withUnsafeBytes(of: info.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+        return machine.hasPrefix("iPad") ? "iPad" : "iPhone"
+    }()
+
     let headline: String
     let short: String
     let detail: String
@@ -50,7 +62,7 @@ struct Fault {
             let needed = raw.firstMatch(of: /notEnoughSpace\(needed: (\d+)\)/).flatMap { Int64($0.1) }
             let amount = needed.map(Format.bytes) ?? "some space"
             self.init("Not enough space", "Needs \(amount) more space",
-                      "Free up \(amount) on this \(UIDevice.current.localizedModel), then retry. Nothing was downloaded.", false)
+                      "Free up \(amount) on this \(Self.deviceModel), then retry. Nothing was downloaded.", false)
         case nil where raw.contains("io(errno: 28)"):
             self.init("Not enough space", "Not enough space", "Free up space, then retry; what arrived so far is kept.", false)
         case nil where raw.contains("validatorChanged"):

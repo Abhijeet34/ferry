@@ -416,7 +416,7 @@ struct AddSheet: View {
                         if several {
                             Text("Download \(links.count)")
                         } else if let cost = downloadCost {
-                            Text("\(verb)  ") + Text(cost).fontWeight(.medium).foregroundStyle(Palette.onKey.opacity(0.62))
+                            Text("\(verb)  \(Text(cost).fontWeight(.medium).foregroundStyle(Palette.onKey.opacity(0.62)))")
                         } else {
                             Text(verb)
                         }

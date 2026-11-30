@@ -56,7 +56,7 @@ public final class TorrentSession: @unchecked Sendable {
     /// A magnet link for a .torrent file, as a seeder hands one out.
     public static func magnet(forTorrent path: String) throws -> String {
         var out = [CChar](repeating: 0, count: 8192)
-        try out.withUnsafeMutableBufferPointer { buffer in
+        _ = try out.withUnsafeMutableBufferPointer { buffer in
             try check { ferry_make_magnet(path, buffer.baseAddress, buffer.count, $0, $1) }
         }
         return text(out)
@@ -67,7 +67,7 @@ public final class TorrentSession: @unchecked Sendable {
     public static func parse(magnet uri: String) throws -> MagnetLink {
         var name = [CChar](repeating: 0, count: 512)
         var hash = [CChar](repeating: 0, count: 65)
-        try name.withUnsafeMutableBufferPointer { n in
+        _ = try name.withUnsafeMutableBufferPointer { n in
             try hash.withUnsafeMutableBufferPointer { h in
                 try check { ferry_parse_magnet(uri, n.baseAddress, n.count, h.baseAddress, h.count, $0, $1) }
             }
