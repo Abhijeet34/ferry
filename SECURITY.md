@@ -6,8 +6,8 @@ Everything promised below is something one maintainer can keep.
 ## Reporting a vulnerability
 
 Do not report a vulnerability anywhere public.
-This repository is private, and GitHub offers private vulnerability reporting only on public repositories.
-An issue here is visible only to accounts with access to the repository, so open one titled `security: <what you found>` and it stays private.
+Report it privately through GitHub: open this repository's **Security** tab and choose **Report a vulnerability**, or go straight to <https://github.com/Abhijeet34/ferry/security/advisories/new>.
+That opens a draft advisory only the maintainer can see, and the two of you discuss it there in private until a fix ships.
 
 A useful report names the version or commit you tested, your operating system and runtime, the steps that reproduce the problem, and what an attacker ends up with.
 A proof of concept helps, and it is never required.
