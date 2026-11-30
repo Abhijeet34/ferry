@@ -196,7 +196,9 @@ public actor DownloadEngine {
         guard let update else { return }
         var failure: Error?
         for id in ids {
-            do { try store.update(id) { update(&$0) } } catch { failure = failure ?? error }
+            // A run past its last byte cannot be cancelled and may finish while this waits;
+            // a Pause then turned the saved file back into a download that fetched it again.
+            do { try store.update(id) { if $0.state != .completed { update(&$0) } } } catch { failure = failure ?? error }
         }
         if let failure { throw failure }
     }

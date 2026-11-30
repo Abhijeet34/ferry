@@ -146,6 +146,22 @@ struct EngineTests {
         #expect(records.first { $0.id == ids[3] }?.state == .completed)
     }
 
+    /// A Pause that lands while a download is being saved waits for the save, and must not then
+    /// turn the finished file back into a paused download that fetches it all again.
+    @Test func haltingAFinishedDownloadLeavesItFinished() async throws {
+        let dir = try Fixtures.tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let served = try await serve(size: Self.mib, in: dir)
+        defer { served.server.stop() }
+        let store = try Store.inMemory()
+        let id = try #require(try store.add(url: served.url.absoluteString).id)
+        let engine = try engine(store, in: dir)
+        await engine.start()
+        await engine.idle()
+        try await engine.halt([id]) { $0.state = .paused }
+        #expect(try store.download(id)?.state == .completed)
+    }
+
     /// Runs the queue and returns its average rate in bytes a second.
     private func rate(of engine: DownloadEngine, bytes: Int) async -> Double {
         let clock = ContinuousClock()
