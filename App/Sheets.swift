@@ -684,6 +684,7 @@ struct SettingsSheet: View {
     @AppStorage(Seeding.goalKey) private var seedGoal = Seeding.Goal.off
     @AppStorage(Seeding.cellularKey) private var seedOnCellular = false
     @AppStorage(ExtraTrackers.key) private var extraTrackers = false
+    @AppStorage(KeepAlive.key) private var keepAlive = false
     @State private var localNetworkRefused: Bool?
     @Environment(\.openURL) private var openSettingsURL
     @AppStorage(QueueRules.lowPowerKey) private var pauseInLowPower = false
@@ -744,6 +745,9 @@ struct SettingsSheet: View {
                         .onChange(of: extraTrackers) { Task { await ExtraTrackers.refresh() } }
                         .font(.legible(.subheadline))
                         .tint(Palette.ok)
+                    Toggle("Keep going when iOS would stop", isOn: $keepAlive)
+                        .font(.legible(.subheadline))
+                        .tint(Palette.ok)
                     if localNetworkRefused == true {
                         // Refused, torrents still download over the internet; only nearby peers
                         // and opening a port on the router are lost.
@@ -758,7 +762,7 @@ struct SettingsSheet: View {
                 } header: {
                     Text("Torrents").sectionHeading()
                 } footer: {
-                    Text("A finished torrent is shared from where it was saved while Ferry is open, so others can download it too. Extra trackers adds a public list of trackers, fetched once a day from github.com/ngosang/trackerslist, to help find people sharing a torrent.")
+                    Text("A finished torrent is shared from where it was saved, so others can download it too. iOS stops torrents soon after you leave Ferry; Keep going plays silence so they carry on, which uses more battery. Extra trackers adds a public list of trackers, fetched once a day from github.com/ngosang/trackerslist, to help find people sharing a torrent.")
                 }
                 .card()
                 Section {

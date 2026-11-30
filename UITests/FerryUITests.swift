@@ -435,7 +435,8 @@ final class FerryUITests: XCTestCase {
     private func flip(_ name: String) {
         openSettings()
         let toggle = app.switches[name].firstMatch
-        XCTAssertTrue(toggle.waitForExistence(timeout: 5), "no \(name) switch")
+        // Lower switches sit below the fold, where the form has not built them yet.
+        XCTAssertTrue(reveal(toggle), "no \(name) switch")
         // The switch itself, not the row's middle, which only reads the label.
         toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
         app.buttons["Done"].firstMatch.tap()
@@ -922,6 +923,33 @@ final class FerryUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS ' peer'")).firstMatch.exists,
                        "the torrent reached peers over cellular")
         shot("queue-torrent-waiting-wifi")
+    }
+
+    /// Keep going when iOS would stop: a torrent carries on while Ferry is in the background,
+    /// where iOS would otherwise suspend Ferry and close its peers' sockets (decision 0002). The
+    /// speed limit keeps the 24 MiB torrent running through the 30 s away. The simulator never
+    /// suspends Ferry, but the store is suspended in the background without the keep-alive and
+    /// refuses the torrent's writes, so the row stands still: 0.5 MB in 30 s with the switch off
+    /// (2026-11-30). On a phone iOS suspends the process as well.
+    func testATorrentKeepsGoingInTheBackgroundWithKeepGoingOn() throws {
+        let magnet = try XCTUnwrap(ProcessInfo.processInfo.environment["FERRY_MAGNET"], "uitest.sh started no seeder")
+        app.launchArguments = ["-ferryReset", "YES", "-saveFolderAsked", "YES", "-speedLimit", "512000"]
+        app.launch()
+        flip("Keep going when iOS would stop")
+        typeLink(magnet)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Magnet link'")).firstMatch.waitForExistence(timeout: 5))
+        app.buttons["Download"].firstMatch.tap()
+        let row = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'of 25.2 MB'")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 30), "the torrent never started")
+        let before = megabytes(row.label)
+        XCUIDevice.shared.press(.home)
+        sleep(30)
+        app.activate()
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        let after = megabytes(row.label)
+        shot("queue-torrent-kept-going")
+        // 30 s at 0.5 MB/s is 15 MB; suspended, it moves only in the seconds before iOS stops it.
+        XCTAssertGreaterThan(after - before, 9, "the torrent did not keep going in the background (\(before) MB to \(after) MB)")
     }
 
     func testAMagnetLinkDownloadsFromPeersAndFinishes() throws {
