@@ -683,6 +683,7 @@ struct SettingsSheet: View {
     @AppStorage(QueueRules.cellularKey) private var useCellular = true
     @AppStorage(Seeding.goalKey) private var seedGoal = Seeding.Goal.off
     @AppStorage(Seeding.cellularKey) private var seedOnCellular = false
+    @AppStorage(ExtraTrackers.key) private var extraTrackers = false
     @AppStorage(QueueRules.lowPowerKey) private var pauseInLowPower = false
 
     var body: some View {
@@ -737,10 +738,14 @@ struct SettingsSheet: View {
                             .font(.legible(.subheadline))
                             .tint(Palette.ok)
                     }
+                    Toggle("Extra trackers", isOn: $extraTrackers)
+                        .onChange(of: extraTrackers) { Task { await ExtraTrackers.refresh() } }
+                        .font(.legible(.subheadline))
+                        .tint(Palette.ok)
                 } header: {
                     Text("Torrents").sectionHeading()
                 } footer: {
-                    Text("A finished torrent is shared from where it was saved while Ferry is open, so others can download it too.")
+                    Text("A finished torrent is shared from where it was saved while Ferry is open, so others can download it too. Extra trackers adds a public list of trackers, fetched once a day from github.com/ngosang/trackerslist, to help find people sharing a torrent.")
                 }
                 .card()
                 Section {

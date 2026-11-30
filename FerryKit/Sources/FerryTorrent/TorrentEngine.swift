@@ -23,6 +23,7 @@ public actor TorrentEngine {
     private let speedLimit: @Sendable () -> Int64?
     private let seedGoal: @Sendable () -> Double?
     private let seedingAllowed: @Sendable () -> Bool
+    private let extraTrackers: @Sendable () -> [String]
     /// Finished torrents being shared, apart from the slots, which count downloads only.
     private var seeders: [Int64: Int32] = [:]
     /// The owner's folders a shared torrent is read from, held open while it is shared.
@@ -50,6 +51,7 @@ public actor TorrentEngine {
                 speedLimit: @escaping @Sendable () -> Int64? = { nil },
                 seedGoal: @escaping @Sendable () -> Double? = { nil },
                 seedingAllowed: @escaping @Sendable () -> Bool = { true },
+                extraTrackers: @escaping @Sendable () -> [String] = { [] },
                 onEvent: @escaping @Sendable (String) -> Void = { _ in }) throws {
         self.store = store
         self.directory = directory
@@ -59,6 +61,7 @@ public actor TorrentEngine {
         self.speedLimit = speedLimit
         self.seedGoal = seedGoal
         self.seedingAllowed = seedingAllowed
+        self.extraTrackers = extraTrackers
         self.onEvent = onEvent
         session = try TorrentSession(listen: listen, discovery: discovery)
     }
@@ -110,6 +113,12 @@ public actor TorrentEngine {
         let file = choiceFile(for: downloadID)
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try JSONEncoder().encode(wanted).write(to: file, options: .atomic)
+    }
+
+    /// A running or shared torrent's trackers and how each last answered; nil otherwise.
+    public func trackers(_ downloadID: Int64) -> [TrackerInfo]? {
+        guard let handle = handles[downloadID] ?? seeders[downloadID] else { return nil }
+        return try? session.trackers(handle)
     }
 
     /// A running torrent's files and how much of each arrived; nil until its file list is known
@@ -241,7 +250,10 @@ public actor TorrentEngine {
             folder = url
         }
         do {
-            seeders[id] = try session.addResume(resume.path, savePath: folder.path)
+            let handle = try session.addResume(resume.path, savePath: folder.path)
+            seeders[id] = handle
+            let extra = extraTrackers()
+            if !extra.isEmpty { try? session.addTrackers(handle, extra, tier: TrackerList.tier) }  // best effort, as for a download
         } catch {
             stopSharing(id, because: "\(error)")
         }
@@ -324,6 +336,15 @@ public actor TorrentEngine {
             }
             handles[id] = added
             started.append(id)
+            let extra = extraTrackers()
+            if !extra.isEmpty {
+                do {
+                    try session.addTrackers(added, extra, tier: TrackerList.tier)
+                } catch {
+                    // The torrent's own trackers, DHT and peer exchange still find peers.
+                    onEvent("torrent-extra-trackers-failed id=\(id) \(error)")
+                }
+            }
             // Before a byte arrives when the file list came with it, so a skipped file is never begun.
             applyChoice(id, added)
             do {

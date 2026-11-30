@@ -12,7 +12,7 @@ let signposter = OSSignposter(subsystem: "com.halderworks.ferry", category: "per
 @MainActor
 @Observable
 final class AppModel {
-    static let appGroup = "group.com.halderworks.ferry"
+    nonisolated static let appGroup = "group.com.halderworks.ferry"
     static let shared = AppModel()
     static let pageSize = 100
 
@@ -365,6 +365,11 @@ final class AppModel {
         return files.enumerated().map { index, file in
             TorrentFile(path: file.path, size: file.size, done: 0, wanted: wanted.map { index < $0.count ? $0[index] : true } ?? true)
         }
+    }
+
+    /// A running or shared torrent's trackers; nil when it is neither.
+    func trackers(_ id: Int64) async -> [TrackerInfo]? {
+        await runner?.torrents?.trackers(id)
     }
 
     /// Stops sharing a finished torrent now; it is not shared again.

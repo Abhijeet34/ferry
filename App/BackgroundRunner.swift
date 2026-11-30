@@ -114,7 +114,8 @@ final class BackgroundRunner {
                                          },
                                          speedLimit: { SpeedLimit.shares.withLock { $0.torrent } },
                                          seedGoal: { Seeding.goal.ratio },
-                                         seedingAllowed: { Seeding.allowedNow }) { event in
+                                         seedingAllowed: { Seeding.allowedNow },
+                                         extraTrackers: { ExtraTrackers.current.withLock { $0 } }) { event in
                 logRelay.note(event)
             }
         } catch {
@@ -124,6 +125,9 @@ final class BackgroundRunner {
         logRelay.runner = self
         observeAppState()
         observeNetwork()
+        // The kept list at once, so the first torrents get it; a day-old one is fetched after.
+        ExtraTrackers.load()
+        Task { await ExtraTrackers.refresh() }
         Task { await sample() }
     }
 
@@ -622,6 +626,7 @@ final class BackgroundRunner {
                         self.appState = application.isProtectedDataAvailable ? "background" : "locked"
                     }
                     self.note(event)
+                    if event == "enter-foreground" { Task { await ExtraTrackers.refresh() } }
                     if event == "enter-background" {
                         self.lendScheduled()
                         self.saveTorrents()
@@ -781,6 +786,42 @@ enum Seeding {
     static let onCellular = Mutex(false)
     /// Cellular data is for the owner's own downloads unless they allow sharing on it too.
     static var allowedNow: Bool { !onCellular.withLock { $0 } || UserDefaults.standard.bool(forKey: cellularKey) }
+}
+
+/// The owner's Extra trackers: a public list fetched at most daily, kept in the app group, and
+/// added to each torrent below its own trackers (PLAN.md Phase 4).
+enum ExtraTrackers {
+    static let key = "extraTrackers"
+    /// ngosang/trackerslist's best: the most used public list, about 20 trackers checked daily.
+    /// `-ferryTrackerSource <url>` points the UI tests at the local server instead.
+    static var source: URL {
+        UserDefaults.standard.string(forKey: "ferryTrackerSource").flatMap(URL.init(string:))
+            ?? URL(string: "https://raw.githubusercontent.com/ngosang/trackerslist/master/trackers_best.txt")!
+    }
+    static var enabled: Bool { UserDefaults.standard.bool(forKey: key) }
+    static let file: URL? = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: AppModel.appGroup)?
+        .appending(path: "Library/Caches/extra-trackers.txt")
+    /// What the torrent engine adds, read from its actor; empty while the switch is off.
+    static let current = Mutex<[String]>([])
+
+    static func load() {
+        let list = enabled ? file.map(TrackerList.cached) ?? [] : []
+        current.withLock { $0 = list }
+    }
+
+    /// Fetches the list when it is a day old; a failure keeps the one in use and is logged.
+    static func refresh() async {
+        load()
+        guard enabled, let file else { return }
+        do {
+            let list = try await TrackerList.refresh(from: source, into: file) { url in
+                try await URLSession.shared.data(from: url).0
+            }
+            current.withLock { $0 = list }
+        } catch {
+            EventLog.shared.append("extra-trackers-failed \(error)")
+        }
+    }
 }
 
 /// The owner's "Downloads at once", read by the engine each time a slot frees.

@@ -253,6 +253,31 @@ struct TorrentEngineTests {
         #expect(try store.download(id)?.seedGoal == nil)
     }
 
+    /// The extra list joins below the torrent's own trackers, and one that never answers says so
+    /// while the torrent still downloads from its peer.
+    @Test func anExtraTrackerThatNeverAnswersShowsAsNotAnswering() async throws {
+        let seed = try await seed(upload: 512 << 10)
+        defer { try? FileManager.default.removeItem(at: seed.root) }  // best effort: a temporary fixture
+        let store = try Store.inMemory()
+        let id = try #require(try store.add(url: seed.magnet).id)
+        let dead = "http://127.0.0.1:9/announce"
+        let downloads = seed.root.appending(path: "Downloads")
+        try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
+        let engine = try TorrentEngine(store: store, directory: downloads, partials: seed.root.appending(path: "Partial"),
+                                       listen: "127.0.0.1:0", discovery: false, extraTrackers: { [dead] })
+        await engine.start()
+        var tracker: TrackerInfo?
+        for _ in 0..<100 {
+            tracker = await engine.trackers(id)?.first { $0.url == dead }
+            if tracker?.state == .notAnswering { break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        #expect(tracker?.tier == TrackerList.tier)
+        #expect(tracker?.state == .notAnswering, "\(String(describing: tracker))")
+        #expect(tracker?.message.isEmpty == false, "a dead tracker gave no reason")
+        try await waitUntil(seconds: 60) { (try? store.download(id))?.state == .completed }
+    }
+
     /// Web downloads take slots first: a torrent starts only in a free one and gives it back,
     /// waiting in the queue again, when a web download needs it.
     @Test func aTorrentStartsOnlyInAFreeSlotAndGivesItBack() async throws {

@@ -37,6 +37,15 @@ typedef struct {
     char info_hash[65];     // v1 SHA-1 in hex, or the v2 SHA-256 when there is no v1
 } ferry_status;
 
+typedef struct {
+    char url[512];
+    int32_t tier;           // lower tiers are asked first
+    int32_t state;          // 0 not asked yet, 1 answered, 2 not answering, 3 asking now
+    int32_t fails;          // failures in a row
+    int64_t next_announce;  // seconds until it is asked again; -1 when unknown
+    char message[256];      // its last error, or the message it sent; empty when none
+} ferry_tracker;
+
 // listen is a libtorrent listen_interfaces string, e.g. "127.0.0.1:0".
 // discovery != 0 enables DHT, LSD, UPnP and NAT-PMP; 0 disables all four.
 ferry_session *ferry_session_create(const char *listen, int discovery, char *err, size_t errlen);
@@ -77,6 +86,11 @@ int ferry_files(ferry_session *s, int id, ferry_file *out, int max, char *err, s
 
 // One priority a file, in the torrent's order: 0 skips a file, 4 is libtorrent's default.
 int ferry_set_file_priorities(ferry_session *s, int id, const uint8_t *priorities, int count, char *err, size_t errlen);
+
+// Adds trackers, one URL a line, in one tier below the torrent's own. Returns 0 or -1.
+int ferry_add_trackers(ferry_session *s, int id, const char *urls, int tier, char *err, size_t errlen);
+// A torrent's trackers with each one's last result; like ferry_files, returns how many there are.
+int ferry_trackers(ferry_session *s, int id, ferry_tracker *out, int max, char *err, size_t errlen);
 
 int ferry_connect_peer(ferry_session *s, int id, const char *ip, int port, char *err, size_t errlen);
 int ferry_pause(ferry_session *s, int id);

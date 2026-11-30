@@ -40,6 +40,19 @@ public struct TorrentFile: Sendable, Equatable {
     }
 }
 
+/// One tracker of a torrent and how it last answered.
+public struct TrackerInfo: Sendable, Equatable {
+    public enum State: Sendable, Equatable { case notAskedYet, answered, notAnswering, asking }
+    public let url: String
+    public let tier: Int
+    public let state: State
+    public let fails: Int
+    /// Seconds until it is asked again, when known.
+    public let nextAnnounce: Int?
+    /// Its last error, or the message it sent.
+    public let message: String
+}
+
 /// What a magnet link names, checked without a session.
 public struct MagnetLink: Sendable, Equatable {
     public let name: String
@@ -149,6 +162,40 @@ public final class TorrentSession: @unchecked Sendable {
             return buffer.prefix(count).map { file in
                 TorrentFile(path: withUnsafeBytes(of: file.path) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) },
                             size: file.size, done: file.done, wanted: file.priority != 0)
+            }
+        }
+    }
+
+    /// Adds trackers in one tier, below the torrent's own.
+    public func addTrackers(_ id: Int32, _ urls: [String], tier: Int) throws {
+        let lines = urls.joined(separator: "\n")
+        try Self.check { ferry_add_trackers(raw, id, lines, Int32(tier), $0, $1) }
+    }
+
+    /// A torrent's trackers with each one's last result.
+    public func trackers(_ id: Int32) throws -> [TrackerInfo] {
+        var room = 32
+        while true {
+            var buffer = [ferry_tracker](repeating: ferry_tracker(), count: room)
+            let count = Int(try buffer.withUnsafeMutableBufferPointer { out in
+                try Self.check { ferry_trackers(raw, id, out.baseAddress!, Int32(room), $0, $1) }
+            })
+            guard count <= room else {
+                room = count
+                continue
+            }
+            return buffer.prefix(count).map { t in
+                func string<T>(_ field: T) -> String {
+                    withUnsafeBytes(of: field) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+                }
+                let state: TrackerInfo.State = switch t.state {
+                case 1: .answered
+                case 2: .notAnswering
+                case 3: .asking
+                default: .notAskedYet
+                }
+                return TrackerInfo(url: string(t.url), tier: Int(t.tier), state: state, fails: Int(t.fails),
+                                   nextAnnounce: t.next_announce >= 0 ? Int(t.next_announce) : nil, message: string(t.message))
             }
         }
     }

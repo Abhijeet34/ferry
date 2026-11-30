@@ -936,6 +936,26 @@ final class FerryUITests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 15), "the queue counted a skipped file")
     }
 
+    /// With Extra trackers on, a torrent's detail counts its trackers and the list names one that
+    /// never answers as not answering.
+    func testATrackerThatNeverAnswersShowsAsNotAnswering() {
+        app.launchArguments = ["-ferryReset", "YES", "-saveFolderAsked", "YES", "-extraTrackers", "YES",
+                               "-ferryTrackerSource", "\(server)/trackers.txt"]
+        app.launch()
+        typeLink("\(server)/pack/Seeded-Pack")
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Files'")).firstMatch.waitForExistence(timeout: 10))
+        app.buttons["Download"].firstMatch.tap()
+        let row = app.staticTexts["Seeded-Pack"]
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        let trackers = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Trackers'")).firstMatch
+        XCTAssertTrue(reveal(trackers), "the detail does not count the torrent's trackers")
+        trackers.tap()
+        let dead = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Not answering'")).firstMatch
+        XCTAssertTrue(dead.waitForExistence(timeout: 30), "the dead tracker is not named as not answering")
+        shot("trackers")
+    }
+
     func testALinkToATorrentFileOpensAsTheTorrent() {
         app.launchArguments = ["-ferryReset", "YES", "-saveFolderAsked", "YES"]
         app.launch()

@@ -2,6 +2,7 @@
 
 #include <libtorrent/add_torrent_params.hpp>
 #include <libtorrent/alert_types.hpp>
+#include <libtorrent/announce_entry.hpp>
 #include <libtorrent/create_torrent.hpp>
 #include <libtorrent/magnet_uri.hpp>
 #include <libtorrent/peer_class.hpp>
@@ -13,6 +14,7 @@
 #include <libtorrent/torrent_info.hpp>
 #include <libtorrent/torrent_status.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -326,6 +328,75 @@ int ferry_set_file_priorities(ferry_session *s, int id, const uint8_t *prioritie
         for (int i = 0; i < count; ++i) wanted.emplace_back(priorities[i]);
         h.prioritize_files(wanted);
         return 0;
+    } catch (std::exception const &e) {
+        set_err(err, errlen, e.what());
+        return -1;
+    }
+}
+
+int ferry_add_trackers(ferry_session *s, int id, const char *urls, int tier, char *err, size_t errlen) {
+    try {
+        lt::torrent_handle h = handle_for(s, id);
+        if (!h.is_valid()) {
+            set_err(err, errlen, "unknown torrent id");
+            return -1;
+        }
+        std::istringstream lines{std::string(urls)};
+        std::string url;
+        while (std::getline(lines, url)) {
+            if (url.empty()) continue;
+            lt::announce_entry entry(url);
+            entry.tier = static_cast<std::uint8_t>(tier);
+            h.add_tracker(entry);
+        }
+        return 0;
+    } catch (std::exception const &e) {
+        set_err(err, errlen, e.what());
+        return -1;
+    }
+}
+
+int ferry_trackers(ferry_session *s, int id, ferry_tracker *out, int max, char *err, size_t errlen) {
+    try {
+        lt::torrent_handle h = handle_for(s, id);
+        if (!h.is_valid()) {
+            set_err(err, errlen, "unknown torrent id");
+            return -1;
+        }
+        std::vector<lt::announce_entry> const trackers = h.trackers();
+        auto const now = lt::clock_type::now();
+        int const count = static_cast<int>(trackers.size());
+        for (int i = 0; i < count && i < max; ++i) {
+            lt::announce_entry const &t = trackers[static_cast<size_t>(i)];
+            ferry_tracker &o = out[i];
+            o = ferry_tracker{};
+            set_err(o.url, sizeof(o.url), t.url.c_str());
+            o.tier = t.tier;
+            o.next_announce = -1;
+            bool answered = false, failing = false, asking = false;
+            std::string message;
+            // A tracker answers per local address and per protocol version; any answer counts.
+            for (lt::announce_endpoint const &endpoint : t.endpoints) {
+                for (lt::announce_infohash const &ih : endpoint.info_hashes) {
+                    asking = asking || ih.updating;
+                    if (ih.fails > 0) {
+                        failing = true;
+                        o.fails = std::max<int32_t>(o.fails, ih.fails);
+                        if (ih.last_error) message = ih.last_error.message();
+                    } else if (ih.start_sent) {
+                        answered = true;
+                        if (!ih.message.empty()) message = ih.message;
+                    }
+                    if (ih.next_announce > now) {
+                        auto const left = std::chrono::duration_cast<std::chrono::seconds>(ih.next_announce - now).count();
+                        if (o.next_announce < 0 || left < o.next_announce) o.next_announce = left;
+                    }
+                }
+            }
+            o.state = answered ? 1 : failing ? 2 : asking ? 3 : 0;
+            set_err(o.message, sizeof(o.message), message.c_str());
+        }
+        return count;
     } catch (std::exception const &e) {
         set_err(err, errlen, e.what());
         return -1;

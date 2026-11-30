@@ -14,6 +14,7 @@ struct DetailView: View {
     /// A torrent's files once its list is known, for the Files row and its chooser.
     @State private var torrentFiles: [TorrentFile]?
     @State private var choosingFiles = false
+    @State private var trackers: [TrackerInfo]?
     @AppStorage("removeChoice") private var removeChoice = RemoveChoice.ask
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var size
@@ -44,6 +45,7 @@ struct DetailView: View {
         .task(id: model.download(id)?.receivedBytes) {
             guard model.download(id)?.kind == .torrent else { return }
             torrentFiles = await model.torrentFiles(id)
+            trackers = await model.trackers(id)
         }
         .sheet(isPresented: $choosingFiles) {
             if let files = torrentFiles {
@@ -269,9 +271,23 @@ struct DetailView: View {
             LabeledContent("Sharing", value: until ?? "until you stop it")
             LabeledContent("Sent to others", value: Format.bytes(record.uploadedBytes))
             if record.peers > 0 { LabeledContent("Peers", value: "\(record.peers)") }
+            trackersRow
             Button("Stop sharing", role: .destructive) { model.stopSharing(id) }
         } else if record.uploadedBytes > 0 {
             LabeledContent("Sent to others", value: Format.bytes(record.uploadedBytes))
+        }
+    }
+
+    /// How many trackers answer, opening the list of them; absent with none, as for a bare magnet.
+    @ViewBuilder
+    private var trackersRow: some View {
+        if let trackers, !trackers.isEmpty {
+            NavigationLink {
+                TrackersView(id: id, model: model)
+            } label: {
+                LabeledContent("Trackers", value: "\(trackers.filter { $0.state == .answered }.count) of \(trackers.count) answering")
+                    .monospacedDigit()
+            }
         }
     }
 
@@ -280,6 +296,7 @@ struct DetailView: View {
     private func torrentFacts(_ record: DownloadRecord) -> some View {
         if record.state == .active { LabeledContent("Peers", value: "\(record.peers)") }
         if record.uploadedBytes > 0 { LabeledContent("Sent to others", value: Format.bytes(record.uploadedBytes)) }
+        trackersRow
         if let files = torrentFiles, files.count > 1 {
             Button {
                 choosingFiles = true
