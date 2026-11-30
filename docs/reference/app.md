@@ -45,4 +45,4 @@ File: `Library/Application Support/ferry.sqlite` in the app group, WAL mode, mig
 | Path, inside the downloads directory | What it is |
 |---|---|
 | `.partial/<id>` | A download in progress, named by its `download.id`; hidden from Files.app by the leading dot |
-| `<fileName>` | A finished download under its sanitized name; a clash becomes `<name> 2.<ext>`, `<name> 3.<ext>` |
+| `<fileName>` | A finished download under its sanitized name; a clash becomes `<name> 2.<ext>`, `<name> 3.<ext>`, the name shortened to stay within 255 bytes |

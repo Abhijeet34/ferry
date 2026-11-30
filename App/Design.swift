@@ -302,7 +302,7 @@ struct Figure: View {
     }
 }
 
-/// A fault without a box: a red headline with its glyph, plain words, and the way out as a link.
+/// A fault without a box: a red headline with its glyph, plain words, and the way out as a key.
 struct FaultText: View {
     var headline: String
     var detail: String
