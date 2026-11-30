@@ -323,13 +323,18 @@ final class AppModel {
     // MARK: - Actions
 
     /// `wanted` is a torrent's chosen files in its order, nil for every file.
+    /// `mediaFormat` makes it a media link: the page's video in that yt-dlp format (Phase 4b).
     func add(_ text: String, sha256: String?, fileName: String? = nil, startAfter: Date? = nil, waitsForRoom: Bool = false,
-             wanted: [Bool]? = nil, share: Seeding.Goal? = nil) throws {
+             wanted: [Bool]? = nil, share: Seeding.Goal? = nil, mediaFormat: String? = nil) throws {
         guard let store else { return }
         let checksum = sha256?.trimmingCharacters(in: .whitespacesAndNewlines)
         let record = try store.add(url: text, sha256: (checksum?.isEmpty ?? true) ? nil : checksum, fileName: fileName,
-                                   startAfter: startAfter, waitsForRoom: waitsForRoom)
+                                   startAfter: startAfter, waitsForRoom: waitsForRoom, media: mediaFormat != nil)
         recordInfoHash(record)
+        // Kept before the queue starts; a run that starts first fetches the first format offered.
+        if let mediaFormat, let id = record.id, let engine = runner?.engine {
+            try engine.chooseMedia(id, format: mediaFormat)
+        }
         if let share, record.kind == .torrent, let id = record.id {
             try store.update(id) { $0.seedGoal = share.ratio ?? DownloadRecord.notShared }
         }
@@ -584,8 +589,7 @@ final class AppModel {
             guard let id = record.id else { continue }
             do {
                 try store.remove(id: id)
-                // Best effort: a partial file left behind is only wasted space, not a wrong result.
-                try? FileManager.default.removeItem(at: runner.engine.partialFile(for: id))
+                runner.engine.discardPartial(id)
                 runner.torrents?.discard(id)
                 // The kept .torrent goes with the last download of it; until then, another
                 // download of the same torrent still needs its file list.

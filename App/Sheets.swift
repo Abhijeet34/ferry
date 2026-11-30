@@ -218,7 +218,13 @@ struct AddSheet: View {
         /// No connection to check the link with; it can still wait in the queue, as several
         /// links pasted at once always could.
         case offline
+        /// A web page, which yt-dlp is reading for a video (PLAN.md Phase 4b).
+        case readingPage
+        case media(MediaInfo)
     }
+
+    /// The format picked for a video page; the first offered until the owner picks another.
+    @State private var format: MediaInfo.Choice?
 
     @State private var showsChecksum = false
     @FocusState private var checksumFocused: Bool
@@ -347,6 +353,20 @@ struct AddSheet: View {
                         } else {
                             Text("To start a torrent later, turn on Keep going when iOS would stop in Settings.")
                         }
+                    }
+                    .card()
+                    if let existing { alreadyNote(existing) }
+                } else if case .media(let info) = probe {
+                    Section {
+                        Text(info.title ?? "Untitled video")
+                            .font(.legible(.body, weight: .semibold))
+                            .foregroundStyle(Palette.ink)
+                        if let host = URL(string: link)?.host() { LabeledContent("From", value: host) }
+                        if let duration = info.duration { LabeledContent("Length", value: Format.duration(duration)) }
+                        ChoiceRow(title: "Format", selection: Binding(get: { format ?? info.choices[0] }, set: { format = $0 }),
+                                  choices: info.choices, name: Self.formatName)
+                    } footer: {
+                        Text("Video and sound arrive apart and are joined on your \(UIDevice.current.localizedModel) when both are in.")
                     }
                     .card()
                     if let existing { alreadyNote(existing) }
@@ -492,6 +512,10 @@ struct AddSheet: View {
                     .foregroundStyle(Palette.slate)
             }
         case .refused(let why): Label(why, systemImage: "exclamationmark.triangle").foregroundStyle(Palette.fault)
+        case .readingPage: Label("Looking for a video on this page…", systemImage: "ellipsis").foregroundStyle(Palette.slate)
+        case .media:
+            Label("Video page · Ferry fetches the video and its sound itself", systemImage: "checkmark")
+                .foregroundStyle(Palette.ok)
         case .magnet:
             Label(fromTorrentFile != nil ? "Torrent file · the files come from other people sharing it"
                                          : "Magnet link · the files come from other people sharing it", systemImage: "checkmark")
@@ -502,6 +526,22 @@ struct AddSheet: View {
         }
     }
 
+    /// "1080p · 288 MB": the size when the site says it.
+    static func formatName(_ choice: MediaInfo.Choice) -> String {
+        choice.bytes.map { "\(choice.label) · \(Format.bytes($0))" } ?? choice.label
+    }
+
+    /// What a page Ferry cannot fetch a video from says, and what to do instead.
+    static func mediaFault(_ error: MediaProbeError) -> String {
+        switch error {
+        case .unsupported: "This link opens a web page, not a file."
+        case .live: "This is a live stream, which Ferry cannot save. Try again once it has ended."
+        case .playlist: "This link is a playlist. Open one video from it and copy that link."
+        case .noFormat: "This video comes only in formats iPhone cannot play without converting them."
+        case .failed(let reason): "Ferry could not read this page. \(reason)"
+        }
+    }
+
     /// "Download" starts it; any other Start puts it in the queue to wait (frame 50).
     private var verb: String { start == .now && probe != .offline ? "Download" : "Add to queue" }
 
@@ -509,11 +549,13 @@ struct AddSheet: View {
         if several { return true }
         if case .ready = probe { return true }
         if case .magnet = probe { return true }
+        if case .media = probe { return true }
         return probe == .offline
     }
 
     private var downloadCost: String? {
         if case .ready(let result) = probe, let length = result.length { return Format.bytes(length) }
+        if case .media(let info) = probe, let bytes = (format ?? info.choices[0]).bytes { return Format.bytes(bytes) }
         return nil
     }
 
@@ -602,7 +644,23 @@ struct AddSheet: View {
                     try await openTorrentFile(url, session: session)
                     return
                 }
-                probe = result.isWebPage ? .notAFile : .ready(result)
+                guard result.isWebPage else {
+                    probe = .ready(result)
+                    return
+                }
+                probe = .readingPage
+                do {
+                    let info = try await MediaProbe.probe(trimmed)
+                    guard !Task.isCancelled else { return }
+                    format = nil
+                    probe = .media(info)
+                } catch MediaProbeError.unsupported {
+                    guard !Task.isCancelled else { return }
+                    probe = .notAFile
+                } catch let error as MediaProbeError {
+                    guard !Task.isCancelled else { return }
+                    probe = .refused(Self.mediaFault(error))
+                }
             } catch let error as URLError where [.notConnectedToInternet, .dataNotAllowed, .internationalRoamingOff].contains(error.code) {
                 guard !Task.isCancelled else { return }
                 probe = .offline
@@ -663,6 +721,18 @@ struct AddSheet: View {
                 probe = .refused("Ferry could not add these links. Check that each starts with http or https.")
             } else {
                 probe = .refused("Ferry could not add \(refused.count) of \(links.count) links. The others are in the queue.")
+            }
+            return
+        }
+        if case .media(let info) = probe {
+            let choice = format ?? info.choices[0]
+            do {
+                // Named for the page's title; audio alone is an .m4a, the rest one .mp4.
+                let title = FileName.fromTitle((info.title?.isEmpty ?? true) ? "Video" : info.title!)
+                try model.add(link, sha256: nil, fileName: "\(title).\(choice.audioOnly ? "m4a" : "mp4")", mediaFormat: choice.id)
+                dismiss()
+            } catch {
+                probe = .refused("Ferry could not add this link. \(error.localizedDescription)")
             }
             return
         }
@@ -875,19 +945,7 @@ struct SettingsSheet: View {
 }
 
 struct AboutView: View {
-    /// GRDB's LICENSE, word for word from the pinned 7.12.0 checkout: MIT asks for the whole notice
-    /// in every copy. Copy it again when the pin moves.
-    private static let grdbLicence = """
-        Copyright (C) 2015-2025 Gwendal Roué
 
-        Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
-
-        The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
-
-        THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-        """
-
-    @State private var showsLicences = false
     private var version: String {
         let info = Bundle.main.infoDictionary
         return "Version \(info?["CFBundleShortVersionString"] as? String ?? "?") (\(info?["CFBundleVersion"] as? String ?? "?"))"
@@ -909,43 +967,93 @@ struct AboutView: View {
                 .listRowBackground(Color.clear)
             }
             Section {
-                // One short notice: it opens in place rather than on a page of its own. A plain
-                // button, because DisclosureGroup's chevron is a second control Voice Control
-                // cannot name (iOS 27.2, measured 2026-11-18).
-                Button {
-                    showsLicences.toggle()
+                NavigationLink {
+                    LicencesView()
                 } label: {
-                    HStack {
-                        Text("Open-source licences").font(.legible(.subheadline)).foregroundStyle(Palette.ink)
-                        Spacer()
-                        Image(systemName: "chevron.down")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(Palette.slate)
-                            .rotationEffect(.degrees(showsLicences ? 180 : 0))
-                            .accessibilityHidden(true)
-                    }
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityValue(showsLicences ? "Shown" : "Hidden")
-                if showsLicences {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("GRDB.swift").font(.legible(.subheadline, weight: .medium)).foregroundStyle(Palette.ink)
-                        Text(Self.grdbLicence)
-                            .font(.legible(.footnote))
-                            .foregroundStyle(Palette.slate)
-                    }
-                    .padding(.vertical, 4)
+                    Text("Open-source licences").font(.legible(.subheadline)).foregroundStyle(Palette.ink)
                 }
             }
             .card()
         }
         .factList()
-        .motion(Motion.state, value: showsLicences)
         .scrollContentBackground(.hidden)
         .background(Palette.ground)
         .navigationTitle("About")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// Every open-source part Ferry ships, each with its licence word for word from the version it
+/// pins, since most ask for the notice in every copy. The texts are App/Licences; replace one
+/// when its pin moves.
+struct LicencesView: View {
+    struct Part: Identifiable {
+        let name: String
+        let licence: String
+        let file: String
+        var id: String { file }
+    }
+
+    static let parts = [
+        Part(name: "GRDB.swift 7.12.0", licence: "MIT", file: "GRDB"),
+        Part(name: "libtorrent 2.0.15", licence: "BSD-3-Clause", file: "libtorrent"),
+        Part(name: "Boost 1.92.0", licence: "BSL-1.0", file: "Boost"),
+        Part(name: "OpenSSL 3.5.9", licence: "Apache-2.0", file: "OpenSSL"),
+        Part(name: "CPython 3.14.10", licence: "PSF-2.0", file: "CPython"),
+        Part(name: "yt-dlp 2026.11.23", licence: "Unlicense", file: "yt-dlp"),
+        Part(name: "yt-dlp-ejs 0.8.0", licence: "Unlicense, MIT and ISC", file: "yt-dlp-ejs"),
+        Part(name: "certifi 2026.10.23", licence: "MPL-2.0", file: "certifi"),
+        Part(name: "libffi 3.4.7", licence: "MIT", file: "libffi"),
+        Part(name: "bzip2 1.0.8", licence: "BSD-style (bzip2's own)", file: "bzip2"),
+        Part(name: "XZ Utils 5.6.4", licence: "0BSD", file: "XZ"),
+        Part(name: "mpdecimal 4.0.0", licence: "BSD-2-Clause", file: "mpdecimal"),
+        Part(name: "Zstandard 1.5.7", licence: "BSD-3-Clause", file: "Zstandard"),
+    ]
+
+    var body: some View {
+        Form {
+            Section {
+                ForEach(Self.parts) { part in
+                    NavigationLink {
+                        LicenceText(part: part)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(part.name).font(.legible(.subheadline, weight: .medium)).foregroundStyle(Palette.ink)
+                            Text(part.licence).font(.legible(.footnote)).foregroundStyle(Palette.slate)
+                        }
+                    }
+                }
+            }
+            .card()
+        }
+        .factList()
+        .scrollContentBackground(.hidden)
+        .background(Palette.ground)
+        .navigationTitle("Open-source licences")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+struct LicenceText: View {
+    let part: LicencesView.Part
+
+    private var text: String {
+        // Built into the app; missing only from a broken build, which says so.
+        Bundle.main.url(forResource: part.file, withExtension: "txt").flatMap { try? String(contentsOf: $0, encoding: .utf8) }
+            ?? "The licence text is missing from this build."
+    }
+
+    var body: some View {
+        ScrollView {
+            Text(text)
+                .font(.legible(.footnote))
+                .foregroundStyle(Palette.ink)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(20)
+        }
+        .background(Palette.ground)
+        .navigationTitle(part.name)
         .navigationBarTitleDisplayMode(.inline)
     }
 }

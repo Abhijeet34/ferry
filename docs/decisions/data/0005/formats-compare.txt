@@ -1,0 +1,25 @@
+ios_jsc: 61 formats, 40 over https, tallest https video 2160p
+    https:: 1
+    https:audio: 14
+    https:video: 24
+    https:video+audio: 1
+    m3u8_native:: 2
+    m3u8_native:video: 15
+    mhtml:: 4
+ios_none: 53 formats, 32 over https, tallest https video 2160p
+    https:audio: 10
+    https:video: 22
+    m3u8_native:: 2
+    m3u8_native:video: 15
+    mhtml:: 4
+mac_deno: 61 formats, 40 over https, tallest https video 2160p
+    https:: 1
+    https:audio: 14
+    https:video: 24
+    https:video+audio: 1
+    m3u8_native:: 2
+    m3u8_native:video: 15
+    mhtml:: 4
+ios_jsc vs ios_none: identical ids False; only ios_jsc: ['136', '18', '247', '256', '258', '328', '380', '773']; only ios_none: []
+ios_jsc vs mac_deno: identical ids True; only ios_jsc: []; only mac_deno: []
+ios_none vs mac_deno: identical ids False; only ios_none: []; only mac_deno: ['136', '18', '247', '256', '258', '328', '380', '773']

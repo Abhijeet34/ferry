@@ -3,7 +3,9 @@ import GRDB
 import SQLite3
 
 public struct DownloadRecord: Codable, Sendable, Equatable, Identifiable, FetchableRecord, MutablePersistableRecord {
-    public enum Kind: String, Codable, Sendable { case http, torrent }
+    /// `media` is a page link whose video yt-dlp finds (PLAN.md Phase 4b): the web engine fetches
+    /// its streams and joins them.
+    public enum Kind: String, Codable, Sendable { case http, torrent, media }
     public enum State: String, Codable, Sendable, CaseIterable { case queued, active, paused, completed, failed }
 
     public static let databaseTableName = "download"
@@ -291,15 +293,21 @@ public final class Store: Sendable {
     @discardableResult
     /// `fileName` is a name the owner chose; it passes the same sanitizing as a server's name.
     /// `startAfter` and `waitsForRoom` are the owner's Start choice; neither starts it early.
+    /// `media` marks a web page whose video is fetched instead of the page itself; it passes the
+    /// same gate, so only an http(s) page can be one.
     public func add(url string: String, sha256: String? = nil, fileName: String? = nil, startAfter: Date? = nil,
-                    waitsForRoom: Bool = false, now: Date = Date()) throws -> DownloadRecord {
+                    waitsForRoom: Bool = false, media: Bool = false, now: Date = Date()) throws -> DownloadRecord {
         let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
         // Checked here, when the owner can still fix it, not after the download finishes.
         let checksum = sha256?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if let checksum, checksum.count != 64 || !checksum.allSatisfy(\.isHexDigit) {
             throw StoreError.invalidChecksum(sha256 ?? "")
         }
-        let kind = try Self.kind(ofLink: trimmed)
+        var kind = try Self.kind(ofLink: trimmed)
+        if media {
+            guard kind == .http else { throw StoreError.unsupportedURL(trimmed) }
+            kind = .media
+        }
         let chosenName = fileName.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : FileName.sanitize($0) }
         var record = DownloadRecord(
             id: nil, url: trimmed, kind: kind, state: .queued, fileName: chosenName, totalBytes: nil,

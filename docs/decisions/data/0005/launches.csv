@@ -1,0 +1,11 @@
+launch,mode,formats,same_process,import_s,extract_s,python_start_s,player_variant,fixup,download,video_s,audio_s,muxed_duration_s,player_status,played_after_3s
+run2/none,none,53,True,7.674,11.548,0.411,player_es6.vflset,,,,,,,
+run2/jsc-nofixup,jsc,61,True,7.717,30.346,0.065,player_es6_tcl.vflset,,httpStatus(403),,,,,
+run2/jsc,jsc,61,True,1.857,7.11,0.125,player_es6.vflset,yes,ok,20.18,22.8,634.567,readyToPlay,3.04
+run2/jsc-warm,jsc,61,True,0.527,4.409,0.04,player_es6.vflset,,,,,,,
+repeat/fixup-3,jsc,61,True,0.667,3.983,0.056,player_es6_tcl.vflset,,httpStatus(403),,,,,
+repeat/fixup-4,jsc,61,True,0.349,3.847,0.027,player_es6.vflset,yes,ok,5.74,6.47,634.567,readyToPlay,2.92
+repeat/fixup-5,jsc,61,True,0.75,4.344,0.075,player_es6.vflset,yes,ok,6.6,6.42,634.567,readyToPlay,3.01
+repeat/fixup-6,jsc,61,True,0.482,4.615,0.07,player_es6.vflset,yes,ok,5.99,6.8,634.567,readyToPlay,3.0
+repeat/nofixup-1,jsc,61,True,25.05,30.748,0.424,player_es6.vflset,no,ok,17.2,11.11,1269.133,readyToPlay,3.05
+repeat/nofixup-2,jsc,61,True,0.638,5.663,1.007,player_es6.vflset,no,ok,5.85,6.33,1269.133,readyToPlay,2.96

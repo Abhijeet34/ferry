@@ -653,21 +653,7 @@ final class FerryUITests: XCTestCase {
     /// extension out of its own share sheet, so Safari it is.
     func testSharingALinkFromSafariChecksItAndQueuesIt() {
         launch()
-        let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
-        safari.open(URL(string: "\(server)/page")!)
-        let link = safari.links["Shared-Report.pdf"]
-        XCTAssertTrue(link.waitForExistence(timeout: 20), "Safari did not show the page")
-        link.press(forDuration: 1.5)
-        // "Share…" on the simulator; the phone's menu names it without the ellipsis.
-        safari.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Share'")).firstMatch.tap()
-        // A newly installed share target sits under More until the share sheet learns it.
-        let ferry = safari.cells["Ferry"].firstMatch
-        if !ferry.waitForExistence(timeout: 5) {
-            safari.cells["More"].firstMatch.tap()
-        }
-        let listed = safari.descendants(matching: .any).matching(NSPredicate(format: "label == 'Ferry' AND (elementType == %d OR elementType == %d)", XCUIElement.ElementType.cell.rawValue, XCUIElement.ElementType.button.rawValue)).firstMatch
-        XCTAssertTrue(listed.waitForExistence(timeout: 10), "Ferry is not in Safari's share sheet")
-        listed.tap()
+        let safari = shareFromSafari(link: "Shared-Report.pdf")
         let download = safari.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Add to queue'")).firstMatch
         XCTAssertTrue(download.waitForExistence(timeout: 15), "the shared link was not checked")
         XCTAssertTrue(safari.staticTexts["Shared-Report.pdf"].exists, "the file's name is not shown")
@@ -680,6 +666,49 @@ final class FerryUITests: XCTestCase {
 
         app.activate()
         XCTAssertTrue(app.buttons["Show all 5"].waitForExistence(timeout: 10), "Ferry did not find the shared link in its queue")
+    }
+
+    /// Press and hold the link named `name` on the test server's /page in Safari, Share, Ferry;
+    /// returns Safari, showing Ferry's share sheet.
+    private func shareFromSafari(link name: String) -> XCUIApplication {
+        let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
+        safari.open(URL(string: "\(server)/page")!)
+        let link = safari.links[name]
+        XCTAssertTrue(link.waitForExistence(timeout: 20), "Safari did not show the page")
+        link.press(forDuration: 1.5)
+        // "Share…" on the simulator; the phone's menu names it without the ellipsis.
+        safari.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Share'")).firstMatch.tap()
+        // A newly installed share target sits under More until the share sheet learns it.
+        let ferry = safari.cells["Ferry"].firstMatch
+        if !ferry.waitForExistence(timeout: 5) {
+            safari.cells["More"].firstMatch.tap()
+        }
+        let listed = safari.descendants(matching: .any).matching(NSPredicate(format: "label == 'Ferry' AND (elementType == %d OR elementType == %d)", XCUIElement.ElementType.cell.rawValue, XCUIElement.ElementType.button.rawValue)).firstMatch
+        XCTAssertTrue(listed.waitForExistence(timeout: 10), "Ferry is not in Safari's share sheet")
+        listed.tap()
+        return safari
+    }
+
+    /// A page shared from Safari queues as a video (PLAN.md Phase 4b): the share sheet cannot
+    /// run Ferry's Python, so Ferry finds the video when it starts and names it for the title.
+    func testSharingAVideoPageQueuesItsVideo() {
+        app.launchArguments = ["-ferryReset", "YES", "-saveFolderAsked", "YES"]
+        app.launch()
+        let safari = shareFromSafari(link: "Harbour Talk")
+        let add = safari.buttons["Add as a video"]
+        XCTAssertTrue(add.waitForExistence(timeout: 15), "a shared page was not offered as a video")
+        shot("share-video-page", of: safari)
+        add.tap()
+        XCTAssertTrue(safari.staticTexts["In Ferry's queue"].waitForExistence(timeout: 5))
+        safari.buttons["Done"].firstMatch.tap()
+
+        app.activate()
+        // A tap while Safari is still handing over is lost; Ferry must be in front first.
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+        XCTAssertTrue(app.staticTexts["1 download finished"].waitForExistence(timeout: 120), "the shared page's video did not arrive")
+        tab("Finished")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Harbour Talk'")).firstMatch.waitForExistence(timeout: 10),
+                      "the shared page's video is not named for its title")
     }
 
     /// On first launch Ferry asks once where downloads go, and the answer outlives a relaunch.
@@ -1078,6 +1107,60 @@ final class FerryUITests: XCTestCase {
         shot("queue-torrent-kept-going")
         // 30 s at 0.5 MB/s is 15 MB; suspended, it moves only in the seconds before iOS stops it.
         XCTAssertGreaterThan(after - before, 9, "the torrent did not keep going in the background (\(before) MB to \(after) MB)")
+    }
+
+    /// About credits every open-source part Ferry ships, and each opens its licence's full text.
+    func testEveryOpenSourcePartOpensItsLicence() {
+        launch()
+        openSettings()
+        let about = app.buttons["About Ferry"]
+        XCTAssertTrue(reveal(about), "Settings has no About")
+        about.tap()
+        app.buttons["Open-source licences"].firstMatch.tap()
+        for name in ["GRDB.swift", "libtorrent", "Boost", "OpenSSL", "CPython", "yt-dlp 2026", "yt-dlp-ejs", "certifi",
+                     "libffi", "bzip2", "XZ Utils", "mpdecimal", "Zstandard"] {
+            let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+            XCTAssertTrue(reveal(row), "\(name) is not credited")
+            row.tap()
+            XCTAssertTrue(app.navigationBars.matching(NSPredicate(format: "identifier BEGINSWITH %@", name)).firstMatch.waitForExistence(timeout: 5),
+                          "\(name)'s licence did not open")
+            XCTAssertFalse(app.staticTexts["The licence text is missing from this build."].exists, "\(name)'s licence text is missing")
+            app.navigationBars.buttons.element(boundBy: 0).tap()
+        }
+        shot("about-licences")
+    }
+
+    /// A page with a video shows what yt-dlp found there, read in Ferry's own Python
+    /// (PLAN.md Phase 4b): its title and a Format to pick; Download fetches it into Finished.
+    /// TEST_RUNNER_FERRY_VIDEO_PAGE=<page> TEST_RUNNER_FERRY_VIDEO_TITLE=<start of its title>
+    /// runs it against a real site instead of the local page.
+    func testAVideoPageShowsItsFormatsAndDownloadsIntoFinished() {
+        let environment = ProcessInfo.processInfo.environment
+        let page = environment["FERRY_VIDEO_PAGE"] ?? "\(server)/video-page"
+        let title = environment["FERRY_VIDEO_TITLE"] ?? "Harbour Talk"
+        // An empty list, so nothing else holds the slot.
+        app.launchArguments = ["-ferryReset", "YES", "-saveFolderAsked", "YES"]
+        app.launch()
+        typeLink(page)
+        // The first read starts CPython and imports yt-dlp, seconds on a simulator.
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Video page'")).firstMatch.waitForExistence(timeout: 90),
+                      "the page's video was not found")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch.exists)
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Format'")).firstMatch.exists, "no Format to pick")
+        shot("add-video-page")
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Download'")).firstMatch.tap()
+        tab("Finished")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", title)).firstMatch.waitForExistence(timeout: 300),
+                      "the video did not arrive")
+        shot("finished-video")
+    }
+
+    /// A page with no video still says it is a page, with the way to the browser.
+    func testAPageWithoutAVideoSaysItIsNotAFile() {
+        launch()
+        typeLink("\(server)/page")
+        XCTAssertTrue(app.staticTexts["This link opens a web page, not a file."].waitForExistence(timeout: 60))
+        XCTAssertTrue(app.buttons["Open in browser"].exists)
     }
 
     /// A magnet link from another app and a .torrent opened from Files both arrive in Add, as

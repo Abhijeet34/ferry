@@ -1,0 +1,32 @@
+{
+ "avfoundation_duration_stream-135.mp4": 1269.1333333333334,
+ "avfoundation_duration_stream-258.m4a": 1269.204,
+ "download_135": {
+  "bytes": 28207144,
+  "connections": 4,
+  "expected_filesize": 28207144,
+  "ext": "mp4",
+  "retries": 0,
+  "seconds": 17.199999042
+ },
+ "download_258": {
+  "bytes": 30767611,
+  "connections": 4,
+  "expected_filesize": 30767611,
+  "ext": "m4a",
+  "retries": 0,
+  "seconds": 11.106138
+ },
+ "expected_duration": 635,
+ "fixup": "skipped",
+ "inputs_bytes": 58974755,
+ "mux_seconds": 24.375176375,
+ "muxed_bytes": 58939184,
+ "muxed_duration": 1269.1333333333334,
+ "played_seconds_after_3s": 3.046519416,
+ "player_status": "readyToPlay",
+ "tracks": [
+  "vide:avc1",
+  "soun:aac "
+ ]
+}

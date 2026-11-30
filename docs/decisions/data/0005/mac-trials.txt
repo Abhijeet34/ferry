@@ -1,0 +1,17 @@
+# macOS 27.2, CPython 3.14.10, yt-dlp 2026.10.26, 2026-11-19.
+# Six extractions per runtime of aqz-KE-bpKQ; each chosen stream URL checked with a
+# one-byte ranged GET. Columns: runtime, trial, formats, format:HTTP status, player id.
+# No trial logged "Unable to determine player JS variant", so none was served a variant
+# yt-dlp does not know, such as player_es6_tcl.
+jsc  0 61 135:206 258:206 983e9c18
+jsc  1 61 135:206 258:206 983e9c18
+jsc  2 61 135:206 258:206 983e9c18
+jsc  3 61 135:206 258:206 6b3d0364
+jsc  4 61 135:206 258:206 983e9c18
+jsc  5 61 135:206 258:206 983e9c18
+deno 0 61 135:206 258:206 983e9c18
+deno 1 61 135:206 258:206 983e9c18
+deno 2 61 135:206 258:206 983e9c18
+deno 3 61 135:206 258:206 983e9c18
+deno 4 61 135:206 258:206 983e9c18
+deno 5 61 135:206 258:206 983e9c18

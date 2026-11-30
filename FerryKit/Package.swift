@@ -18,7 +18,7 @@ let package = Package(
         // A test-only helper: a separate process the kill-and-resume test can SIGKILL. No
         // product names it, so the app never builds it.
         .executableTarget(name: "ferry-fetch", dependencies: ["FerryKit"]),
-        .testTarget(name: "FerryKitTests", dependencies: ["FerryKit", "ferry-fetch"]),
+        .testTarget(name: "FerryKitTests", dependencies: ["FerryKit", "ferry-fetch"], resources: [.copy("Fixtures/dash")]),
         // libtorrent 2.0.15 and Boost 1.92.0 behind Ferry's C shim, built by
         // scripts/build-libtorrent.sh from SHA-256-pinned releases (decision 0001).
         .binaryTarget(name: "CFerryLT", path: "Vendor/FerryLT.xcframework"),

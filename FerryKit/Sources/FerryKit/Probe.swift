@@ -27,6 +27,8 @@ public enum DownloadError: Error, Equatable {
     case notEnoughSpace(needed: Int64)
     /// Keep anyway was asked of a download that is not a failed checksum match.
     case checksumNotMismatched
+    /// yt-dlp found no stream Ferry can fetch for a media link's page, or Ferry cannot ask it.
+    case mediaUnavailable
 }
 
 public enum Validator {
