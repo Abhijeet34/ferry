@@ -1,6 +1,7 @@
 import CryptoKit
 import FerryKit
 import Foundation
+import Synchronization
 import Testing
 @testable import FerryTorrent
 
@@ -94,6 +95,81 @@ struct TorrentEngineTests {
         try await waitUntil(seconds: 60) { (try? store.download(id))?.state == .completed }
         let file = engine.directory.appending(path: "payload.bin")
         #expect(SHA256.hash(data: try Data(contentsOf: file)) == SHA256.hash(data: seed.payload))
+    }
+
+    /// Web downloads take slots first: a torrent starts only in a free one and gives it back,
+    /// waiting in the queue again, when a web download needs it.
+    @Test func aTorrentStartsOnlyInAFreeSlotAndGivesItBack() async throws {
+        let first = try await seed(name: "one.bin", upload: 256 << 10)
+        let second = try await seed(name: "two.bin", upload: 256 << 10)
+        defer {
+            // Best effort: temporary fixtures.
+            try? FileManager.default.removeItem(at: first.root)
+            try? FileManager.default.removeItem(at: second.root)
+        }
+        let store = try Store.inMemory()
+        let one = try #require(try store.add(url: first.magnet).id)
+        let two = try #require(try store.add(url: second.magnet).id)
+        let slots = Mutex(1)
+        let downloads = first.root.appending(path: "Downloads")
+        try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
+        let engine = try TorrentEngine(store: store, directory: downloads, partials: first.root.appending(path: "Partial"),
+                                       listen: "127.0.0.1:0", discovery: false, freeSlots: { slots.withLock { $0 } })
+        await engine.start()
+        let running = await engine.runningIDs
+        #expect(running == [one], "one slot ran \(running)")
+        #expect(try store.download(two)?.state == .queued)
+
+        // A web download took the slot.
+        slots.withLock { $0 = 0 }
+        await engine.tick()
+        #expect(await engine.runningIDs.isEmpty)
+        #expect(try store.download(one)?.state == .queued, "the torrent did not go back to wait")
+
+        slots.withLock { $0 = 2 }
+        await engine.tick()
+        #expect(Set(await engine.runningIDs) == [one, two])
+        try await engine.halt([one, two]) { $0.state = .paused }
+    }
+
+    @Test func aFinishedTorrentGoesToTheChosenFolder() async throws {
+        let seed = try await seed(upload: 1 << 20)
+        defer { try? FileManager.default.removeItem(at: seed.root) }  // best effort: a temporary fixture
+        let chosen = seed.root.appending(path: "Chosen")
+        try FileManager.default.createDirectory(at: chosen, withIntermediateDirectories: true)
+        let bookmark = Data("bookmark".utf8)
+        let store = try Store.inMemory()
+        let id = try #require(try store.add(url: seed.magnet).id)
+        let downloads = seed.root.appending(path: "Downloads")
+        try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
+        let engine = try TorrentEngine(store: store, directory: downloads, partials: seed.root.appending(path: "Partial"),
+                                       listen: "127.0.0.1:0", discovery: false, saveTarget: { .folder(chosen, bookmark: bookmark) })
+        await engine.start()
+        try await waitUntil(seconds: 60) { (try? store.download(id))?.state == .completed }
+        let record = try #require(try store.download(id))
+        #expect(record.folder == bookmark)
+        #expect(!record.folderMissed)
+        #expect(FileManager.default.fileExists(atPath: chosen.appending(path: "payload.bin").path))
+        #expect(!FileManager.default.fileExists(atPath: downloads.appending(path: "payload.bin").path))
+    }
+
+    /// Settings promises every download shares the speed limit; libtorrent's own would leave a
+    /// torrent at full speed beside a limited web download.
+    @Test func aTorrentKeepsToItsSpeedLimit() async throws {
+        let seed = try await seed()
+        defer { try? FileManager.default.removeItem(at: seed.root) }  // best effort: a temporary fixture
+        let store = try Store.inMemory()
+        let id = try #require(try store.add(url: seed.magnet).id)
+        let downloads = seed.root.appending(path: "Downloads")
+        try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
+        let engine = try TorrentEngine(store: store, directory: downloads, partials: seed.root.appending(path: "Partial"),
+                                       listen: "127.0.0.1:0", discovery: false, speedLimit: { 1 << 20 })
+        let began = ContinuousClock.now
+        await engine.start()
+        try await waitUntil(seconds: 60) { (try? store.download(id))?.state == .completed }
+        // 4 MiB at 1 MiB a second; unlimited on loopback it finished inside one beat.
+        let took = ContinuousClock.now - began
+        #expect(took > .seconds(3), "4 MiB under a 1 MiB/s limit took \(took)")
     }
 
     @Test func aMagnetIsCheckedAndNamedWithoutASession() throws {

@@ -565,27 +565,28 @@ public actor DownloadEngine {
     /// Moves a finished file into the owner's folder, or into `directory` when there is none or
     /// it cannot take the file; a finished download is never lost to a missing folder.
     private func place(_ source: URL, preferred: String) throws -> (name: String, folder: Data?, missed: Bool) {
-        switch options.saveTarget() {
+        try Self.place(source, preferred: preferred, target: options.saveTarget(), directory: directory, onEvent: onEvent)
+    }
+
+    /// The placing rule both engines share: a file or a torrent's folder goes to `target`, or to
+    /// `directory` when there is none or it cannot take it, under a numbered name on a clash.
+    public nonisolated static func place(_ source: URL, preferred: String, target: SaveTarget, directory: URL,
+                                         onEvent: (String) -> Void) throws -> (name: String, folder: Data?, missed: Bool) {
+        switch target {
         case .ferry:
-            return (try moveToFinalName(source, preferred: preferred, in: directory), nil, false)
+            return (try FileName.move(source, preferred: preferred, into: directory), nil, false)
         case .unavailable:
             onEvent("save-folder-unavailable")
-            return (try moveToFinalName(source, preferred: preferred, in: directory), nil, true)
+            return (try FileName.move(source, preferred: preferred, into: directory), nil, true)
         case let .folder(url, bookmark):
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             do {
-                return (try moveToFinalName(source, preferred: preferred, in: url), bookmark, false)
+                return (try FileName.move(source, preferred: preferred, into: url), bookmark, false)
             } catch {
                 onEvent("save-folder-failed \(error)")
-                return (try moveToFinalName(source, preferred: preferred, in: directory), nil, true)
+                return (try FileName.move(source, preferred: preferred, into: directory), nil, true)
             }
         }
-    }
-
-    /// Moves a finished file to `preferred`, or `preferred 2.ext`, `preferred 3.ext` and so on
-    /// when the name is taken, so a new download never overwrites an older one.
-    private func moveToFinalName(_ source: URL, preferred: String, in folder: URL) throws -> String {
-        try FileName.move(source, preferred: preferred, into: folder)
     }
 }

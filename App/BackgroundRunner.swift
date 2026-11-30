@@ -18,8 +18,7 @@ final class BackgroundRunner {
     let engine: DownloadEngine
     let handoff: RangeHandoff
     /// Torrents and magnet links, through one libtorrent session; nil when the session could not
-    /// open, and such a download then waits in the queue. Finished ones go to Ferry's own
-    /// folder for now: a chosen save folder is a later slice of Phase 4.
+    /// open, and such a download then waits in the queue.
     let torrents: TorrentEngine?
     /// Bytes free where downloads land, as the engine measures it (a test can pretend).
     let freeSpace: @Sendable () -> Int64?
@@ -83,7 +82,9 @@ final class BackgroundRunner {
         var options = DownloadEngine.Options()
         options.saveTarget = { SaveFolder.target() }
         options.downloadsAtOnce = { DownloadsAtOnce.value }
-        options.speedLimit = { SpeedLimit.value }
+        // Whole until the first beat counts what runs.
+        SpeedLimit.updateShares(web: 0, torrent: 0)
+        options.speedLimit = { SpeedLimit.shares.withLock { $0.web } }
         // `-ferryFreeSpace N` pretends the disk has N bytes free, for the space-wait UI test.
         if let free = UserDefaults.standard.object(forKey: "ferryFreeSpace") as? Int64 ?? (UserDefaults.standard.string(forKey: "ferryFreeSpace")).flatMap(Int64.init) {
             options.freeSpace = { _ in free }
@@ -103,7 +104,15 @@ final class BackgroundRunner {
             storeSuspension.delivering(body)
         })
         do {
-            torrents = try TorrentEngine(store: store, directory: directory, partials: Self.partials) { event in
+            // Downloads at once counts both kinds; web downloads take their slots first, read
+            // from the store, which the web engine marks active as each one starts.
+            torrents = try TorrentEngine(store: store, directory: directory, partials: Self.partials,
+                                         saveTarget: { SaveFolder.target() },
+                                         speedLimit: { SpeedLimit.shares.withLock { $0.torrent } },
+                                         freeSlots: {
+                                             let web = ((try? store.unfinished()) ?? []).filter { $0.kind == .http && $0.state == .active }.count
+                                             return DownloadsAtOnce.value - web
+                                         }) { event in
                 logRelay.note(event)
             }
         } catch {
@@ -467,6 +476,8 @@ final class BackgroundRunner {
             // what a hand-off moved, and the engine's live count is fresher for the running one.
             let interval = signposter.beginInterval("sample")
             let sums = (try? store.webByteTotals(finishedSince: runBegan)) ?? (received: 0, total: 0)
+            let running = ((try? store.unfinished()) ?? []).filter { $0.state == .active }
+            SpeedLimit.updateShares(web: running.count { $0.kind == .http }, torrent: running.count { $0.kind == .torrent })
             var bytes = sums.received
             let total = sums.total
             // Checking a checksum is work too: hashing a 6 GB file moved no bytes for over 30 s,
@@ -680,6 +691,22 @@ private final class LatestProgress: Sendable {
 /// The owner's speed limit for all downloads together, in bytes a second, 0 for none; read by
 /// the engine on every read, so a change applies at once.
 enum SpeedLimit {
+    /// Each kind's part of the limit while both run, in proportion to how many of each run;
+    /// set each second by the runner's beat, since the web engine reads it on every read.
+    static let shares = Mutex((web: Int64?.none, torrent: Int64?.none))
+
+    static func updateShares(web: Int, torrent: Int) {
+        let limit = value
+        shares.withLock { shares in
+            guard let limit, web + torrent > 0, web > 0, torrent > 0 else {
+                shares = (limit, limit)
+                return
+            }
+            let total = Int64(web + torrent)
+            shares = (max(1, limit * Int64(web) / total), max(1, limit * Int64(torrent) / total))
+        }
+    }
+
     static let key = "speedLimit"
     /// Decimal units, as every speed Ferry shows.
     static let choices = [0, 512_000, 1_000_000, 2_000_000, 5_000_000, 10_000_000, 20_000_000]
