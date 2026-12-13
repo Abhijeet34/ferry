@@ -14,7 +14,7 @@ By the end you will have Ferry built, installed and running on your own iPhone, 
 cd FerryKit && swift test
 ```
 
-You see `Test run with 19 tests in 2 suites passed`.
+You see `Test run with 28 tests in 3 suites passed` for the torrent engine, then `Test run with 142 tests in 15 suites passed` for everything else, in about 4 minutes.
 
 ## 2. Build for the phone
 
