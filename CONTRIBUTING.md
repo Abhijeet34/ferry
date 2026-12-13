@@ -1,6 +1,6 @@
 # Contributing to ferry
 
-A native iOS and iPadOS download manager for personal devices: segmented HTTP, BitTorrent through libtorrent, and downloads that keep going in the background and on a locked phone.
+A native iOS and iPadOS download manager: segmented HTTP and BitTorrent, with downloads that continue on a locked phone.
 
 ferry has one maintainer, Abhijeet Halder, and changes are proposed as pull requests against `main`.
 Open an issue before starting anything larger than a small fix.
