@@ -1,10 +1,10 @@
 # ferry
 
-A native iOS and iPadOS download manager for personal devices: segmented HTTP, BitTorrent through libtorrent, and downloads that keep going in the background and on a locked phone.
+A native iOS and iPadOS download manager: segmented HTTP and BitTorrent, with downloads that continue on a locked phone.
 
 It is built for iOS rather than ported from a desktop app: desktop download managers run a helper process such as aria2, which iOS forbids, so the engine here is native Swift on `URLSession`, with libtorrent for torrents.
 It is for my own devices only and is never submitted to the App Store, which is what makes on-device BitTorrent and the opt-in background keep-alive possible.
-[docs/spec/download-manager.md](docs/spec/download-manager.md) owns the goals and the design.
+Nothing is published to install, so you build it from source with Xcode and install it on your own iPhone or iPad.
 
 ## Requirements
 
@@ -18,11 +18,12 @@ It is for my own devices only and is never submitted to the App Store, which is 
 git clone https://github.com/Abhijeet34/ferry.git
 cd ferry
 scripts/build-libtorrent.sh       # libtorrent and Boost from pinned sources, about 3 minutes, once
-xcrun devicectl list devices      # note the iPhone's UDID
+scripts/build-python.sh           # CPython for iOS and yt-dlp from pinned sources, once
 xcodebuild -project Ferry.xcodeproj -scheme Ferry -configuration Release \
   -destination 'id=<udid>' -allowProvisioningUpdates build
 ```
 
+`xcrun devicectl list devices` prints the iPhone's UDID.
 `-allowProvisioningUpdates` lets Xcode create the app ID, the `group.com.halderworks.ferry` app group and the profile on the first build.
 [docs/getting-started.md](docs/getting-started.md) walks through installing the build on the phone.
 
@@ -35,12 +36,23 @@ cd FerryKit && swift test
 ```
 
 ```text
-✔ Test run with 5 tests in 2 suites passed after 17.896 seconds.
-✔ Test run with 129 tests in 12 suites passed after 60.472 seconds.
+✔ Test run with 28 tests in 3 suites passed after 207.007 seconds.
+✔ Test run with 142 tests in 15 suites passed after 76.074 seconds.
 ```
 
 On the phone, tap + and paste a web or magnet link, or share one to Ferry; the Queue shows what is downloading and Finished what has arrived.
 Shortcuts and the Live Activity arrive in later phases of `PLAN.md`.
+
+## Documentation
+
+- [Getting started](docs/getting-started.md): build Ferry, install it on your own iPhone and run it, in about 10 minutes the first time.
+- [Download manager spec](docs/spec/download-manager.md): the goals, the non-goals and the design.
+- [Architecture](docs/architecture.md): the parts as built and how a download flows through them.
+- [App reference](docs/reference/app.md): the app's identifiers and stored data that anything outside the code depends on.
+- [Operating Ferry](docs/operations.md): what it runs on, deploying, checking a deploy and rolling back.
+- [Threat model](docs/explanation/threat-model.md): the hostile inputs and the code that stands in their way.
+- [Measure background throughput](docs/how-to/measure-background-throughput.md) and [run the background acceptance test](docs/how-to/run-the-background-acceptance-test.md): proving background behaviour on a device.
+- [Decision records](docs/decisions/): every measured choice with its raw data, from the engines to media links.
 
 ## Contributing, security and support
 
