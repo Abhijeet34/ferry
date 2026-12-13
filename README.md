@@ -1,4 +1,4 @@
-# ferry
+# <picture><source media="(prefers-color-scheme: dark)" srcset=".github/brand/header-dark.svg"><img alt="ferry" src=".github/brand/header-light.svg"></picture>
 
 An iPhone and iPad download manager for web links and torrents that keeps going when locked.
 
