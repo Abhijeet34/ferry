@@ -8,8 +8,8 @@ let package = Package(
         .library(name: "FerryKit", targets: ["FerryKit"]),
     ],
     dependencies: [
-        // Exact pin: published 2026-11-01, past the 7-day supply-chain floor on 2026-11-17.
-        .package(url: "https://github.com/groue/GRDB.swift", exact: "7.12.0"),
+        // Exact pin: published 2026-11-30, past the 7-day supply-chain floor on 2026-12-16.
+        .package(url: "https://github.com/groue/GRDB.swift", exact: "7.12.1"),
     ],
     targets: [
         .target(name: "FerryKit", dependencies: [.product(name: "GRDB", package: "GRDB.swift")]),
