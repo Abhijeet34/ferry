@@ -9,6 +9,7 @@ let package = Package(
     ],
     dependencies: [
         // Exact pin: published 2026-11-30, past the 7-day supply-chain floor on 2026-12-16.
+        // App/Sheets.swift's licence list names this version; change both together.
         .package(url: "https://github.com/groue/GRDB.swift", exact: "7.12.1"),
     ],
     targets: [

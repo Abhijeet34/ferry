@@ -995,7 +995,7 @@ struct LicencesView: View {
     }
 
     static let parts = [
-        Part(name: "GRDB.swift 7.12.0", licence: "MIT", file: "GRDB"),
+        Part(name: "GRDB.swift 7.12.1", licence: "MIT", file: "GRDB"),
         Part(name: "libtorrent 2.0.15", licence: "BSD-3-Clause", file: "libtorrent"),
         Part(name: "Boost 1.92.0", licence: "BSL-1.0", file: "Boost"),
         Part(name: "OpenSSL 3.5.9", licence: "Apache-2.0", file: "OpenSSL"),
