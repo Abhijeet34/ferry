@@ -62,7 +62,7 @@ final class FerryUITests: XCTestCase {
     /// Lists build rows lazily, so at large text a row below the fold exists only once scrolled to.
     private func reveal(_ element: XCUIElement) -> Bool {
         for _ in 0..<6 {
-            if element.waitForExistence(timeout: 3), element.isHittable, !underTabBar(element) { return true }
+            if element.waitForExistence(timeout: 3), element.isHittable, !underTabBar(element), !atBottomEdge(element) { return true }
             app.swipeUp()
         }
         return element.exists
@@ -74,6 +74,12 @@ final class FerryUITests: XCTestCase {
         let bar = app.buttons["Queue"].firstMatch
         guard bar.exists, bar.isHittable else { return false }
         return element.frame.maxY > bar.frame.minY - 8 && element.frame.minY < bar.frame.maxY
+    }
+
+    /// A row mostly below the screen still counts as hittable, and the tap then lands on the home
+    /// indicator's strip, 34 points high, and opens nothing (iPhone Duo simulator, iOS 27.2).
+    private func atBottomEdge(_ element: XCUIElement) -> Bool {
+        element.frame.midY > app.frame.maxY - 34
     }
 
     /// Show all sits at the end of a section, often under the tab bar until scrolled to.
@@ -104,6 +110,17 @@ final class FerryUITests: XCTestCase {
 
     private func tab(_ name: String) {
         app.buttons[name].firstMatch.tap()
+    }
+
+    /// Puts Ferry in the background. A Home press does nothing on the iPhone Duo simulator (iOS
+    /// 27.1 and 27.2, 2026-12-17), and the tests then passed or failed with Ferry still on screen;
+    /// opening another app leaves it on every device.
+    private func leaveFerry() {
+        XCUIDevice.shared.press(.home)
+        if app.wait(for: .runningBackground, timeout: 3) { return }
+        let settings = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
+        settings.activate()
+        XCTAssertTrue(settings.wait(for: .runningForeground, timeout: 10), "Ferry never left the screen")
     }
 
     func testQueueShowsEveryState() {
@@ -260,9 +277,7 @@ final class FerryUITests: XCTestCase {
         if let choice {
             let picker = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'When you remove a download'")).firstMatch
             XCTAssertTrue(reveal(picker))
-            picker.tap()
-            app.buttons[choice].firstMatch.tap()
-            XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", choice)).firstMatch.waitForExistence(timeout: 5))
+            pick(choice, from: picker, until: app.buttons["When you remove a download, \(choice)"].firstMatch)
         }
         app.buttons["Done"].firstMatch.tap()
         return megabytes
@@ -286,9 +301,7 @@ final class FerryUITests: XCTestCase {
         openSettings()
         let picker = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Speed limit'")).firstMatch
         XCTAssertTrue(picker.waitForExistence(timeout: 5))
-        picker.tap()
-        app.buttons["1 MB/s"].firstMatch.tap()
-        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS '1 MB/s'")).firstMatch.waitForExistence(timeout: 5))
+        pick("1 MB/s", from: picker, until: app.buttons["Speed limit, 1 MB/s"].firstMatch)
         shot("settings-speed-limit")
         app.buttons["Done"].firstMatch.tap()
         let line = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'limit 1 MB/s'")).firstMatch
@@ -315,8 +328,7 @@ final class FerryUITests: XCTestCase {
         XCTAssertLessThanOrEqual(moved(ubuntu, over: 10), 12.5, "after relaunch the download ran past the limit")
         // Off again: the Queue drops the limit and the speed climbs past it.
         openSettings()
-        picker.tap()
-        app.buttons["No limit"].firstMatch.tap()
+        pick("No limit", from: picker, until: app.buttons["Speed limit, No limit"].firstMatch)
         app.buttons["Done"].firstMatch.tap()
         XCTAssertTrue(line.waitForNonExistence(timeout: 10), "the Queue still says a limit is on")
         let free = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'MB/s ·'")).firstMatch
@@ -409,7 +421,7 @@ final class FerryUITests: XCTestCase {
         let started = Date().addingTimeInterval(30)
         while megabytes(ubuntu.label) < 50, Date() < started { usleep(250_000) }
         let before = megabytes(ubuntu.label)
-        XCUIDevice.shared.press(.home)
+        leaveFerry()
         sleep(15)
         app.activate()
         XCTAssertTrue(ubuntu.waitForExistence(timeout: 10))
@@ -451,7 +463,7 @@ final class FerryUITests: XCTestCase {
         app.launchArguments = ["-ferryReset", "YES", "-ferryAdd", "(\"\(server)/hang/Stuck.zip\")", "-saveFolderAsked", "YES", "-downloadsAtOnce", "1"]
         app.launch()
         XCTAssertTrue(app.staticTexts["Stuck.zip"].waitForExistence(timeout: 20))
-        XCUIDevice.shared.press(.home)
+        leaveFerry()
         sleep(45)
         app.activate()
         XCTAssertTrue(app.staticTexts["Stuck.zip"].waitForExistence(timeout: 10))
@@ -473,14 +485,15 @@ final class FerryUITests: XCTestCase {
     /// the way out, and without withdrawing it iOS fetched it at its time with the row saying
     /// Paused. The running download keeps Ferry alive in the background for the expiry to land.
     func testStopWithdrawsADownloadLentToStartLater() {
-        launch(["-ferryAddLater", "\(server)/small/Later.bin?mb=8", "-ferryLaterAfter", "30", "-ferryExpireAfter", "15"])
-        XCUIDevice.shared.press(.home)
-        sleep(45)
+        launch(["-ferryAddLater", "\(server)/small/Later.bin?mb=8", "-ferryLaterAfter", "45", "-ferryExpireAfter", "25"])
+        // Before the expiry, which Ferry takes for iOS's own, not a Stop, while it is on screen.
+        leaveFerry()
+        sleep(55)
         app.activate()
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label ENDSWITH 'downloads paused'")).firstMatch.waitForExistence(timeout: 10),
                       "Stop did not pause the queue")
         openShowAll(6)
-        // Its start time passed 15 s before this; untouched it reads "Paused · 8 MB".
+        // Its start time passed well before this; untouched it reads "Paused · 8 MB".
         let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Later.bin'")).firstMatch
         XCTAssertTrue(reveal(row))
         shot("stop-withdrew-lent")
@@ -822,19 +835,37 @@ final class FerryUITests: XCTestCase {
         XCTFail("the link did not reach the field")
     }
 
-    /// Picks from a menu; a tap made while the menu is still opening is lost, so try again until
-    /// `until` shows the choice took.
+    /// Scrolls the Add sheet until `row` clears the key floating over its end. XCUITest calls a row
+    /// under the key hittable, and the tap then pressed Download; its own swipe starts on the
+    /// keyboard on the iPhone Duo and scrolls nothing.
+    private func liftAboveKey(_ row: XCUIElement) {
+        let key = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Download' OR label BEGINSWITH 'Add to queue'")).firstMatch
+        for _ in 0..<4 {
+            guard !row.exists || row.frame.maxY > key.frame.minY else { return }
+            let start = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: key.frame.midX, dy: key.frame.minY - 20))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -200)))
+        }
+        XCTAssertLessThanOrEqual(row.frame.maxY, key.frame.minY, "the row stays under the sheet's key")
+    }
+
+    /// Picks from a menu in the Add sheet, where the sheet's key can cover the row.
     private func choose(_ item: String, from menu: XCUIElement, until: XCUIElement) {
+        liftAboveKey(menu)
+        pick(item, from: menu, until: until)
+    }
+
+    /// Picks from a menu; a tap made while the menu is still opening is lost, so try again until
+    /// `until` shows the choice took. `until` must not match the open menu's own item.
+    private func pick(_ item: String, from menu: XCUIElement, until: XCUIElement) {
         // By its start: "Tonight, after 1:00 AM" follows the phone's clock setting.
         let choice = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", item)).firstMatch
-        // On a short screen the menu row sits under the keyboard and the sheet's key until scrolled to.
-        if !menu.isHittable { app.swipeUp() }
         for _ in 0..<4 {
             // Opened only when shut: a tap on an open menu chooses whatever lies under it.
             if !choice.exists { menu.tap() }
             if choice.waitForExistence(timeout: 3) { choice.tap() }
             if until.waitForExistence(timeout: 2) { return }
         }
+        XCTFail("\(item) was never chosen")
     }
 
     /// A link added while one downloads starts in a free slot at once, not when the other ends.
@@ -1047,7 +1078,7 @@ final class FerryUITests: XCTestCase {
         allowNotifications()
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'of 25.2 MB'")).firstMatch.waitForExistence(timeout: 30),
                       "the torrent never started")
-        XCUIDevice.shared.press(.home)
+        leaveFerry()
         // Away well past the 25 s it takes, so it finishes with Ferry off screen.
         sleep(50)
         XCTAssertTrue(notification(naming: "Seeded-Sample.bin"), "no notification said the torrent finished")
@@ -1099,7 +1130,7 @@ final class FerryUITests: XCTestCase {
         let row = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'of 25.2 MB'")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 30), "the torrent never started")
         let before = megabytes(row.label)
-        XCUIDevice.shared.press(.home)
+        leaveFerry()
         sleep(30)
         app.activate()
         XCTAssertTrue(row.waitForExistence(timeout: 10))
@@ -1125,7 +1156,8 @@ final class FerryUITests: XCTestCase {
             XCTAssertTrue(app.navigationBars.matching(NSPredicate(format: "identifier BEGINSWITH %@", name)).firstMatch.waitForExistence(timeout: 5),
                           "\(name)'s licence did not open")
             XCTAssertFalse(app.staticTexts["The licence text is missing from this build."].exists, "\(name)'s licence text is missing")
-            app.navigationBars.buttons.element(boundBy: 0).tap()
+            // By its identifier: the iPhone Duo draws it beside the navigation bar, not in it.
+            app.buttons["BackButton"].firstMatch.tap()
         }
         shot("about-licences")
     }
@@ -1192,7 +1224,7 @@ final class FerryUITests: XCTestCase {
         app.buttons["Download"].firstMatch.tap()
         let row = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'of 25.2 MB'")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 30), "the torrent never started")
-        XCUIDevice.shared.press(.home)
+        leaveFerry()
         sleep(15)
         app.activate()
         XCTAssertTrue(row.waitForExistence(timeout: 10), "the torrent's row was gone on return")
