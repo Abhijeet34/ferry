@@ -10,7 +10,7 @@
 set -u
 cd "$(dirname "$0")/.." || exit 1
 gates=${GATES_DIR:-$HOME/Developer/gates}
-repo_standard=${REPO_STANDARD:-$HOME/Developer/automation/system-maintenance/github/repo-standard/repo-standard}
+repo_standard=${REPO_STANDARD:-$HOME/Developer/ops/github/repo-standard/repo-standard}
 fast=0
 [ "${1:-}" = "--fast" ] && fast=1
 
